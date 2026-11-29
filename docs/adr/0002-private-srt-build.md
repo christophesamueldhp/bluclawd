@@ -1,8 +1,10 @@
 # srt is a reproducible private build carried in the repository
 
-bluclawd needs srt changes that upstream has not released: the network ask callback gets the requesting command's id (#26), and `network.denyUnixSockets` names directories whose Unix sockets stay denied on macOS over `allowAllUnixSockets` and every `allowUnixSockets` entry (#325). Rather than wait for upstream or patch `node_modules` at install time, the repository carries `vendor/sandbox-runtime/anthropic-ai-sandbox-runtime-0.0.81-bluclawd.4.tgz`, built from the official `0.0.81` archive and source commit `c40cf14` by `scripts/build-private-sandbox-runtime.ts`, whose hash `provenance.json` records as `builderSha256`.
+bluclawd uses a private srt build to pass the requesting command's ID to the network ask callback (#26), keep Unix sockets in `network.denyUnixSockets` denied on macOS (#325), and release named mandatory write denies (#24). `scripts/build-private-sandbox-runtime.ts` builds `vendor/sandbox-runtime/anthropic-ai-sandbox-runtime-0.0.81-bluclawd.5.tgz` from the official `0.0.81` archive and source commit `c40cf14`. `provenance.json` records the builder's hash as `builderSha256`.
 
 Builds up to `0.0.81-bluclawd.2` also carried Mach-lookup denial. Its only consumer was the historical isolated-execution policy, removed in #47, so `0.0.81-bluclawd.3` dropped it (#67). `0.0.81-bluclawd.4` changes `sandbox-config` and `macos-sandbox-utils` again, for the Unix-socket deny only.
+
+In `0.0.81-bluclawd.5`, `mandatory-write-deny-releases.patch` replaces `filesystem.allowGitConfig` with `filesystem.releaseMandatoryWriteDenies`. Seatbelt, bubblewrap, and the Linux violation monitor use the same list of releases. The builder now also accepts compiled changes from `linux-sandbox-utils` and `sandbox-utils`. Apply the new patch after `harness.patch`, `command-id-ask.patch`, and `unix-socket-deny.patch`.
 
 The builder accepts only a pinned toolchain: Node 22.23.4 and npm 10.9.9 by hash, plus bun 1.4.2. It verifies:
 - the official archive's integrity;
@@ -10,7 +12,7 @@ The builder accepts only a pinned toolchain: Node 22.23.4 and npm 10.9.9 by hash
 - that the only runtime change is in the approved modules;
 - that official and patched broad test runs were recorded.
 
-Its output and evidence are recorded in `provenance.json`, `command-id-ask.patch`, `unix-socket-deny.patch` and `harness.patch`.
+The artifact, toolchain, verification results and hashes for all four patches are recorded in `provenance.json`.
 
 ## Considered options
 

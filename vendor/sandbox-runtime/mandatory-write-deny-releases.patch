@@ -1,0 +1,771 @@
+diff --git a/src/sandbox/linux-sandbox-utils.ts b/src/sandbox/linux-sandbox-utils.ts
+index 66f9db747c548bae066891903b5622e36f2dc13a..d784c5d74e6dbe42863a5b921565a9e15e45920f 100644
+--- a/src/sandbox/linux-sandbox-utils.ts
++++ b/src/sandbox/linux-sandbox-utils.ts
+@@ -19,13 +19,12 @@ import {
+   isSymlinkOutsideBoundary,
+   encodeSandboxedCommand,
+   attributionKeyFor,
+-  DANGEROUS_FILES,
+   isAbsenceErrno,
+   isAtOrUnder,
+   isStrictlyUnder,
+   properAncestors,
+   nameLocation,
+-  getDangerousDirectories,
++  getMandatoryWriteDenyNames,
+   workingDirectory,
+ } from './sandbox-utils.js'
+ import type {
+@@ -33,7 +32,10 @@ import type {
+   FsWriteRestrictionConfig,
+ } from './sandbox-schemas.js'
+ import { getApplySeccompBinaryPath } from './generate-seccomp-filter.js'
+-import type { SeccompConfig } from './sandbox-config.js'
++import type {
++  MandatoryWriteDenyRelease,
++  SeccompConfig,
++} from './sandbox-config.js'
+
+ export interface LinuxNetworkBridgeContext {
+   httpSocketPath: string
+@@ -84,8 +86,7 @@ export interface LinuxSandboxParams {
+   ripgrepConfig?: RipgrepConfig
+   /** Maximum directory depth to search for dangerous files (default: 3) */
+   mandatoryDenySearchDepth?: number
+-  /** Allow writes to .git/config files (default: false) */
+-  allowGitConfig?: boolean
++  releaseMandatoryWriteDenies?: readonly MandatoryWriteDenyRelease[]
+   /**
+    * Directories to emit as `safe.directory` via `GIT_CONFIG_*` env
+    * vars (see {@link buildPosixGitSafeDirEnv}). Under `--unshare-user`
+@@ -430,25 +431,22 @@ function dotGitKindAt(dotGitPath: string): DotGitKind {
+
+ /**
+  * The part of the mandatory deny set that follows from the cwd alone: the
+- * dangerous files and directories resolved against it, plus `.git/hooks` and
+- * (unless the caller allows git config) `.git/config`, or a `.git` that is a
+- * file.
++ * dangerous files and directories resolved against it, plus protected
++ * entries in the cwd's `.git` directory or the `.git` file itself.
+  * {@link linuxGetMandatoryDenyPaths} adds the nested matches its ripgrep scan
+  * finds on top of these. Split out so a consumer that must not scan — the
+  * violation monitor, which needs the same denies to judge a write bwrap
+  * refuses — reads the same definition rather than a copy of it.
+  */
+ export function linuxGetCwdMandatoryDenyPaths(
+-  allowGitConfig = false,
++  releaseMandatoryWriteDenies: readonly MandatoryWriteDenyRelease[] = [],
+ ): string[] {
+   const cwd = process.cwd()
+-  // Note: Settings files are added at the callsite in sandbox-manager.ts
+-  const denyPaths = [
+-    // Dangerous files in CWD
+-    ...DANGEROUS_FILES.map(f => path.resolve(cwd, f)),
+-    // Dangerous directories in CWD
+-    ...getDangerousDirectories().map(d => path.resolve(cwd, d)),
+-  ]
++  const { files, directories, gitHooks, gitConfig } =
++    getMandatoryWriteDenyNames(releaseMandatoryWriteDenies)
++  const denyPaths = [...files, ...directories].map(name =>
++    path.resolve(cwd, name),
++  )
+
+   // Only the cwd's own: a .git file below it is git's to rewrite and remove
+   // (a checkout that recurses into submodules does).
+@@ -459,13 +457,8 @@ export function linuxGetCwdMandatoryDenyPaths(
+     denyPaths.push(dotGitPath)
+   }
+   if (dotGit === DotGitKind.Directory) {
+-    // Git hooks always blocked for security
+-    denyPaths.push(path.resolve(cwd, '.git/hooks'))
+-
+-    // Git config conditionally blocked based on allowGitConfig setting
+-    if (!allowGitConfig) {
+-      denyPaths.push(path.resolve(cwd, '.git/config'))
+-    }
++    if (gitHooks) denyPaths.push(path.resolve(cwd, '.git/hooks'))
++    if (gitConfig) denyPaths.push(path.resolve(cwd, '.git/config'))
+   }
+
+   return denyPaths
+@@ -542,33 +535,32 @@ export function unreadableDirectories(
+ async function linuxGetMandatoryDenyPaths(
+   ripgrepConfig: RipgrepConfig = { command: 'rg' },
+   maxDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+-  allowGitConfig = false,
++  releaseMandatoryWriteDenies: readonly MandatoryWriteDenyRelease[] = [],
+   abortSignal?: AbortSignal,
+ ): Promise<string[]> {
+   const cwd = process.cwd()
+   // Use provided signal or create a fallback controller
+   const fallbackController = new AbortController()
+   const signal = abortSignal ?? fallbackController.signal
+-  const dangerousDirectories = getDangerousDirectories()
++  const { files, directories, gitHooks, gitConfig } =
++    getMandatoryWriteDenyNames(releaseMandatoryWriteDenies)
+
+-  const denyPaths = linuxGetCwdMandatoryDenyPaths(allowGitConfig)
++  const denyPaths = linuxGetCwdMandatoryDenyPaths(releaseMandatoryWriteDenies)
+
+   // Build iglob args for all patterns in one ripgrep call
+   const iglobArgs: string[] = []
+-  for (const fileName of DANGEROUS_FILES) {
++  for (const fileName of files) {
+     iglobArgs.push('--iglob', fileName)
+   }
+-  for (const dirName of dangerousDirectories) {
++  for (const dirName of directories) {
+     iglobArgs.push('--iglob', `**/${dirName}/**`)
+   }
+-  // Git hooks always blocked in nested repos. A repository is known by its
+-  // HEAD, so that its hooks are denied before there are any.
+-  iglobArgs.push('--iglob', '**/.git/hooks/**', '--iglob', '**/.git/HEAD')
+-
+-  // Git config conditionally blocked in nested repos
+-  if (!allowGitConfig) {
+-    iglobArgs.push('--iglob', '**/.git/config')
++  // A repository is known by its HEAD, so its hooks can be denied before
++  // there are any.
++  if (gitHooks) {
++    iglobArgs.push('--iglob', '**/.git/hooks/**', '--iglob', '**/.git/HEAD')
+   }
++  if (gitConfig) iglobArgs.push('--iglob', '**/.git/config')
+
+   // Single ripgrep call to find all dangerous paths in subdirectories
+   // Limit depth for performance - deeply nested dangerous files are rare
+@@ -620,10 +612,9 @@ async function linuxGetMandatoryDenyPaths(
+
+   // The names a match can lie under, by path component.
+   const directoryNames = [
+-    ...dangerousDirectories,
+-    '.git/hooks',
+-    '.git/config',
+-    '.git/HEAD',
++    ...directories,
++    ...(gitHooks ? ['.git/hooks', '.git/HEAD'] : []),
++    ...(gitConfig ? ['.git/config'] : []),
+   ].map(name => normalizeCaseForComparison(name).split('/'))
+   for (const match of matches) {
+     const segments = path
+@@ -2099,7 +2090,7 @@ async function generateFilesystemArgs(
+   maskedFileStoreDir: string | undefined,
+   ripgrepConfig: RipgrepConfig = { command: 'rg' },
+   mandatoryDenySearchDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+-  allowGitConfig = false,
++  releaseMandatoryWriteDenies: readonly MandatoryWriteDenyRelease[] = [],
+   abortSignal?: AbortSignal,
+ ): Promise<{ args: string[]; mandatoryDenyArgs: number }> {
+   const args: string[] = []
+@@ -2611,7 +2602,7 @@ async function generateFilesystemArgs(
+       ...(await linuxGetMandatoryDenyPaths(
+         ripgrepConfig,
+         mandatoryDenySearchDepth,
+-        allowGitConfig,
++        releaseMandatoryWriteDenies,
+         abortSignal,
+       )),
+     ]
+@@ -3553,7 +3544,7 @@ export async function wrapCommandWithSandboxLinux(
+     binShell,
+     ripgrepConfig = { command: 'rg' },
+     mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+-    allowGitConfig = false,
++    releaseMandatoryWriteDenies = [],
+     gitSafeDirectories,
+     seccompConfig,
+     bwrapPath,
+@@ -3786,7 +3777,7 @@ export async function wrapCommandWithSandboxLinux(
+       maskedFileStoreDir,
+       ripgrepConfig,
+       mandatoryDenySearchDepth,
+-      allowGitConfig,
++      releaseMandatoryWriteDenies,
+       abortSignal,
+     )
+     const mountsStart = bwrapArgs.length
+diff --git a/src/sandbox/macos-sandbox-utils.ts b/src/sandbox/macos-sandbox-utils.ts
+index f0bf3c4add79c5f535f69078d08339fd5d63ada9..ff7160b03e5c5c215d87e41a44351c1027ab3ec9 100644
+--- a/src/sandbox/macos-sandbox-utils.ts
++++ b/src/sandbox/macos-sandbox-utils.ts
+@@ -18,8 +18,7 @@ import {
+   isStrictlyUnder as isPathStrictlyUnder,
+   nameLocation,
+   pathSpellings,
+-  DANGEROUS_FILES,
+-  getDangerousDirectories,
++  getMandatoryWriteDenyNames,
+ } from './sandbox-utils.js'
+ import {
+   denyGlobRegex,
+@@ -33,7 +32,10 @@ import type {
+   FsReadRestrictionConfig,
+   FsWriteRestrictionConfig,
+ } from './sandbox-schemas.js'
+-import type { IgnoreViolationsConfig } from './sandbox-config.js'
++import type {
++  IgnoreViolationsConfig,
++  MandatoryWriteDenyRelease,
++} from './sandbox-config.js'
+
+ export interface MacOSSandboxParams {
+   command: string
+@@ -82,7 +84,7 @@ export interface MacOSSandboxParams {
+   degradeToDenyPaths?: readonly string[]
+   ignoreViolations?: IgnoreViolationsConfig | undefined
+   allowPty?: boolean
+-  allowGitConfig?: boolean
++  releaseMandatoryWriteDenies?: readonly MandatoryWriteDenyRelease[]
+   /**
+    * Directories to emit as `safe.directory` via `GIT_CONFIG_*` env
+    * vars — see {@link buildPosixGitSafeDirEnv}.
+@@ -105,7 +107,7 @@ export interface MacOSSandboxParams {
+  * class and every one of these denies would match nothing.
+  */
+ export function macGetMandatoryDenyEntries(
+-  allowGitConfig = false,
++  releaseMandatoryWriteDenies: readonly MandatoryWriteDenyRelease[] = [],
+ ): PathEntry[] {
+   const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
+   const entries: PathEntry[] = []
+@@ -114,26 +116,19 @@ export function macGetMandatoryDenyEntries(
+   const beneathCwd = (pattern: string): PathEntry =>
+     anchoredGlobEntry(cwd, pattern)
+
+-  // Dangerous files - static paths in CWD + glob patterns for subtree
+-  for (const fileName of DANGEROUS_FILES) {
+-    entries.push(literal(fileName))
+-    entries.push(beneathCwd(`**/${fileName}`))
++  const { files, directories, gitHooks, gitConfig } =
++    getMandatoryWriteDenyNames(releaseMandatoryWriteDenies)
++  for (const fileName of files) {
++    entries.push(literal(fileName), beneathCwd(`**/${fileName}`))
+   }
+-
+-  // Dangerous directories
+-  for (const dirName of getDangerousDirectories()) {
+-    entries.push(literal(dirName))
+-    entries.push(beneathCwd(`**/${dirName}/**`))
++  for (const dirName of directories) {
++    entries.push(literal(dirName), beneathCwd(`**/${dirName}/**`))
+   }
+-
+-  // Git hooks are always blocked for security
+-  entries.push(literal('.git/hooks'))
+-  entries.push(beneathCwd('**/.git/hooks/**'))
+-
+-  // Git config - conditionally blocked based on allowGitConfig setting
+-  if (!allowGitConfig) {
+-    entries.push(literal('.git/config'))
+-    entries.push(beneathCwd('**/.git/config'))
++  if (gitHooks) {
++    entries.push(literal('.git/hooks'), beneathCwd('**/.git/hooks/**'))
++  }
++  if (gitConfig) {
++    entries.push(literal('.git/config'), beneathCwd('**/.git/config'))
+   }
+
+   return entries
+@@ -983,7 +978,7 @@ function writeRootEntries(
+ function generateWriteRules(
+   config: FsWriteRestrictionConfig | undefined,
+   logTag: string,
+-  allowGitConfig: boolean,
++  releaseMandatoryWriteDenies: readonly MandatoryWriteDenyRelease[],
+   writeRoots: readonly PathEntry[],
+ ): string[] {
+   if (!config) {
+@@ -1005,7 +1000,7 @@ function generateWriteRules(
+   const denyEntries = [
+     ...(config.denyWithinAllow || []).map(toPathEntry),
+     ...(config.literalDenyWithinAllow ?? []).map(toLiteralPathEntry),
+-    ...macGetMandatoryDenyEntries(allowGitConfig),
++    ...macGetMandatoryDenyEntries(releaseMandatoryWriteDenies),
+   ]
+   denyEntries.push(...alsoReadAs(config.denyWithinAllow, 'deny'))
+
+@@ -1061,7 +1056,7 @@ function generateSandboxProfile({
+   allowLocalBinding,
+   allowMachLookup,
+   allowPty,
+-  allowGitConfig = false,
++  releaseMandatoryWriteDenies = [],
+   enableWeakerNetworkIsolation = false,
+   allowAppleEvents = false,
+   logTag,
+@@ -1079,7 +1074,7 @@ function generateSandboxProfile({
+   allowLocalBinding?: boolean
+   allowMachLookup?: string[]
+   allowPty?: boolean
+-  allowGitConfig?: boolean
++  releaseMandatoryWriteDenies?: readonly MandatoryWriteDenyRelease[]
+   enableWeakerNetworkIsolation?: boolean
+   allowAppleEvents?: boolean
+   logTag: string
+@@ -1378,7 +1373,12 @@ function generateSandboxProfile({
+   // Write rules
+   profile.push('; File write')
+   profile.push(
+-    ...generateWriteRules(writeConfig, logTag, allowGitConfig, writeRoots),
++    ...generateWriteRules(
++      writeConfig,
++      logTag,
++      releaseMandatoryWriteDenies,
++      writeRoots,
++    ),
+   )
+
+   // Read-denied paths inside write roots: the read section's unlink/create
+@@ -1448,7 +1448,7 @@ export function wrapCommandWithSandboxMacOS(
+     maskedFileBinds,
+     degradeToDenyPaths,
+     allowPty,
+-    allowGitConfig = false,
++    releaseMandatoryWriteDenies = [],
+     gitSafeDirectories,
+     enableWeakerNetworkIsolation = false,
+     allowAppleEvents = false,
+@@ -1521,7 +1521,7 @@ export function wrapCommandWithSandboxMacOS(
+     allowLocalBinding,
+     allowMachLookup,
+     allowPty,
+-    allowGitConfig,
++    releaseMandatoryWriteDenies,
+     enableWeakerNetworkIsolation,
+     allowAppleEvents,
+     logTag,
+diff --git a/src/sandbox/sandbox-config.ts b/src/sandbox/sandbox-config.ts
+index dd3942a7f07f546c534fd1176c1164d1a8bbc885..e03ee122f878420c1d0afedb1e13cba9533c8069 100644
+--- a/src/sandbox/sandbox-config.ts
++++ b/src/sandbox/sandbox-config.ts
+@@ -991,11 +991,21 @@ export const FilesystemConfigSchema = z.object({
+   denyWrite: z
+     .array(filesystemPathEntrySchema)
+     .describe('Paths denied for writing (takes precedence over allowWrite)'),
+-  allowGitConfig: z
+-    .boolean()
++  releaseMandatoryWriteDenies: z
++    .array(
++      z.enum([
++        '.git/hooks',
++        '.git/config',
++        '.mcp.json',
++        '.vscode',
++        '.idea',
++        '.claude/commands',
++        '.claude/agents',
++      ]),
++    )
+     .optional()
+     .describe(
+-      'Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.',
++      'Names to omit from the built-in write denies. Write allows and explicit denies still apply.',
+     ),
+ })
+
+@@ -1553,6 +1563,9 @@ export type MitmProxyConfig = z.infer<typeof MitmProxyConfigSchema>
+ export type ParentProxyConfig = z.infer<typeof ParentProxyConfigSchema>
+ export type NetworkConfig = z.infer<typeof NetworkConfigSchema>
+ export type FilesystemConfig = z.infer<typeof FilesystemConfigSchema>
++export type MandatoryWriteDenyRelease = NonNullable<
++  FilesystemConfig['releaseMandatoryWriteDenies']
++>[number]
+ export type FilesystemPathEntry = z.infer<typeof filesystemPathEntrySchema>
+ export type CredentialMode = z.infer<typeof credentialModeSchema>
+ export type CredentialFileConfig = z.infer<typeof CredentialFileConfigSchema>
+diff --git a/src/sandbox/sandbox-manager.ts b/src/sandbox/sandbox-manager.ts
+index 55ed7e9d7f18e53cd3151dc4857a1f8f9b1e0b45..b2cdc453970a9f19bd1610964878761ca6e4fb92 100644
+--- a/src/sandbox/sandbox-manager.ts
++++ b/src/sandbox/sandbox-manager.ts
+@@ -1250,7 +1250,7 @@ async function initializeSteps(
+           // them, so the monitor must not judge by them either.
+           ...(config.filesystem.disabled
+             ? []
+-            : linuxGetCwdMandatoryDenyPaths(getAllowGitConfig())),
++            : linuxGetCwdMandatoryDenyPaths(getMandatoryWriteDenyReleases())),
+         ],
+         ignoreViolations: config.ignoreViolations,
+         resolveCommandText,
+@@ -2261,8 +2261,8 @@ function getMandatoryDenySearchDepth(): number {
+   return config?.mandatoryDenySearchDepth ?? 3
+ }
+
+-function getAllowGitConfig(): boolean {
+-  return config?.filesystem?.allowGitConfig ?? false
++function getMandatoryWriteDenyReleases() {
++  return config?.filesystem?.releaseMandatoryWriteDenies ?? []
+ }
+
+ /**
+@@ -2661,7 +2661,7 @@ async function wrapWithSandboxOnce(
+   // INVARIANT: one wrap, one configuration. updateConfig() can run in any of
+   // the turns above, and what was read before it must not be put together
+   // with what is read after it: the write list of one configuration with the
+-  // allowGitConfig of another is a policy nobody chose. So the wrap starts
++  // releases of another is a policy nobody chose. So the wrap starts
+   // over. Nothing from here to the platform's wrapper awaits.
+   //
+   // And one working directory, which a relative entry is resolved against
+@@ -2717,7 +2717,7 @@ async function wrapWithSandboxOnce(
+         allowMachLookup: getAllowMachLookup(),
+         ignoreViolations: getIgnoreViolations(),
+         allowPty,
+-        allowGitConfig: getAllowGitConfig(),
++        releaseMandatoryWriteDenies: getMandatoryWriteDenyReleases(),
+         gitSafeDirectories,
+         enableWeakerNetworkIsolation: getEnableWeakerNetworkIsolation(),
+         allowAppleEvents: getAllowAppleEvents(),
+@@ -2757,7 +2757,7 @@ async function wrapWithSandboxOnce(
+         binShell,
+         ripgrepConfig: getRipgrepConfig(),
+         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
+-        allowGitConfig: getAllowGitConfig(),
++        releaseMandatoryWriteDenies: getMandatoryWriteDenyReleases(),
+         gitSafeDirectories,
+         seccompConfig: getSeccompConfig(),
+         bwrapPath: config?.bwrapPath,
+diff --git a/src/sandbox/sandbox-utils.ts b/src/sandbox/sandbox-utils.ts
+index c85cbbdb9787f4e6e93d0db323032dcafba5833b..c37a3a64bb787d37742ab88867b2b1f23a5289a7 100644
+--- a/src/sandbox/sandbox-utils.ts
++++ b/src/sandbox/sandbox-utils.ts
+@@ -12,7 +12,10 @@ import {
+   parseGlob,
+   type GlobToken,
+ } from './glob-pattern.js'
+-import type { FilesystemPathEntry } from './sandbox-config.js'
++import type {
++  FilesystemPathEntry,
++  MandatoryWriteDenyRelease,
++} from './sandbox-config.js'
+
+ /**
+  * Dangerous files that should be protected from writes.
+@@ -49,6 +52,20 @@ export function getDangerousDirectories(): string[] {
+   ]
+ }
+
++export function getMandatoryWriteDenyNames(
++  releases: readonly MandatoryWriteDenyRelease[],
++) {
++  const released = new Set<string>(releases)
++  return {
++    files: DANGEROUS_FILES.filter(
++      name => name !== '.mcp.json' || !released.has(name),
++    ),
++    directories: getDangerousDirectories().filter(name => !released.has(name)),
++    gitHooks: !released.has('.git/hooks'),
++    gitConfig: !released.has('.git/config'),
++  }
++}
++
+ /**
+  * Normalizes a path for case-insensitive comparison.
+  * This prevents bypassing security checks using mixed-case paths on case-insensitive
+diff --git a/test/sandbox/deny-order-independence.test.ts b/test/sandbox/deny-order-independence.test.ts
+index cbcaab1e9f0560ced55772fd56836880aa00570e..e2bf1da0228eabc2fb9b3691bd78c3ccfc52d8e3 100644
+--- a/test/sandbox/deny-order-independence.test.ts
++++ b/test/sandbox/deny-order-independence.test.ts
+@@ -376,7 +376,7 @@ describe.if(isLinux)('Deny order independence over random trees', () => {
+               ? [...config.denyWithinAllow].reverse()
+               : config.denyWithinAllow,
+           },
+-          allowGitConfig: config.allowGitConfig,
++          releaseMandatoryWriteDenies: config.allowGitConfig ? ['.git/config'] : [],
+           allowAllUnixSockets: config.allowAllUnixSockets,
+         }),
+       )
+diff --git a/test/sandbox/glob-expand.test.ts b/test/sandbox/glob-expand.test.ts
+index 38e8f58270e3b238f72bfde4bb62c4d1bf690609..d3411716b915bc742b0c0110e6983a2c8d417e36 100644
+--- a/test/sandbox/glob-expand.test.ts
++++ b/test/sandbox/glob-expand.test.ts
+@@ -2740,7 +2740,7 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
+     }
+     // They differ in what the wrap reads before its first turn and after its
+     // last: put together, the first's write list and the second's
+-    // allowGitConfig would leave .git/config writable, which neither does.
++    // release of .git/config would leave it writable, which neither does.
+     const network = { allowedDomains: [], deniedDomains: [] }
+     const allowRead = [join(root, 'tree', '**/*.pem')]
+     const first = {
+@@ -2759,9 +2759,9 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
+         allowRead,
+         allowWrite: [],
+         denyWrite: [],
+-        allowGitConfig: true,
++        releaseMandatoryWriteDenies: ['.git/config'],
+       },
+-    }
++    } satisfies Parameters<typeof SandboxManager.updateConfig>[0]
+
+     const cwd = process.cwd()
+     process.chdir(root)
+diff --git a/test/sandbox/mandatory-deny-paths.test.ts b/test/sandbox/mandatory-deny-paths.test.ts
+index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08feec534889 100644
+--- a/test/sandbox/mandatory-deny-paths.test.ts
++++ b/test/sandbox/mandatory-deny-paths.test.ts
+@@ -605,7 +605,7 @@ describe.if(isSupportedPlatform)(
+       })
+     })
+
+-    describe('allowGitConfig option', () => {
++    describe('releasing the mandatory .git/config deny', () => {
+       async function runSandboxedWriteWithGitConfig(
+         filePath: string,
+         content: string,
+@@ -626,7 +626,7 @@ describe.if(isSupportedPlatform)(
+             needsNetworkRestriction: false,
+             readConfig: undefined,
+             writeConfig,
+-            allowGitConfig,
++            releaseMandatoryWriteDenies: allowGitConfig ? ['.git/config'] : [],
+           })
+         } else {
+           wrappedCommand = await wrapCommandWithSandboxLinux({
+@@ -634,7 +634,7 @@ describe.if(isSupportedPlatform)(
+             needsNetworkRestriction: false,
+             readConfig: undefined,
+             writeConfig,
+-            allowGitConfig,
++            releaseMandatoryWriteDenies: allowGitConfig ? ['.git/config'] : [],
+           })
+         }
+
+@@ -650,7 +650,7 @@ describe.if(isSupportedPlatform)(
+         }
+       }
+
+-      it('blocks writes to .git/config when allowGitConfig is false (default)', async () => {
++      it('blocks writes to .git/config without a release', async () => {
+         // Reset .git/config to original content
+         writeFileSync('.git/config', ORIGINAL_CONTENT)
+
+@@ -664,7 +664,7 @@ describe.if(isSupportedPlatform)(
+         expect(readFileSync('.git/config', 'utf8')).toBe(ORIGINAL_CONTENT)
+       })
+
+-      it('allows writes to .git/config when allowGitConfig is true', async () => {
++      it('allows writes to .git/config when .git/config is released', async () => {
+         // Reset .git/config to original content
+         writeFileSync('.git/config', ORIGINAL_CONTENT)
+
+@@ -680,7 +680,7 @@ describe.if(isSupportedPlatform)(
+         )
+       })
+
+-      it('still blocks writes to .git/hooks even when allowGitConfig is true', async () => {
++      it('still blocks writes to .git/hooks when .git/config is released', async () => {
+         // Reset pre-commit to original content
+         writeFileSync('.git/hooks/pre-commit', ORIGINAL_CONTENT)
+
+@@ -1580,8 +1580,8 @@ describe.if(isSupportedPlatform)(
+ )
+
+ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
+-  it('includes .git/config in deny patterns when allowGitConfig is false', () => {
+-    const patterns = macGetMandatoryDenyEntries(false).map(e => e.path)
++  it('includes .git/config in deny patterns without a release', () => {
++    const patterns = macGetMandatoryDenyEntries([]).map(e => e.path)
+
+     // Should include .git/config pattern
+     const hasGitConfigPattern = patterns.some(
+@@ -1590,8 +1590,8 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
+     expect(hasGitConfigPattern).toBe(true)
+   })
+
+-  it('excludes .git/config from deny patterns when allowGitConfig is true', () => {
+-    const patterns = macGetMandatoryDenyEntries(true).map(e => e.path)
++  it('excludes .git/config from deny patterns when .git/config is released', () => {
++    const patterns = macGetMandatoryDenyEntries(['.git/config']).map(e => e.path)
+
+     // Should NOT include .git/config pattern
+     const hasGitConfigPattern = patterns.some(
+@@ -1600,11 +1600,11 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
+     expect(hasGitConfigPattern).toBe(false)
+   })
+
+-  it('always includes .git/hooks in deny patterns regardless of allowGitConfig', () => {
+-    const patternsWithoutGitConfig = macGetMandatoryDenyEntries(false).map(
++  it('always includes .git/hooks in deny patterns regardless of the .git/config release', () => {
++    const patternsWithoutGitConfig = macGetMandatoryDenyEntries([]).map(
+       e => e.path,
+     )
+-    const patternsWithGitConfig = macGetMandatoryDenyEntries(true).map(
++    const patternsWithGitConfig = macGetMandatoryDenyEntries(['.git/config']).map(
+       e => e.path,
+     )
+
+diff --git a/test/sandbox/mandatory-deny-releases.test.ts b/test/sandbox/mandatory-deny-releases.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cebcc2f90fa95bfcb225dd262eea519c80989de
+--- /dev/null
++++ b/test/sandbox/mandatory-deny-releases.test.ts
+@@ -0,0 +1,169 @@
++import { expect, it } from 'bun:test'
++import { spawnSync } from 'node:child_process'
++import {
++  mkdirSync,
++  mkdtempSync,
++  readFileSync,
++  rmSync,
++  writeFileSync,
++} from 'node:fs'
++import { tmpdir } from 'node:os'
++import { dirname, join } from 'node:path'
++import {
++  cleanupBwrapMountPoints,
++  wrapCommandWithSandboxLinux,
++} from '../../src/sandbox/linux-sandbox-utils.js'
++import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
++import {
++  FilesystemConfigSchema,
++  SandboxRuntimeConfigSchema,
++  type MandatoryWriteDenyRelease,
++} from '../../src/sandbox/sandbox-config.js'
++import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
++import { isLinux, isMacOS } from '../helpers/platform.js'
++
++const fixtures = [
++  ['.vscode', '.vscode/settings.json'],
++  ['.idea', '.idea/settings.xml'],
++  ['.mcp.json', '.mcp.json'],
++  ['.git/config', '.git/config'],
++  ['.git/hooks', '.git/hooks/fixture'],
++  ['.claude/commands', '.claude/commands/fixture.md'],
++  ['.claude/agents', '.claude/agents/fixture.md'],
++] satisfies [MandatoryWriteDenyRelease, string][]
++
++it.each(['.bashrc', '.git', '.claude', '.vscode/settings.json'])(
++  'rejects %s as a mandatory write-deny release',
++  name => {
++    const result = FilesystemConfigSchema.safeParse({
++      denyRead: [],
++      denyWrite: [],
++      allowWrite: ['.'],
++      releaseMandatoryWriteDenies: [name],
++    })
++    expect(result.success).toBe(false)
++  },
++)
++
++it.skipIf(!isLinux && !isMacOS).each(fixtures)(
++  'releases only %s in the working directory and below it',
++  async (release, target) => {
++    const cwd = process.cwd()
++    const workspace = mkdtempSync(join(tmpdir(), 'srt-releases-'))
++    try {
++      process.chdir(workspace)
++
++      for (const prefix of ['.', 'nested']) {
++        for (const path of [
++          ...fixtures.map(([, fixture]) => fixture),
++          '.bashrc',
++          '.git/HEAD',
++          'ordinary',
++        ]) {
++          const file = join(prefix, path)
++          mkdirSync(dirname(file), { recursive: true })
++          writeFileSync(file, 'original')
++        }
++      }
++
++      async function write(
++        file: string,
++        releases: MandatoryWriteDenyRelease[],
++        denyWithinAllow: string[] = [],
++      ) {
++        const options = {
++          command: `printf changed > '${file}'`,
++          needsNetworkRestriction: false,
++          readConfig: undefined,
++          writeConfig: { allowOnly: ['.'], denyWithinAllow },
++          releaseMandatoryWriteDenies: releases,
++        }
++        const wrapped = isMacOS
++          ? wrapCommandWithSandboxMacOS(options)
++          : await wrapCommandWithSandboxLinux(options)
++        return spawnSync('/bin/sh', ['-c', wrapped], { encoding: 'utf8' })
++      }
++
++      const baseline = await write('ordinary', [])
++      expect(baseline.status, baseline.stderr).toBe(0)
++
++      for (const prefix of ['.', 'nested']) {
++        const file = join(prefix, target)
++        expect((await write(file, [])).status).not.toBe(0)
++        expect((await write(file, [release], [file])).status).not.toBe(0)
++        expect(readFileSync(file, 'utf8')).toBe('original')
++
++        const result = await write(file, [release])
++        expect(result.status, result.stderr).toBe(0)
++        expect(readFileSync(file, 'utf8')).toBe('changed')
++
++        for (const other of [
++          ...fixtures
++            .filter(([name]) => name !== release)
++            .map(([, path]) => path),
++          '.bashrc',
++        ]) {
++          const otherFile = join(prefix, other)
++          expect((await write(otherFile, [release])).status).not.toBe(0)
++          expect(readFileSync(otherFile, 'utf8')).toBe('original')
++        }
++      }
++    } finally {
++      process.chdir(cwd)
++      cleanupBwrapMountPoints({ force: true })
++      rmSync(workspace, { recursive: true, force: true })
++    }
++  },
++)
++
++it.skipIf(!isLinux && !isMacOS)(
++  'applies and revokes a release through the runtime configuration',
++  async () => {
++    const cwd = process.cwd()
++    const workspace = mkdtempSync(join(tmpdir(), 'srt-release-config-'))
++    try {
++      process.chdir(workspace)
++      mkdirSync('.vscode')
++      writeFileSync('.vscode/settings.json', 'original')
++      writeFileSync('replacement.json', 'changed')
++
++      const config = SandboxRuntimeConfigSchema.parse({
++        network: { allowedDomains: [], deniedDomains: [] },
++        filesystem: {
++          allowWrite: ['.'],
++          denyWrite: [],
++          denyRead: [],
++          releaseMandatoryWriteDenies: ['.vscode'],
++        },
++      })
++      await SandboxManager.initialize(config)
++
++      async function move() {
++        try {
++          const command = await SandboxManager.wrapWithSandbox(
++            'mv -f replacement.json .vscode/settings.json',
++          )
++          return spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' })
++        } finally {
++          SandboxManager.cleanupAfterCommand()
++        }
++      }
++
++      const allowed = await move()
++      expect(allowed.status, allowed.stderr).toBe(0)
++      expect(readFileSync('.vscode/settings.json', 'utf8')).toBe('changed')
++
++      SandboxManager.updateConfig({
++        ...config,
++        filesystem: { ...config.filesystem, releaseMandatoryWriteDenies: [] },
++      })
++      writeFileSync('replacement.json', 'denied')
++      expect((await move()).status).not.toBe(0)
++      expect(readFileSync('.vscode/settings.json', 'utf8')).toBe('changed')
++    } finally {
++      await SandboxManager.reset()
++      process.chdir(cwd)
++      rmSync(workspace, { recursive: true, force: true })
++    }
++  },
++)

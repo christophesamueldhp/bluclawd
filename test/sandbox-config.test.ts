@@ -185,7 +185,7 @@ describe("globalSandboxSetting", () => {
 
 	it("does not release a protected path listed in project settings", () => {
 		const global = { sandbox: { enabled: true, filesystem: { allowWrite: ["."] } } };
-		const project = { sandbox: { filesystem: { allowWrite: [".agents"] } } };
+		const project = { sandbox: { filesystem: { allowWrite: [".agents", ".vscode"] } } };
 		const sm = SettingsManager.fromStorage(
 			{ withLock: (scope, read) => read(JSON.stringify(scope === "global" ? global : project)) },
 			{ projectTrusted: true },
@@ -194,6 +194,7 @@ describe("globalSandboxSetting", () => {
 		if (setting.kind !== "on") throw new Error(setting.kind);
 		const config = runtimeConfig(setting.settings, [], "/proj", "/home/u", "/tmp/x", [], []);
 		expect(config.filesystem.denyWrite).toEqual([...projectDenies, taskOutputDeny]);
+		expect(config.filesystem.releaseMandatoryWriteDenies).toEqual([]);
 	});
 });
 
@@ -267,10 +268,26 @@ describe("runtimeConfig", () => {
 			credentials: { files: [] },
 			network: { allowedDomains: ["github.com"], deniedDomains: [], denyUnixSockets: [] },
 			filesystem: {
+				releaseMandatoryWriteDenies: [],
 				denyRead: ["/home/u/**/.env*"],
 				allowWrite: ["/proj", "/tmp/x", "/home/u/.npm", "/Volumes/x"],
 				denyWrite: ["/etc", ...projectDenies, taskOutputDeny],
 			},
+		});
+	});
+
+	it("derives the runtime's release list only from exact global allowWrite entries", async () => {
+		const setting = parseSandbox({
+			enabled: true,
+			filesystem: {
+				allowWrite: ["/proj/.idea/", "./.claude", ".vscode/settings.json", "/other/.mcp.json", "."],
+				releaseMandatoryWriteDenies: [".git/config"],
+			},
+		});
+		if (setting.kind !== "on") throw new Error(setting.kind);
+		const config = runtimeConfig(setting.settings, [], cwd, home, tmp, [], []);
+		expect(await checkRuntimeConfig(config)).toMatchObject({
+			filesystem: { releaseMandatoryWriteDenies: [".idea", ".claude/commands", ".claude/agents"] },
 		});
 	});
 });
@@ -404,6 +421,7 @@ describe("srt's own settings", () => {
 				denyUnixSockets: [],
 			},
 			filesystem: {
+				releaseMandatoryWriteDenies: [],
 				allowRead: ["~/.ssh/known_hosts"],
 				denyRead: ["/proj/**/.env*", "/home/u/.ssh"],
 				allowWrite: ["/proj", "/tmp/x"],

@@ -15,6 +15,7 @@ import {
 	sandboxWriteDenies,
 	type UncheckedRuntimeConfig,
 } from "../sandbox/config.ts";
+import { mandatoryWriteDenyReleases } from "../sandbox/confinement-config.ts";
 import { endRunProcesses, prepareRunContainment, type RunContainment } from "../sandbox/run-containment.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
 import type { RpcDenyRules } from "./rpc-child.ts";
@@ -65,7 +66,8 @@ export function runShellConfig(
 	const unique = (list: string[]) => [...new Set(list)];
 	const deniedDomains = written.network?.deniedDomains;
 	const dotGit = join(workspace.root, ".git");
-	const writeDenies = sandboxWriteDenies(workspace.root, home, on?.allowWrite ?? []).filter(
+	const globalAllowWrite = on?.allowWrite ?? [];
+	const writeDenies = sandboxWriteDenies(workspace.root, home, globalAllowWrite).filter(
 		({ path }) => !path.startsWith(dotGit + sep),
 	);
 	return {
@@ -77,6 +79,7 @@ export function runShellConfig(
 				allowMachLookup: [runMachMarker(scope.runId)],
 			},
 			filesystem: {
+				releaseMandatoryWriteDenies: mandatoryWriteDenyReleases(workspace.root, home, globalAllowWrite),
 				denyRead: unique([
 					realpathSync(agentDir),
 					...ruled(["Read"]),

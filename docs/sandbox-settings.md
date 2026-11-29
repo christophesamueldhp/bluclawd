@@ -38,6 +38,7 @@ What bluclawd adds before it hands the config to `srt`:
 | `filesystem.denyRead` | Plus every `Read(<path>)` deny rule |
 | `filesystem.denyWrite` | Plus every `Edit(<path>)` and `Write(<path>)` deny rule, protected project paths, and pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) by every spelling through its symlinks. `allowWrite` cannot reopen the agent directory. On Linux a symlink on the way that lies in a writable path can still be swapped |
 | `filesystem.allowWrite` | Extra writable paths in the `workspace` profile |
+| `filesystem.releaseMandatoryWriteDenies` | Derived from exact global `allowWrite` entries |
 | Everything else | Sent as written |
 
 `network.allowedDomains`, `network.denyUnixSockets` and the three `filesystem` lists take strings
@@ -183,7 +184,6 @@ code, not JSON, so these keys do nothing from settings. They are `allowPlaintext
 | `allowRead` | paths | Readable again inside a `denyRead` area. For example, deny `private` and allow `private/README.md` |
 | `allowWrite` | paths | Extra writable paths in the `workspace` profile |
 | `denyWrite` | paths | Not writable even inside `allowWrite`; wins over `allowWrite` |
-| `allowGitConfig` | boolean | Removes the runtime's `.git/config` deny. bluclawd still denies writes to the working directory's `.git/config` |
 
 Paths take globs: `*`, `**`, `?`, `[abc]`. On Linux, `allowWrite` and `denyWrite` take literal
 paths and accept a trailing `/**` for a directory and its contents. A read glob needs a literal
@@ -196,15 +196,18 @@ File deny rules in `permissions.deny` follow the [permissions syntax](../README.
 
 bluclawd protects `.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`, `.idea/`,
 `.claude/` and `.mcp.json` in the working directory before those paths exist. A run's shell
-uses its worktree as the working directory. An exact entry in the global `allowWrite` list can
-release `.pi/`, `.agents/`, or `.claude/` outside its `commands/` and `agents/` directories. These
-releases apply to shells and pi's `write` and `edit`. An entry for `.` leaves every protected path
-in place. The run shell's Git protections and the runtime's other write denies still apply.
+uses its worktree as the working directory. Name a protected path exactly in the global
+`allowWrite` list to release it for shells and the main session's `write` and `edit` tools. An entry
+for `.` or a file within a protected directory leaves that protection in place. Use `.claude`
+to release the whole directory, including settings, commands and agents. Entries for
+`.claude/commands` or `.claude/agents` alone leave the parent directory protected.
 
-The runtime protects these paths from shell writes even inside `allowWrite`: shell rc files (`.bashrc`, `.zshrc`,
-`.profile`, …), `.gitconfig`, `.gitmodules`, `.ripgreprc`, `.mcp.json`, `.git/hooks`,
-`.vscode`, `.idea`, `.claude/commands`, and `.claude/agents`. bluclawd protects `.git/config`
-even when `allowWrite` names it.
+Remove the old `allowGitConfig` key from existing settings. To release `.git/config`,
+add it to `allowWrite`. The private runtime's
+`releaseMandatoryWriteDenies` list is derived by bluclawd and also applies to matching names
+below the working directory. The profile's writable directories, explicit write denies and the
+run shell's Git protections still apply. The runtime always denies writes to shell startup files
+such as `.bashrc`, `.zshrc` and `.profile`, as well as `.gitconfig`, `.gitmodules` and `.ripgreprc`.
 
 ## Credentials
 
