@@ -13,6 +13,7 @@ import {
 import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { createGitignoreFilter, inGitWorktree } from "./gitignore.ts";
 import type { runSandboxCommand } from "./runtime.ts";
+import { searchToolText } from "./search-settings.ts";
 
 type GrepDefinition = ReturnType<typeof createGrepToolDefinition>;
 type RgEvent = { kind: "summary" } | { kind: "match" | "context"; file: string; number: number; text: string };
@@ -58,6 +59,7 @@ export function createSearchGrep({
 	const stock = createGrepToolDefinition(cwd);
 	return {
 		...stock,
+		...searchToolText(stock),
 		async execute(_id, { pattern, path, glob, ignoreCase, literal, context, limit }, signal, _onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Operation aborted");
 			const requested = resolveToCwd(path || ".", ctx?.cwd || cwd);

@@ -55,7 +55,7 @@ import {
 	stopSandbox,
 } from "./runtime.ts";
 import { createSearchFind } from "./search-find.ts";
-import { globalRespectGitignore } from "./search-settings.ts";
+import { globalRespectGitignore, searchToolText } from "./search-settings.ts";
 
 const runtimeTools = new Set(["bash", "monitor", "write", "edit", "grep"]);
 const policyOnlyTools = new Set(["read", "ls", "find"]);
@@ -169,11 +169,13 @@ function factory(pi: ExtensionAPI): void {
 		});
 		pi.registerTool({
 			...stock.find,
+			...searchToolText(stock.find),
 			defaultActive: false,
 			execute: async (...args) => activeTools(false).find.execute(...args),
 		});
 		pi.registerTool({
 			...stock.grep,
+			...searchToolText(stock.grep),
 			defaultActive: false,
 			execute: async (...args) => activeTools(true).grep.execute(...args),
 		});

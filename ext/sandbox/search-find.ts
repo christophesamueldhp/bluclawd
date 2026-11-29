@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { basename, isAbsolute, join, matchesGlob } from "node:path";
 import { createFindToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createGitignoreFilter } from "./gitignore.ts";
+import { searchToolText } from "./search-settings.ts";
 
 export function createSearchFind({
 	cwd,
@@ -18,6 +19,7 @@ export function createSearchFind({
 	const find = createFindToolDefinition(cwd);
 	return {
 		...find,
+		...searchToolText(find),
 		execute(...args: Parameters<typeof find.execute>) {
 			const signal = args[2];
 			const ignored = respectGitignore ? createGitignoreFilter((path) => visible(path, false)) : undefined;
