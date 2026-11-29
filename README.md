@@ -738,9 +738,9 @@ It is read when a session starts, so `/reload` after editing:
   `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
   User permission rules still apply in both sandbox modes. Confined `find` skips `.git` and `node_modules`
   and currently searches other ignored files.
-- `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file tools. Shells can then
-  access the protected project paths, credential files, and background job output. `/sandbox status`
-  reports when filesystem protection is off.
+- `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file tools.
+  Network restrictions and user permission rules still apply. `/sandbox status` warns that
+  filesystem protection is off for all tools.
 - No write reaches pi's agent directory, whatever `filesystem.allowWrite` says: a command cannot
   turn the sandbox off in its `settings.json`, add an extension or a skill there, or `pi install`.
   On Linux the sandbox does not start when a symlink on the way to it lies where commands may write
@@ -765,15 +765,16 @@ It is read when a session starts, so `/reload` after editing:
   started, so the sandbox does not start with `network.allowAllUnixSockets` there. On macOS,
   another pi install's private server sockets follow the configured Unix-socket rules. See
   [docs/sandbox-settings.md](docs/sandbox-settings.md#bluclawds-own-sockets).
-- When the sandbox cannot run, or its `sandbox` setting is malformed, pi refuses the model's
-  shell and file tools and reports the reason. `bash` is also
+- When the sandbox policy is valid but the runtime cannot start, pi refuses `bash`, `monitor`,
+  `write`, `edit`, and `grep` and reports the reason. `read`, `ls`, and `find` still follow the
+  configured filesystem policy. `bash` is also
   refused when bluclawd's background-bash extension is disabled, since pi's own `bash` does
   not run inside the sandbox. pi's `powershell` tool is blocked while it is on.
-- If pi cannot read or parse global settings, bluclawd refuses `bash` and `monitor` and names
-  the file. With the sandbox on, unreadable or unparseable settings in a trusted project or a
-  malformed `permissions.deny` in either scope also stop both tools. Settings in an untrusted
-  project are ignored. With the sandbox off, a malformed deny list only warns. Fix the file and
-  run `/reload` to restore the tools.
+- If pi cannot read or parse global settings, bluclawd refuses the model's shell and file tools
+  and names the file. With the sandbox on, malformed sandbox settings, unreadable or unparseable
+  settings in a trusted project, and a malformed `permissions.deny` in either scope also stop
+  these tools. Settings in an untrusted project are ignored. With the sandbox off, a malformed
+  deny list only warns. Fix the file and run `/reload` to restore the tools.
 - Outside the sandbox: commands you type with `!`, MCP servers and other extensions; `monitor`'s `ws` source
   (an in-process WebSocket that reads no files); and background jobs already running when you
   turn the sandbox on, until they are restarted. An app the model

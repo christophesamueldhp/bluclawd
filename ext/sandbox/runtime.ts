@@ -43,7 +43,7 @@ export interface SandboxEngine {
 export type SandboxStatus =
 	| { kind: "off" }
 	| { kind: "ready"; filesystemDisabled?: true }
-	| { kind: "unavailable"; reason: string };
+	| { kind: "unavailable"; reason: string; policyInvalid?: true };
 
 const state = sharedRef<{
 	status: SandboxStatus;
@@ -163,12 +163,14 @@ async function start(
 ): Promise<SandboxStatus> {
 	// `srt` keeps the callback it gets at initialize, so it gets one that follows the latest session's.
 	state.set({ ...state.get(), ask });
-	if (platform === "win32") {
-		return markSandboxUnavailable("the sandbox needs macOS, Linux or WSL2; on Windows run pi in WSL2");
-	}
 	try {
-		const checked = await checkRuntimeConfig(config);
-		if (typeof checked === "string") return markSandboxUnavailable(checked);
+		const checked = await checkRuntimeConfig(config).catch((error: unknown) =>
+			error instanceof Error ? error.message : String(error),
+		);
+		if (typeof checked === "string") return setStatus({ kind: "unavailable", reason: checked, policyInvalid: true });
+		if (platform === "win32") {
+			return markSandboxUnavailable("the sandbox needs macOS, Linux or WSL2; on Windows run pi in WSL2");
+		}
 		checked.credentials = {
 			...checked.credentials,
 			envVars: [
