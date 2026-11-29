@@ -10,14 +10,16 @@ import {
 	sessionReleases,
 	validSandboxReleases,
 } from "../sandbox/releases.ts";
+import { globalRespectGitignore } from "../sandbox/search-settings.ts";
 import { within } from "./run-workspace.ts";
 
 export interface RunSandboxInputs {
 	defaultSecrets: boolean;
+	respectGitignore?: boolean;
 	releases: readonly SandboxRelease[];
 }
 
-export const defaultRunSandboxInputs: RunSandboxInputs = { defaultSecrets: true, releases: [] };
+export const defaultRunSandboxInputs: RunSandboxInputs = { defaultSecrets: true, respectGitignore: true, releases: [] };
 
 export function isRunSandboxInputs(value: unknown): value is RunSandboxInputs {
 	return (
@@ -25,6 +27,7 @@ export function isRunSandboxInputs(value: unknown): value is RunSandboxInputs {
 		typeof value === "object" &&
 		"defaultSecrets" in value &&
 		typeof value.defaultSecrets === "boolean" &&
+		(!("respectGitignore" in value) || typeof value.respectGitignore === "boolean") &&
 		"releases" in value &&
 		validSandboxReleases(value.releases)
 	);
@@ -51,7 +54,14 @@ export function admitRunSandboxInputs(
 			...globalFolderReleases(sandbox, cwd).map(({ release }) => release),
 			...Array.from(protectedPaths, (name) => ({ kind: "protected" as const, name })),
 		];
-		return { ok: true, inputs: { defaultSecrets: defaultSecrets !== false, releases } };
+		return {
+			ok: true,
+			inputs: {
+				defaultSecrets: defaultSecrets !== false,
+				respectGitignore: globalRespectGitignore(settings),
+				releases,
+			},
+		};
 	} catch (error) {
 		return { ok: false, error: `Cannot launch subagent: its sandbox policy could not be read (${String(error)}).` };
 	}
@@ -76,6 +86,7 @@ export function narrowRunSandboxInputs(
 	const releases = new Set(current.releases.map(releaseTarget));
 	return {
 		defaultSecrets: previous.defaultSecrets || current.defaultSecrets,
+		respectGitignore: previous.respectGitignore ?? true,
 		releases: previous.releases.filter((release) => releases.has(releaseTarget(release))),
 	};
 }

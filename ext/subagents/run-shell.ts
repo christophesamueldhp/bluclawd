@@ -54,12 +54,14 @@ export function createRunShell(
 		agentDir,
 		ask,
 		defaultSecrets = true,
+		respectGitignore = true,
 		releases,
 	}: {
 		user: () => SandboxSetting;
 		agentDir: string;
 		ask: AskNetwork;
 		defaultSecrets?: boolean;
+		respectGitignore?: boolean;
 		releases?: readonly SandboxRelease[];
 	},
 ) {
@@ -89,6 +91,7 @@ export function createRunShell(
 	const marker = runMachMarker(scope.runId);
 	const confinement = createConfinement({
 		workspace: { cwd, tmp },
+		respectGitignore,
 		home,
 		ownAgentDirs: [],
 		releases:

@@ -748,8 +748,10 @@ It is read when a session starts, so `/reload` after editing:
   protects shell startup files, `.gitconfig`, `.gitmodules` and `.ripgreprc`.
 - The runtime enforces `write` and `edit` limits for the orchestrator and runs. It also runs `grep` inside the sandbox.
   `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
-  User permission rules still apply in both sandbox modes. Confined `find` skips `.git` and `node_modules`
-  and currently searches other ignored files.
+  User permission rules still apply in both sandbox modes.
+- `grep` and `find` respect `.gitignore` in both sandbox modes and in runs. Set
+  `search.respectGitignore` to `false` in global settings to include ignored files in searches.
+  [File search settings](docs/sandbox-settings.md#file-search) apply independently of read and write access.
 - `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file tools.
   Network restrictions and user permission rules still apply. `/sandbox status` warns that
   filesystem protection is off for all tools.

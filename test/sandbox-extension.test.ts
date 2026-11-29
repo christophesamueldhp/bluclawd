@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEventBus,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	type EventBus,
 	type ExtensionAPI,
 	type ExtensionToolContext,
@@ -203,16 +205,79 @@ describe("the extension", () => {
 	function loadFileTools(settings: Record<string, unknown>) {
 		const tools = new Map<string, RegisteredTool>();
 		const session = load(settings, (tool) => tools.set(tool.name, tool));
+		const toolContext = () => ({ cwd: session.ctx.cwd }) as ExtensionToolContext;
 		return {
 			...session,
+			toolContext,
 			async execute(name: string, input: Parameters<RegisteredTool["execute"]>[1]) {
 				const tool = tools.get(name);
 				if (!tool) throw new Error(`Expected a registered ${name} tool`);
-				const context = { cwd: session.ctx.cwd } as ExtensionToolContext;
-				return tool.execute(name, input, undefined, undefined, context);
+				return tool.execute(name, input, undefined, undefined, toolContext());
 			},
 		};
 	}
+
+	it.each([
+		{ enabled: false, respectGitignore: undefined },
+		{ enabled: true, respectGitignore: undefined },
+		{ enabled: false, respectGitignore: false },
+		{ enabled: true, respectGitignore: false },
+	])(
+		"applies the global .gitignore search setting with sandbox settings %j",
+		async ({ enabled, respectGitignore }) => {
+			mkdirSync(join(dir, "dist"));
+			mkdirSync(join(dir, ".pi"));
+			writeFileSync(
+				join(dir, ".pi", "settings.json"),
+				JSON.stringify({ search: { respectGitignore: respectGitignore === false } }),
+			);
+			writeFileSync(join(dir, ".gitignore"), "dist/\n");
+			writeFileSync(join(dir, "dist", "bundle.js"), "searchable fixture\n");
+			writeFileSync(join(dir, "source.js"), "searchable fixture\n");
+			const { start, execute, toolContext } = loadFileTools({ sandbox: { enabled }, search: { respectGitignore } });
+			await start();
+
+			const grep = (await execute("grep", { pattern: "searchable fixture" })).content[0];
+			const find = (await execute("find", { pattern: "*.js" })).content[0];
+			const paths = respectGitignore === false ? ["dist/bundle.js", "source.js"] : ["source.js"];
+			if (grep?.type !== "text" || find?.type !== "text") throw new Error("Expected text search results");
+			expect(grep.text.split("\n").sort()).toEqual(paths.map((path) => `${path}:1: searchable fixture`));
+			expect(find.text.split("\n").sort()).toEqual(paths);
+			const target = { path: "dist/bundle.js" };
+			const read = enabled
+				? await execute("read", target)
+				: await createReadToolDefinition(dir).execute("read", target, undefined, undefined, toolContext());
+			expect(read.content).toEqual([{ type: "text", text: "searchable fixture\n" }]);
+			const write = { ...target, content: "updated fixture\n" };
+			if (enabled) await execute("write", write);
+			else await createWriteToolDefinition(dir).execute("write", write, undefined, undefined, toolContext());
+			expect(readFileSync(join(dir, "dist", "bundle.js"), "utf8")).toBe("updated fixture\n");
+		},
+	);
+
+	it("keeps nested .gitignore exceptions and skips ignored paths in targeted searches", async () => {
+		mkdirSync(join(dir, "pkg", "dist"), { recursive: true });
+		writeFileSync(join(dir, ".gitignore"), "*.js\n");
+		writeFileSync(join(dir, "pkg", ".gitignore"), "!keep.js\ndist/\n");
+		for (const path of ["pkg/keep.js", "pkg/hide.js", "pkg/dist/keep.js"]) {
+			writeFileSync(join(dir, path), "searchable fixture\n");
+		}
+		const { start, execute } = loadFileTools({});
+		await start();
+
+		expect((await execute("find", { path: "pkg", pattern: "*.js" })).content).toEqual([
+			{ type: "text", text: "keep.js" },
+		]);
+		expect((await execute("find", { path: "pkg/dist", pattern: "*.js" })).content).toEqual([
+			{ type: "text", text: "No files found matching pattern" },
+		]);
+		expect((await execute("grep", { path: "pkg", pattern: "searchable fixture", glob: "*.js" })).content).toEqual([
+			{ type: "text", text: "keep.js:1: searchable fixture" },
+		]);
+		expect((await execute("grep", { path: "pkg/hide.js", pattern: "searchable fixture" })).content).toEqual([
+			{ type: "text", text: "No matches found" },
+		]);
+	});
 
 	it("releases a default secret for the session and protects it again in a new session", async () => {
 		const path = join(home, ".config", "gh", "hosts.yml");
@@ -409,7 +474,7 @@ describe("the extension", () => {
 		const credential = join(getAgentDir(), "auth.json");
 		writeFileSync(credential, "test credential");
 
-		expect(registerTool).not.toHaveBeenCalled();
+		expect(registerTool.mock.calls.map(([tool]) => tool.name)).toEqual(["find", "grep"]);
 		expect(await permission.call("read", credential)).toBeUndefined();
 		expect(await permission.call("read", "notes.txt")).toMatchObject({ block: true });
 		expect(await permission.call("edit", "notes.txt")).toMatchObject({ block: true });
@@ -443,7 +508,7 @@ describe("the extension", () => {
 		const permission = loadPermissions(ctx, events);
 		await permission.start({ type: "session_start", reason: "startup" });
 		await start();
-		expect(registerTool).not.toHaveBeenCalled();
+		expect(registerTool.mock.calls.map(([tool]) => tool.name)).toEqual(["find", "grep"]);
 
 		await command("on");
 		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();

@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
 	createGrepToolDefinition,
 	DEFAULT_MAX_BYTES,
@@ -11,10 +11,16 @@ import {
 	truncateLine,
 } from "@earendil-works/pi-coding-agent";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
+import { createGitignoreFilter, inGitWorktree } from "./gitignore.ts";
 import type { runSandboxCommand } from "./runtime.ts";
+import { searchToolText } from "./search-settings.ts";
 
 type GrepDefinition = ReturnType<typeof createGrepToolDefinition>;
 type RgEvent = { kind: "summary" } | { kind: "match" | "context"; file: string; number: number; text: string };
+const noMatches: Awaited<ReturnType<GrepDefinition["execute"]>> = {
+	content: [{ type: "text", text: "No matches found" }],
+	details: undefined,
+};
 
 function rgText(data: unknown): string {
 	if (!data || typeof data !== "object") return "";
@@ -37,14 +43,23 @@ function rgLine(line: string): RgEvent | undefined {
 	return file ? { kind: event.type, file, number: data.line_number, text: rgText(data.lines) } : undefined;
 }
 
-export function createConfinedGrep(
-	cwd: string,
-	readablePath: (path: string) => string,
-	runCommand: typeof runSandboxCommand,
-): GrepDefinition {
+export function createSearchGrep({
+	cwd,
+	respectGitignore,
+	runCommand,
+	readablePath = (path: string) => path,
+	canRead = () => true,
+}: {
+	cwd: string;
+	respectGitignore: boolean;
+	runCommand: typeof runSandboxCommand;
+	readablePath?: (path: string) => string;
+	canRead?: (path: string) => boolean;
+}): GrepDefinition {
 	const stock = createGrepToolDefinition(cwd);
 	return {
 		...stock,
+		...searchToolText(stock),
 		async execute(_id, { pattern, path, glob, ignoreCase, literal, context, limit }, signal, _onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Operation aborted");
 			const requested = resolveToCwd(path || ".", ctx?.cwd || cwd);
@@ -54,6 +69,8 @@ export function createConfinedGrep(
 				.catch(() => {
 					throw new Error(`Path not found: ${requested}`);
 				});
+			const ignored = respectGitignore ? createGitignoreFilter(canRead) : undefined;
+			if (ignored?.(requested, isDirectory)) return noMatches;
 			const bundled = join(getAgentDir(), "bin", process.platform === "win32" ? "rg.exe" : "rg");
 			let rg = "rg";
 			try {
@@ -64,6 +81,8 @@ export function createConfinedGrep(
 			const contextLines = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
 			const matchLimit = Math.max(1, Math.floor(limit ?? 100));
 			const args = ["--no-config", "--no-messages", "--json", "--line-number", "--color=never", "--hidden"];
+			if (!respectGitignore) args.push("--no-ignore-vcs");
+			else if (!inGitWorktree(isDirectory ? searchPath : dirname(searchPath))) args.push("--no-require-git");
 			if (ignoreCase) args.push("--ignore-case");
 			if (literal) args.push("--fixed-strings");
 			if (glob) args.push("--glob", glob.replace(/^(!?)(?:\.\/)+/, "$1"));
@@ -78,6 +97,7 @@ export function createConfinedGrep(
 			let contextEnd = 0;
 			let limited = false;
 			let searched = false;
+			const ignoredFiles = new Map<string, boolean>();
 			const details: GrepToolDetails = {};
 			const result = await runCommand([rg, ...args], isDirectory ? searchPath : cwd, undefined, {
 				signal,
@@ -92,6 +112,14 @@ export function createConfinedGrep(
 					if (event.kind === "summary") {
 						searched = true;
 						return true;
+					}
+					if (ignored && isDirectory) {
+						let skip = ignoredFiles.get(event.file);
+						if (skip === undefined) {
+							skip = ignored(resolve(requested, event.file), false);
+							ignoredFiles.set(event.file, skip);
+						}
+						if (skip) return true;
 					}
 					const capped = matches >= matchLimit;
 					const trailing = event.file === lastMatchFile && event.number <= contextEnd;
@@ -120,7 +148,7 @@ export function createConfinedGrep(
 			if (result.exitCode !== 0 && result.exitCode !== 1 && !(result.exitCode === 2 && searched)) {
 				throw new Error(result.stderr || `ripgrep exited with code ${result.exitCode}`);
 			}
-			if (matches === 0) return { content: [{ type: "text", text: "No matches found" }], details: undefined };
+			if (matches === 0) return noMatches;
 
 			const truncation = truncateHead(output.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
 			const notices: string[] = [];
