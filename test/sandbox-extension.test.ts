@@ -203,18 +203,16 @@ describe("the extension", () => {
 	}
 
 	function loadFileTools(settings: Record<string, unknown>) {
-		const tools = new Map<string, RegisteredTool>([
-			["read", createReadToolDefinition(dir)],
-			["write", createWriteToolDefinition(dir)],
-		]);
+		const tools = new Map<string, RegisteredTool>();
 		const session = load(settings, (tool) => tools.set(tool.name, tool));
+		const toolContext = () => ({ cwd: session.ctx.cwd }) as ExtensionToolContext;
 		return {
 			...session,
+			toolContext,
 			async execute(name: string, input: Parameters<RegisteredTool["execute"]>[1]) {
 				const tool = tools.get(name);
 				if (!tool) throw new Error(`Expected a registered ${name} tool`);
-				const context = { cwd: session.ctx.cwd } as ExtensionToolContext;
-				return tool.execute(name, input, undefined, undefined, context);
+				return tool.execute(name, input, undefined, undefined, toolContext());
 			},
 		};
 	}
@@ -236,7 +234,7 @@ describe("the extension", () => {
 			writeFileSync(join(dir, ".gitignore"), "dist/\n");
 			writeFileSync(join(dir, "dist", "bundle.js"), "searchable fixture\n");
 			writeFileSync(join(dir, "source.js"), "searchable fixture\n");
-			const { start, execute } = loadFileTools({ sandbox: { enabled }, search: { respectGitignore } });
+			const { start, execute, toolContext } = loadFileTools({ sandbox: { enabled }, search: { respectGitignore } });
 			await start();
 
 			const grep = (await execute("grep", { pattern: "searchable fixture" })).content[0];
@@ -245,10 +243,14 @@ describe("the extension", () => {
 			if (grep?.type !== "text" || find?.type !== "text") throw new Error("Expected text search results");
 			expect(grep.text.split("\n").sort()).toEqual(paths.map((path) => `${path}:1: searchable fixture`));
 			expect(find.text.split("\n").sort()).toEqual(paths);
-			expect((await execute("read", { path: "dist/bundle.js" })).content).toEqual([
-				{ type: "text", text: "searchable fixture\n" },
-			]);
-			await execute("write", { path: "dist/bundle.js", content: "updated fixture\n" });
+			const target = { path: "dist/bundle.js" };
+			const read = enabled
+				? await execute("read", target)
+				: await createReadToolDefinition(dir).execute("read", target, undefined, undefined, toolContext());
+			expect(read.content).toEqual([{ type: "text", text: "searchable fixture\n" }]);
+			const write = { ...target, content: "updated fixture\n" };
+			if (enabled) await execute("write", write);
+			else await createWriteToolDefinition(dir).execute("write", write, undefined, undefined, toolContext());
 			expect(readFileSync(join(dir, "dist", "bundle.js"), "utf8")).toBe("updated fixture\n");
 		},
 	);
