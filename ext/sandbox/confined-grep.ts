@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
 import {
 	createGrepToolDefinition,
 	DEFAULT_MAX_BYTES,
 	formatSize,
 	type GrepToolDetails,
+	getAgentDir,
 	truncateHead,
 	truncateLine,
 } from "@earendil-works/pi-coding-agent";
@@ -16,11 +19,67 @@ import { searchToolText } from "./search-settings.ts";
 
 type GrepDefinition = ReturnType<typeof createGrepToolDefinition>;
 const piToolsManager = new URL("./utils/tools-manager.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href;
+const runProcess = promisify(execFile);
+const systemToolPath = "/usr/bin:/bin";
+const rgBinary = process.platform === "win32" ? "rg.exe" : "rg";
 type RgEvent = { kind: "summary" } | { kind: "match" | "context"; file: string; number: number; text: string };
 const noMatches: Awaited<ReturnType<GrepDefinition["execute"]>> = {
 	content: [{ type: "text", text: "No matches found" }],
 	details: undefined,
 };
+
+async function isExecutable(path: string): Promise<boolean> {
+	try {
+		await access(path, constants.X_OK);
+		return (await stat(path)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+async function ripgrepOnPath(path: string, cwd: string): Promise<string | undefined> {
+	for (const entry of path.split(delimiter)) {
+		const candidate = resolve(cwd, entry, rgBinary);
+		if (await isExecutable(candidate)) return candidate;
+	}
+}
+
+async function confinedRipgrep(
+	cwd: string,
+	readablePath: (path: string) => string,
+	signal?: AbortSignal,
+): Promise<string | undefined> {
+	const managed = async (path: string) => {
+		try {
+			const resolved = readablePath(path);
+			return (await isExecutable(resolved)) ? resolved : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	const installed =
+		(await managed(join(getAgentDir(), "bin", rgBinary))) ??
+		(await ripgrepOnPath(process.env.PATH ?? systemToolPath, cwd));
+	if (installed) return installed;
+	const { stdout } = await runProcess(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			'const { ensureTool } = await import(process.argv[1]); process.stdout.write((await ensureTool("rg")) ?? "");',
+			piToolsManager,
+		],
+		{ cwd: "/", env: { ...process.env, PATH: systemToolPath }, signal },
+	);
+	const provisioned = stdout.trim();
+	if (!provisioned) return undefined;
+	return provisioned === "rg" ? ripgrepOnPath(systemToolPath, "/") : managed(provisioned);
+}
+
+async function unconfinedRipgrep(): Promise<string | undefined> {
+	const { ensureTool }: { ensureTool(tool: "rg"): Promise<string | undefined> } = await import(piToolsManager);
+	return ensureTool("rg");
+}
 
 function rgText(data: unknown): string {
 	if (!data || typeof data !== "object") return "";
@@ -47,7 +106,7 @@ export function createSearchGrep({
 	cwd,
 	respectGitignore,
 	runCommand,
-	readablePath = (path: string) => path,
+	readablePath,
 	canRead = () => true,
 }: {
 	cwd: string;
@@ -63,7 +122,7 @@ export function createSearchGrep({
 		async execute(_id, { pattern, path, glob, ignoreCase, literal, context, limit }, signal, _onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Operation aborted");
 			const requested = resolveToCwd(path || ".", ctx?.cwd || cwd);
-			const searchPath = readablePath(requested);
+			const searchPath = readablePath ? readablePath(requested) : requested;
 			const isDirectory = await stat(searchPath)
 				.then((info) => info.isDirectory())
 				.catch(() => {
@@ -71,19 +130,9 @@ export function createSearchGrep({
 				});
 			const ignored = respectGitignore ? createSearchIgnoreFilter(canRead, [".gitignore"]) : undefined;
 			if (ignored?.(requested, isDirectory)) return noMatches;
-			const { ensureTool }: { ensureTool(tool: "rg"): Promise<string | undefined> } = await import(piToolsManager);
-			const provisioned = await ensureTool("rg");
-			if (!provisioned) throw new Error("ripgrep (rg) is not available");
-			let rg = provisioned;
-			if (isAbsolute(provisioned)) {
-				try {
-					const executable = readablePath(provisioned);
-					await access(executable, constants.X_OK);
-					rg = executable;
-				} catch {
-					rg = "rg";
-				}
-			}
+			const commandCwd = isDirectory ? searchPath : cwd;
+			const rg = readablePath ? await confinedRipgrep(commandCwd, readablePath, signal) : await unconfinedRipgrep();
+			if (!rg) throw new Error("ripgrep (rg) is not available");
 			const contextLines = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
 			const matchLimit = Math.max(1, Math.floor(limit ?? 100));
 			const args = ["--no-config", "--no-messages", "--json", "--line-number", "--color=never", "--hidden"];
@@ -105,7 +154,7 @@ export function createSearchGrep({
 			let searched = false;
 			const ignoredFiles = new Map<string, boolean>();
 			const details: GrepToolDetails = {};
-			const result = await runCommand([rg, ...args], isDirectory ? searchPath : cwd, undefined, {
+			const result = await runCommand([rg, ...args], commandCwd, undefined, {
 				signal,
 				onLine(raw) {
 					let event: ReturnType<typeof rgLine>;

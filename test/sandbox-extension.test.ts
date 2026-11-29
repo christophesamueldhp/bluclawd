@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
 	copyFileSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -10,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEventBus,
@@ -348,6 +349,25 @@ describe("the extension", () => {
 		expect((await execute("find", { pattern: "**/*.json" })).content).toEqual([
 			{ type: "text", text: ".config/settings.json" },
 		]);
+	});
+
+	it.skipIf(process.platform === "win32")("does not launch the discovered rg outside the sandbox runner", async () => {
+		const bin = join(home, "search-bin");
+		mkdirSync(bin);
+		symlinkSync(execFileSync("which", ["rg"], { encoding: "utf8" }).trim(), join(bin, "system-rg"));
+		writeFileSync(
+			join(bin, "rg"),
+			'#!/bin/sh\nbin=$(/usr/bin/dirname "$0")\nif [ "$1" = "--version" ]; then touch "$bin/probed"; fi\nexec "$bin/system-rg" "$@"\n',
+			{ mode: 0o700 },
+		);
+		vi.stubEnv("PATH", [bin, process.env.PATH].join(delimiter));
+		writeFileSync(join(dir, "source.txt"), "searchable fixture\n");
+		const { start, execute } = loadFileTools({ sandbox: { enabled: true } });
+		await start();
+		expect((await execute("grep", { pattern: "searchable fixture" })).content).toEqual([
+			{ type: "text", text: "source.txt:1: searchable fixture" },
+		]);
+		expect(existsSync(join(bin, "probed"))).toBe(false);
 	});
 
 	it.each([true, false])("find honors .ignore and .fdignore (respectGitignore: %s)", async (respectGitignore) => {
