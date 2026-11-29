@@ -19,6 +19,7 @@ const supported =
 describe.skipIf(!supported)(
 	"the sandbox, for real",
 	() => {
+		const originalCwd = process.cwd();
 		let dir: string;
 		let agentDir: string;
 		const probe = join(homedir(), `.bluclawd-sandbox-probe-${process.pid}`);
@@ -62,14 +63,15 @@ describe.skipIf(!supported)(
 			);
 		}
 
-		async function configure(allowWrite: string[] = []): Promise<void> {
-			const config = configuration(allowWrite, ["Read(**/.env*)", "Read(*.txt)"]);
+		async function configure(allowWrite: string[] = [], denyRules: string[] = []): Promise<void> {
+			const config = configuration(allowWrite, ["Read(**/.env*)", "Read(*.txt)", ...denyRules]);
 			const asker = networkAsker(() => ({ hasUI: true, ui: { confirm } }) as never);
 			expect(await startSandbox(config, asker.ask)).toEqual({ kind: "ready" });
 		}
 
 		beforeAll(async () => {
 			dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-sandbox-it-")));
+			process.chdir(dir);
 			writeFileSync(join(dir, ".env"), "SECRET=hunter2\n");
 			writeFileSync(join(dir, "app.ts"), "const SECRET = process.env.SECRET;\n");
 			writeFileSync(join(dir, "draft.txt"), "draft\n");
@@ -85,6 +87,7 @@ describe.skipIf(!supported)(
 
 		afterAll(async () => {
 			await stopSandbox();
+			process.chdir(originalCwd);
 			delete process.env.BLUCLAWD_IT_TOKEN;
 			delete process.env.PI_CODING_AGENT_DIR;
 			rmSync(agentDir, { recursive: true, force: true });
@@ -194,6 +197,65 @@ describe.skipIf(!supported)(
 				expect((await run("mkdir -p .pi && printf denied > .pi/other-fixture")).code).not.toBe(0);
 				expect(readFileSync(join(dir, ".agents/released-fixture"), "utf8")).toBe("allowed");
 				expect(existsSync(join(dir, ".pi/other-fixture"))).toBe(false);
+			} finally {
+				await configure();
+			}
+		});
+
+		it.each([
+			[".vscode", [".vscode/settings.json"]],
+			[".git/hooks", [".git/hooks/pre-commit"]],
+			[".git/config", [".git/config"]],
+			[".mcp.json", [".mcp.json"]],
+			[".idea", [".idea/settings.xml"]],
+			[".claude", [".claude/settings.json", ".claude/commands/example.md", ".claude/agents/example.md"]],
+		])("allows a sandboxed shell to write %s after a global release", async (release, targets) => {
+			try {
+				writeFileSync(join(dir, ".bashrc"), "original");
+				await configure([release, ".bashrc"]);
+				for (const target of targets) {
+					const path = join(dir, target);
+					mkdirSync(dirname(path), { recursive: true });
+					expect(await run(`printf changed > ${target}`)).toMatchObject({ code: 0 });
+					expect(readFileSync(path, "utf8")).toBe("changed");
+				}
+				const protectedTarget = release === ".vscode" ? ".idea/fixture" : ".vscode/fixture";
+				mkdirSync(join(dir, dirname(protectedTarget)), { recursive: true });
+				writeFileSync(join(dir, protectedTarget), "original");
+				expect((await run(`printf denied > ${protectedTarget}`)).code).not.toBe(0);
+				expect(readFileSync(join(dir, protectedTarget), "utf8")).toBe("original");
+				expect((await run("printf denied > .bashrc")).code).not.toBe(0);
+				expect(readFileSync(join(dir, ".bashrc"), "utf8")).toBe("original");
+			} finally {
+				await configure();
+			}
+		});
+
+		it("keeps .claude protected when allowWrite names only its children", async () => {
+			try {
+				await configure([".", ".claude/commands", ".claude/agents"]);
+				for (const target of [
+					".claude/settings.json",
+					".claude/commands/example.md",
+					".claude/agents/example.md",
+				]) {
+					mkdirSync(join(dir, dirname(target)), { recursive: true });
+					writeFileSync(join(dir, target), "original");
+					expect((await run(`printf denied > ${target}`)).code).not.toBe(0);
+					expect(readFileSync(join(dir, target), "utf8")).toBe("original");
+				}
+			} finally {
+				await configure();
+			}
+		});
+
+		it("keeps a user write deny within a released .claude directory", async () => {
+			try {
+				await configure([".claude"], ["Write(.claude/settings.json)"]);
+				mkdirSync(join(dir, ".claude"), { recursive: true });
+				writeFileSync(join(dir, ".claude/settings.json"), "original");
+				expect((await run("printf denied > .claude/settings.json")).code).not.toBe(0);
+				expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).toBe("original");
 			} finally {
 				await configure();
 			}

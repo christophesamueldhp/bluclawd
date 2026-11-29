@@ -48,7 +48,8 @@ import {
 	sealedRunInbox,
 	sealRunInbox,
 } from "./run-mailbox.ts";
-import { runShellTmp } from "./run-shell.ts";
+import type { RunSandboxInputs } from "./run-sandbox-inputs.ts";
+import { RUN_SANDBOX_RUNTIME_TOOLS, runShellTmp } from "./run-shell.ts";
 import {
 	discardWorktree,
 	type IsolatedWorkspace,
@@ -114,6 +115,7 @@ export interface RunDefinition extends AgentDefinition {
 	admitted: { provider: string; modelId: string; thinkingLevel: string };
 	workspace?: IsolatedWorkspace;
 	shell?: { runId: string; runDir: string };
+	sandbox?: RunSandboxInputs;
 	admittedAt?: number;
 }
 
@@ -183,12 +185,8 @@ export function rpcRunTools(
 	return { ok: true, tools: [...named] };
 }
 
-/** Where tools and logins commonly keep credentials: no run reads them, whatever the user's rules say. */
-const HOME_CREDENTIALS = [
-	"Read(~/.ssh/**)",
-	"Read(~/.aws/**)",
+const ADDITIONAL_HOME_CREDENTIALS = [
 	"Read(~/.gnupg/**)",
-	"Read(~/.config/gh/**)",
 	"Read(~/.config/gcloud/**)",
 	"Read(~/.azure/**)",
 	"Read(~/.kube/**)",
@@ -226,7 +224,7 @@ export function rpcDenyRules(
 			{
 				cwd: homedir(),
 				rules: [
-					...HOME_CREDENTIALS,
+					...ADDITIONAL_HOME_CREDENTIALS,
 					...["auth.json", "models.json"].map((name) => absoluteRead(join(agentDir, name))),
 					...ownAndDefaultServerDirs().map((dir) => absoluteRead(join(dir, "**"))),
 				],
@@ -467,12 +465,13 @@ export async function executeRpcRun(
 	};
 	let contained: RunContainment | undefined;
 	const host = prepareRpcHost(launch.runDir, spec);
-	if (launch.tools.includes("bash")) {
+	if (launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
 		const ready = await prepareRunContainment();
-		if (!ready.ok) {
+		if (ready.ok) {
+			contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
+		} else if (launch.tools.includes("bash")) {
 			return didNotStart(`its shell cannot be contained (${ready.reason})`);
 		}
-		contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
 	}
 	const found = recovered ? generationState(launch.runDir, record.generation) : undefined;
 	const taken = found && "hostPid" in found ? found.hostPid : undefined;

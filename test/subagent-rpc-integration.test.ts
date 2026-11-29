@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -14,7 +15,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { processAlive } from "../daemon/processes.ts";
-import { conversation, FAUX, type FauxRequest, hasTmux, PI_CLI, type RealPi, startRealPi } from "./helpers/real-pi.ts";
+import {
+	conversation,
+	DEFAULT_EXTENSIONS,
+	FAUX,
+	type FauxRequest,
+	hasTmux,
+	PI_CLI,
+	type RealPi,
+	startRealPi,
+} from "./helpers/real-pi.ts";
 import { findRun, reportSeqs } from "./helpers/run-files.ts";
 import { piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
@@ -96,6 +106,22 @@ const chainIds = (request: FauxRequest) =>
 
 function scriptProtectedRun(real: RealPi, editorDir = ".idea") {
 	repository(real.cwd, { "notes.txt": "original\n" });
+	const settings = join(real.agentDir, "settings.json");
+	writeFileSync(
+		settings,
+		JSON.stringify({
+			...JSON.parse(readFileSync(settings, "utf8")),
+			sandbox: {
+				enabled: false,
+				releases: {
+					[realpathSync(real.cwd)]: [
+						{ kind: "protected", name: ".pi" },
+						{ kind: "protected", name: ".idea" },
+					],
+				},
+			},
+		}),
+	);
 	real.script("w", [
 		{ tool: "write", args: { path: ".pi/notes.txt", content: "project notes\n" } },
 		{ tool: "write", args: { path: `${editorDir}/notes.txt`, content: "editor notes\n" } },
@@ -110,6 +136,57 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 	afterEach(async () => {
 		await pi?.stop();
 		pi = undefined;
+	});
+
+	it("keeps a completed run available for Integration after the active profile refuses it", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
+		pi = real;
+		repository(real.cwd, { "notes.txt": "original\n" });
+		const settingsPath = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				...JSON.parse(read(real.agentDir, "settings.json")),
+				sandbox: {
+					enabled: true,
+					profile: "read-only",
+				},
+			}),
+		);
+		real.script("w", [
+			{ tool: "write", args: { path: "notes.txt", content: "updated\n" } },
+			{ text: "Updated the notes." },
+		]);
+		const integrate = { tool: "subagent_integrate", args: { agent: "w" } };
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			integrate,
+			{ text: "First attempt finished." },
+			integrate,
+			{ text: "Second attempt finished." },
+			integrate,
+			{ text: "Third attempt finished." },
+		]);
+		const pane = real.start(["--", "delegate"]);
+		const screen = () => real.tmux.capture(pane, 80).join("\n");
+		const first = await real.waitForRequests("main", 3);
+		expect(toolResults(first[2]).at(-1)).toMatch(/Not integrated: .*read-only profile/);
+		expect(read(real.cwd, "notes.txt")).toBe("original\n");
+		await waitFor(() => expect(screen()).toContain("First attempt finished."));
+		real.tmux.sendKeys(pane, ["/sandbox profile custom", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Profile: custom."));
+		real.tmux.sendKeys(pane, ["Integrate with the custom profile", "Enter"]);
+		const second = await real.waitForRequests("main", 5);
+		expect(toolResults(second[4]).at(-1)).toContain("outside the custom profile's writable area");
+		expect(read(real.cwd, "notes.txt")).toBe("original\n");
+		await waitFor(() => expect(screen()).toContain("Second attempt finished."));
+		real.tmux.sendKeys(pane, ["/sandbox profile workspace", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Profile: workspace."));
+		real.tmux.sendKeys(pane, ["Integrate the completed run", "Enter"]);
+		const third = await real.waitForRequests("main", 7);
+		expect(toolResults(third[6]).at(-1)).toContain("Integration: applied M notes.txt");
+		expect(read(real.cwd, "notes.txt")).toBe("updated\n");
 	});
 
 	it("refuses an Integration when the run's worktree changes during approval", async () => {

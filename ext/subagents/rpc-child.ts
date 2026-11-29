@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import {
 	type BashOperations,
 	createBashToolDefinition,
@@ -13,6 +13,7 @@ import {
 	type ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
@@ -22,6 +23,7 @@ import type { AskNetwork } from "../sandbox/runtime.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
+import { isRunSandboxInputs, type RunSandboxInputs } from "./run-sandbox-inputs.ts";
 import { createRunShell } from "./run-shell.ts";
 import { within } from "./run-workspace.ts";
 
@@ -39,34 +41,40 @@ interface RunPolicy {
 	deny: RpcDenyRules[];
 	workspace?: { root: string; source: string; gitDir: string };
 	shell?: { runId: string; runDir: string };
+	sandbox?: RunSandboxInputs;
 }
 
 const SHELL_EXCLUSIVE_FILE_TOOLS = ["read", "grep", "find", "ls", "edit", "write"];
 
 export const WRITE_TOOLS = ["edit", "write"];
 
+const runPolicySchema = Type.Object({
+	tools: Type.Array(Type.String()),
+	deny: Type.Array(Type.Object({ cwd: Type.String(), rules: Type.Array(Type.String()) })),
+	workspace: Type.Optional(
+		Type.Object({
+			root: Type.String(),
+			baseline: Type.Object({ source: Type.String(), gitDir: Type.String() }),
+		}),
+	),
+	shell: Type.Optional(Type.Object({ runId: Type.String(), runDir: Type.String() })),
+	sandbox: Type.Optional(Type.Unknown()),
+});
+
 function readPolicy(path: unknown): RunPolicy | undefined {
 	try {
-		const { tools, deny, workspace, shell } = JSON.parse(readFileSync(String(path), "utf8"));
-		const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === "string");
-		const root = workspace?.root;
-		const source = workspace?.baseline?.source;
-		const gitDir = workspace?.baseline?.gitDir;
-		const valid =
-			strings(tools) &&
-			Array.isArray(deny) &&
-			deny.every((set) => typeof set?.cwd === "string" && strings(set.rules)) &&
-			(workspace === undefined ||
-				(typeof root === "string" && typeof source === "string" && typeof gitDir === "string")) &&
-			(shell === undefined || (typeof shell.runId === "string" && typeof shell.runDir === "string"));
-		return valid
-			? {
-					tools,
-					deny,
-					...(workspace ? { workspace: { root, source, gitDir } } : {}),
-					...(shell ? { shell: { runId: shell.runId, runDir: shell.runDir } } : {}),
-				}
-			: undefined;
+		if (typeof path !== "string") return undefined;
+		const data: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (!Value.Check(runPolicySchema, data)) return undefined;
+		const { tools, deny, workspace, shell, sandbox } = data;
+		if (sandbox !== undefined && !isRunSandboxInputs(sandbox)) return undefined;
+		return {
+			tools,
+			deny,
+			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
+			...(shell && { shell }),
+			...(sandbox && { sandbox }),
+		};
 	} catch {
 		return undefined;
 	}
@@ -161,7 +169,6 @@ export default function rpcChild(pi: ExtensionAPI): void {
 		}
 	});
 	const shell = runShell(
-		currentPolicy,
 		() => commandPrefix,
 		async (run) => {
 			while (commandRunning) await commandRunning;
@@ -178,10 +185,40 @@ export default function rpcChild(pi: ExtensionAPI): void {
 			}
 		},
 	);
+	pi.on("session_start", (_event, ctx) => {
+		const path = pi.getFlag(RUN_DEFINITION_FLAG);
+		const admitted = currentPolicy();
+		if (typeof path !== "string" || !admitted) return;
+		const dir = dirname(path);
+		const runDir = basename(dir) === "generations" ? dirname(dir) : dir;
+		const agentDir = getAgentDir();
+		const sandbox = shell.configure(
+			{ runId: basename(runDir), runDir, cwd: ctx.cwd, workspace: admitted.workspace, deny: admitted.deny },
+			{
+				agentDir,
+				user: () => {
+					const settings = SettingsManager.create(ctx.cwd, agentDir);
+					const unread = settings.drainErrors().find(({ scope }) => scope === "global");
+					return unread
+						? { kind: "invalid", reason: `${unread.path ?? "global settings"} could not be read or parsed` }
+						: globalSandboxSetting(settings);
+				},
+				...admitted.sandbox,
+			},
+		);
+		const tools = new Set(admitted.tools);
+		const { read, ls, find, grep, write, edit } = sandbox.fileTools;
+		if (tools.has(read.name)) pi.registerTool(read);
+		if (tools.has(ls.name)) pi.registerTool(ls);
+		if (tools.has(find.name)) pi.registerTool(find);
+		if (tools.has(grep.name)) pi.registerTool(grep);
+		if (tools.has(write.name)) pi.registerTool(write);
+		if (tools.has(edit.name)) pi.registerTool(edit);
+	});
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
 		const admitted = currentPolicy();
-		if (!admitted) return { block: true, reason: "Refused: this run's admitted tools could not be read." };
+		if (!admitted) return { block: true, reason: "Refused: this run's admitted policy could not be read." };
 		const alwaysGranted = event.toolName === SUBAGENT_MESSAGE_TOOL;
 		if (alwaysGranted) return undefined;
 		const lost = shell.uncontained();
@@ -189,10 +226,8 @@ export default function rpcChild(pi: ExtensionAPI): void {
 		if (!admitted.tools.includes(event.toolName)) {
 			return { block: true, reason: `Refused: this run was not given ${event.toolName}.` };
 		}
-		if (admitted.shell && SHELL_EXCLUSIVE_FILE_TOOLS.includes(event.toolName)) {
-			while (commandRunning) await commandRunning;
-			fileToolsRunning.add(event.toolCallId);
-		}
+		const problem = await shell.policyError();
+		if (problem) return { block: true, reason: `Refused: this run's sandbox policy could not be read (${problem}).` };
 		if (event.toolName === "bash" && (!admitted.shell || !admitted.workspace)) {
 			return { block: true, reason: "Refused: this run has no shell of its own." };
 		}
@@ -210,6 +245,12 @@ export default function rpcChild(pi: ExtensionAPI): void {
 				const denied = evaluateToolCallDeny(rules, event.toolName, input, at);
 				if (denied) return denied;
 			}
+		}
+		if (admitted.shell && SHELL_EXCLUSIVE_FILE_TOOLS.includes(event.toolName)) {
+			while (commandRunning) await commandRunning;
+			const lost = shell.uncontained();
+			if (lost) return { block: true, reason: lost };
+			fileToolsRunning.add(event.toolCallId);
 		}
 		return undefined;
 	});
@@ -293,11 +334,7 @@ function dropDeniedGrepLines(
 	return filtered;
 }
 
-function runShell(
-	policy: () => RunPolicy | undefined,
-	commandPrefix: () => string | undefined,
-	exclusive: <T>(run: () => Promise<T>) => Promise<T>,
-) {
+function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: () => Promise<T>) => Promise<T>) {
 	let ui: Pick<ExtensionUIContext, "select"> | undefined;
 	const answers = new Map<string, Promise<boolean>>();
 	let lastDialogSettled: Promise<unknown> = Promise.resolve();
@@ -315,19 +352,21 @@ function runShell(
 	};
 	let shell: ReturnType<typeof createRunShell> | undefined;
 	const exec: BashOperations["exec"] = (command, cwd, options) => {
-		const admitted = policy();
-		if (!admitted?.shell || !admitted.workspace) throw new Error("Refused: this run has no shell of its own.");
-		const agentDir = getAgentDir();
-		shell ??= createRunShell(
-			{ ...admitted.shell, workspace: admitted.workspace, deny: admitted.deny },
-			{ agentDir, user: () => globalSandboxSetting(SettingsManager.create(cwd, agentDir)), ask },
-		);
 		const current = shell;
+		if (!current) throw new Error("Refused: this run has no shell of its own.");
 		const prefixBelowDenyCheck = commandPrefix();
 		return exclusive(() => current.exec(withCommandPrefix(prefixBelowDenyCheck, command), cwd, options));
 	};
 	const base = createBashToolDefinition(process.cwd(), { operations: { exec } });
 	return {
+		configure: (
+			scope: Parameters<typeof createRunShell>[0],
+			options: Omit<Parameters<typeof createRunShell>[1], "ask">,
+		) => {
+			shell = createRunShell(scope, { ...options, ask });
+			return shell;
+		},
+		policyError: () => shell?.policyError() ?? Promise.resolve("the run sandbox is not ready"),
 		tool: {
 			...base,
 			executionMode: "sequential" as const,

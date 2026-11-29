@@ -101,7 +101,7 @@ _Avoid_: idle, stopped, done (while runs are working)
 ### Confinement
 
 **Sandbox**:
-The operating-system boundary around everything the model's tools do in a session, its commands and its file tools alike. A run is confined exactly as far as its orchestrator, narrowed to its own workspace.
+The boundary around the model's commands and file tools. The orchestrator's sandbox is opt-in. A run always uses its own sandbox and takes the orchestrator's default-secret setting and releases at Admission.
 _Avoid_: permissions, deny rules (they match text and hold with the sandbox off)
 
 **Deny rule**:
@@ -109,12 +109,20 @@ A rule that blocks a tool call whose text matches it, whether the sandbox is on 
 _Avoid_: permission, policy (for the sandbox's)
 
 **Sandbox profile**:
-How far the sandbox lets the model write: nowhere (read-only), the project and temp (workspace), or the directories the user lists (custom).
+The model's filesystem access while the sandbox is on. Read-only confines writes to session temp. Workspace lets the model write the project, temp, and configured extra directories. Custom lets the model read the project and system directories, read and write session temp and its listed write directories, and read its listed read-only directories.
 _Avoid_: mode, permission mode
 
 **Protected path**:
-A path in the project that configures an agent or Git, such as `.pi/` or `.git/hooks`, which nothing the model runs may write unless the user allows it.
+A project configuration path, such as `.pi/` or `.git/hooks`, that the filesystem sandbox protects from writes by default.
 _Avoid_: secret (the files the model may not read)
+
+**Default secret**:
+A path in the sandbox's optional credential file list, such as `.env` or `~/.ssh`. The list restricts reads. File tools also refuse writes to these paths.
+_Avoid_: protected path (the paths the model may not write)
+
+**Release**:
+The user's exception for one protected path, default secret, or credential variable. A release applies to a session or project folder. A run takes its orchestrator's releases at Admission.
+_Avoid_: allow rule, permission, grant
 
 ### Tasks
 

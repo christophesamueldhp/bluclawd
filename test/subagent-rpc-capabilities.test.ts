@@ -223,10 +223,14 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 			const look = real.requests("look");
 			expect(look).toHaveLength(denied.length + 3);
 			denied.forEach((path, i) => {
-				expect(lastToolResult(look[i + 1])?.text, path).toMatch(/Blocked by permission rule|Refused/);
+				expect(lastToolResult(look[i + 1])?.text, path).toMatch(
+					/Blocked by permission rule|Sandbox refused|Refused/,
+				);
 			});
 			expect(lastToolResult(look[denied.length + 1])?.text).toBe("token FINE\n");
-			expect(lastToolResult(look[denied.length + 2])?.text).toMatch(/Blocked by permission rule/);
+			expect(lastToolResult(look[denied.length + 2])?.text).toContain(
+				"default secret. The user can run /sandbox allow ~/.ssh.",
+			);
 			expect(JSON.stringify(look)).not.toMatch(/SECRET-|"key":"faux"|api_key/);
 		},
 	);

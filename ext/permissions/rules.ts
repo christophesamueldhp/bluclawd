@@ -228,8 +228,8 @@ export function workingDirectoryFoldsCase(cwd: string): boolean {
 	}
 }
 
-function pathRulePatterns(ruleSubject: string, cwd: string): RegExp[] {
-	const path = resolveDenyRulePath(ruleSubject, cwd, homedir());
+export function pathRulePatterns(ruleSubject: string, cwd: string, home = homedir()): RegExp[] {
+	const path = resolveDenyRulePath(ruleSubject, cwd, home);
 	const flags = workingDirectoryFoldsCase(cwd) ? "iu" : "";
 	const patterns = [globToRegExp(path, "deny-path", flags)];
 	const starIdx = path.indexOf("*");

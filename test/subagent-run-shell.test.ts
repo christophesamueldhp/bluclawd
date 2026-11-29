@@ -12,10 +12,11 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runMachMarker } from "../daemon/run-members.ts";
+import { parseSandbox } from "../ext/sandbox/config.ts";
 import { endRunProcesses, prepareRunContainment, runProcesses } from "../ext/sandbox/run-containment.ts";
 import { rpcDenyRules } from "../ext/subagents/rpc-runs.ts";
 import { createRunShell, type RunShellScope, runShellTmp } from "../ext/subagents/run-shell.ts";
@@ -452,5 +453,27 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 		const result = await running.catch((error: Error) => ({ code: null, output: error.message }));
 		expect(result.code).not.toBe(0);
 		expect(await quietAfterBeats(path)).toEqual({ started: true, quiet: true });
+	});
+
+	it("releases the whole .claude directory without releasing the run's Git directory", async () => {
+		await SandboxManager.reset();
+		const user = parseSandbox({ enabled: true, filesystem: { allowWrite: [".claude", ".git/config"] } });
+		const released = createRunShell(scope, { agentDir, user: () => user, ask: async () => false });
+		const originalCwd = process.cwd();
+		process.chdir(worktree);
+		try {
+			const targets = [".claude/settings.json", ".claude/commands/example.md", ".claude/agents/example.md"];
+			for (const path of targets) {
+				const command = `mkdir -p ${dirname(path)} && printf allowed > ${path}`;
+				expect(await released.exec(command, worktree, { onData: () => {} })).toMatchObject({ exitCode: 0 });
+				expect(readFileSync(join(worktree, path), "utf8")).toBe("allowed");
+			}
+			const gitFile = join(worktree, ".git");
+			const original = readFileSync(gitFile, "utf8");
+			expect((await released.exec("printf denied > .git", worktree, { onData: () => {} })).exitCode).not.toBe(0);
+			expect(readFileSync(gitFile, "utf8")).toBe(original);
+		} finally {
+			process.chdir(originalCwd);
+		}
 	});
 });
