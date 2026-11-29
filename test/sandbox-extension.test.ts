@@ -6,7 +6,6 @@ import {
 	createEventBus,
 	type EventBus,
 	type ExtensionAPI,
-	type ExtensionMode,
 	type ExtensionToolContext,
 	getAgentDir,
 	type SessionStartEvent,
@@ -146,7 +145,7 @@ describe("the extension", () => {
 	function load(
 		settings: Record<string, unknown>,
 		registerTool?: (tool: RegisteredTool) => void,
-		mode: ExtensionMode = "tui",
+		mode: ExtensionToolContext["mode"] = "tui",
 	) {
 		writeFileSync(join(getAgentDir(), "settings.json"), JSON.stringify(settings));
 		const handlers: Record<string, (event: any, ctx: any) => Promise<any>> = {};
