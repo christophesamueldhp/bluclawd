@@ -3,6 +3,10 @@ import { join } from "node:path";
 import {
 	CONFIG_DIR_NAME,
 	createEditToolDefinition,
+	createFindToolDefinition,
+	createGrepToolDefinition,
+	createLsToolDefinition,
+	createReadToolDefinition,
 	createWriteToolDefinition,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -15,12 +19,7 @@ import {
 import { denyRules, invalidDenyScopes } from "../_shared/settings.ts";
 import { readSettings, startupSettings } from "../_shared/startup-settings.ts";
 import { timed } from "../_shared/timing.ts";
-import {
-	globalSandboxSetting,
-	SANDBOX_FILE_WRITES_CONFINED,
-	SANDBOX_SETTINGS_CHANGED,
-	saveSandboxEnabled,
-} from "./config.ts";
+import { globalSandboxSetting, saveSandboxEnabled } from "./config.ts";
 import { createConfinement } from "./confinement.ts";
 import { prepareReaper } from "./reaper.ts";
 import {
@@ -73,7 +72,7 @@ export function networkAsker(context: () => ExtensionContext | undefined): { ask
 
 function notifyUnavailable(ctx: ExtensionContext, status: SandboxStatus): void {
 	if (status.kind !== "unavailable") return;
-	ctx.ui.notify(`Sandbox cannot run: ${status.reason}. The model's bash and monitor are refused.`, "warning");
+	ctx.ui.notify(`Sandbox cannot run: ${status.reason}. The model's shell and file tools are refused.`, "warning");
 }
 
 function endsBackgroundShells(reason: SessionShutdownEvent["reason"]): boolean {
@@ -90,7 +89,14 @@ function factory(pi: ExtensionAPI): void {
 
 	function registerFileTools(cwd: string) {
 		if (registered || !pi.registerTool) return;
-		const stock = { write: createWriteToolDefinition(cwd), edit: createEditToolDefinition(cwd) };
+		const stock = {
+			read: createReadToolDefinition(cwd),
+			ls: createLsToolDefinition(cwd),
+			find: createFindToolDefinition(cwd),
+			grep: createGrepToolDefinition(cwd),
+			write: createWriteToolDefinition(cwd),
+			edit: createEditToolDefinition(cwd),
+		};
 		function activeTools() {
 			const status = sandboxStatus();
 			if (status.kind === "off" || (status.kind === "ready" && status.filesystemDisabled)) return stock;
@@ -98,6 +104,26 @@ function factory(pi: ExtensionAPI): void {
 			if (!confined) throw new Error("Sandbox file tools are not ready.");
 			return confined;
 		}
+		pi.registerTool({
+			...stock.read,
+			defaultActive: false,
+			execute: async (...args) => activeTools().read.execute(...args),
+		});
+		pi.registerTool({
+			...stock.ls,
+			defaultActive: false,
+			execute: async (...args) => activeTools().ls.execute(...args),
+		});
+		pi.registerTool({
+			...stock.find,
+			defaultActive: false,
+			execute: async (...args) => activeTools().find.execute(...args),
+		});
+		pi.registerTool({
+			...stock.grep,
+			defaultActive: false,
+			execute: async (...args) => activeTools().grep.execute(...args),
+		});
 		pi.registerTool({
 			...stock.write,
 			defaultActive: false,
@@ -109,7 +135,6 @@ function factory(pi: ExtensionAPI): void {
 			execute: async (...args) => activeTools().edit.execute(...args),
 		});
 		registered = true;
-		pi.events.emit(SANDBOX_FILE_WRITES_CONFINED, undefined);
 	}
 
 	async function applySettings(startCtx: ExtensionContext, startEvent?: SessionStartEvent): Promise<void> {
@@ -189,7 +214,6 @@ function factory(pi: ExtensionAPI): void {
 					);
 					return;
 				}
-				pi.events.emit(SANDBOX_SETTINGS_CHANGED, undefined);
 				await applySettings(commandCtx);
 			}
 			const status = sandboxStatus();

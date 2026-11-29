@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { sharedRef } from "../_shared/global-state.ts";
 import type { BackgroundExec } from "../background-bash/background-bash.ts";
@@ -225,6 +226,7 @@ export async function runSandboxCommand(
 	argv: readonly [string, ...string[]],
 	cwd: string,
 	input?: string,
+	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean } = {},
 ): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
 	const { status, engine: sandbox } = state.get();
 	if (status.kind !== "ready" || !sandbox) {
@@ -234,30 +236,54 @@ export async function runSandboxCommand(
 	const command = `exec ${argv.map(quoteArgument).join(" ")}`;
 	const commandId = randomUUID();
 	try {
-		const wrapped = await sandbox.wrapWithSandbox(command, HELPER_SHELL, undefined, undefined, {
+		signal?.throwIfAborted();
+		const wrapped = await sandbox.wrapWithSandbox(command, HELPER_SHELL, undefined, signal, {
 			commandId,
 			commandText: command,
 		});
 		return await new Promise((resolve, reject) => {
 			const { HOME, PATH, TMPDIR } = process.env;
-			const child = execFile(
-				HELPER_SHELL,
-				["-c", wrapped],
-				{ cwd, env: { HOME, PATH, TMPDIR, LC_ALL: "C" }, encoding: "buffer" },
-				(error, stdout, stderr) => {
-					if (error && typeof error.code !== "number") {
-						reject(error);
-						return;
+			const child = spawn(HELPER_SHELL, ["-c", wrapped], { cwd, env: { HOME, PATH, TMPDIR, LC_ALL: "C" }, signal });
+			const stdout: Buffer[] = [];
+			const stderr: Buffer[] = [];
+			let stopped = false;
+			let failure: Error | undefined;
+			const lines = onLine && createInterface({ input: child.stdout, crlfDelay: Infinity });
+			if (lines && onLine) {
+				lines.on("line", (line) => {
+					if (!stopped && !onLine(line)) {
+						stopped = true;
+						child.kill();
 					}
-					resolve({
-						exitCode: typeof error?.code === "number" ? error.code : 0,
-						stdout,
-						stderr: sandbox.annotateStderrWithSandboxFailures(commandId, stderr.toString("utf8")).trim(),
-					});
-				},
-			);
-			child.stdin?.on("error", () => {});
-			child.stdin?.end(input);
+				});
+			} else {
+				child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+			}
+			child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+			child.on("error", (error) => {
+				failure = error;
+			});
+			child.on("close", (code, killedBy) => {
+				if (lines) lines.close();
+				if (failure || signal?.aborted || (code === null && !stopped)) {
+					reject(
+						failure ??
+							(signal?.aborted
+								? new Error("Operation aborted")
+								: new Error(`Sandbox command ended by ${killedBy}`)),
+					);
+					return;
+				}
+				resolve({
+					exitCode: stopped ? 0 : (code ?? 1),
+					stdout: Buffer.concat(stdout),
+					stderr: sandbox
+						.annotateStderrWithSandboxFailures(commandId, Buffer.concat(stderr).toString("utf8"))
+						.trim(),
+				});
+			});
+			child.stdin.on("error", () => {});
+			child.stdin.end(input);
 		});
 	} finally {
 		sandbox.cleanupAfterCommand();

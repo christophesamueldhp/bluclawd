@@ -719,7 +719,7 @@ It is read when a session starts, so `/reload` after editing:
 ```
 
 - Read denies come from `Read` rules and `filesystem.denyRead`.
-- With filesystem protection enabled, sandboxed shells cannot read `auth.json` or
+- With filesystem protection enabled, sandboxed shells and file tools cannot read `auth.json` or
   `bluclawd/accounts.json` in pi's agent directory.
 - Writes: the working directory and the temp directory, plus `filesystem.allowWrite`; never
   what an `Edit` or `Write` rule denies. Under the sandbox a `Write` rule blocks `>>` too. On
@@ -734,11 +734,11 @@ It is read when a session starts, so `/reload` after editing:
 - `.git/hooks`, `.git/config`, `.mcp.json`, `.vscode/`, `.idea/`, `.claude/commands/`,
   and `.claude/agents/` stay protected regardless of `allowWrite`. An exact global entry can
   release `.pi/`, `.agents/`, or the rest of `.claude/`, subject to other deny rules.
-- The runtime enforces the same write limits for the orchestrator's `write` and `edit`, including
-  writes through symlinks. Pi reports a protected path or a write outside the workspace's writable
-  area when it refuses the call. Built-in deny rules also block `read`, `grep`, `find` and `ls` calls
-  that target either credential file.
-- `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file writes. Shells can then
+- The runtime enforces the orchestrator's `write` and `edit` limits and runs `grep` inside the sandbox.
+  `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
+  User permission rules still apply in both sandbox modes. Confined `find` skips `.git` and `node_modules`
+  and currently searches other ignored files.
+- `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file tools. Shells can then
   access the protected project paths, credential files, and background job output. `/sandbox status`
   reports when filesystem protection is off.
 - No write reaches pi's agent directory, whatever `filesystem.allowWrite` says: a command cannot
@@ -766,7 +766,7 @@ It is read when a session starts, so `/reload` after editing:
   another pi install's private server sockets follow the configured Unix-socket rules. See
   [docs/sandbox-settings.md](docs/sandbox-settings.md#bluclawds-own-sockets).
 - When the sandbox cannot run, or its `sandbox` setting is malformed, pi refuses the model's
-  `bash`, `monitor`, `write` and `edit` calls and reports the reason. `bash` is also
+  shell and file tools and reports the reason. `bash` is also
   refused when bluclawd's background-bash extension is disabled, since pi's own `bash` does
   not run inside the sandbox. pi's `powershell` tool is blocked while it is on.
 - If pi cannot read or parse global settings, bluclawd refuses `bash` and `monitor` and names
@@ -774,8 +774,7 @@ It is read when a session starts, so `/reload` after editing:
   malformed `permissions.deny` in either scope also stop both tools. Settings in an untrusted
   project are ignored. With the sandbox off, a malformed deny list only warns. Fix the file and
   run `/reload` to restore the tools.
-- Outside the sandbox: commands you type with `!`, pi's `read`, `grep`, `find` and `ls` tools
-  (which the deny rules govern), MCP servers and other extensions; `monitor`'s `ws` source
+- Outside the sandbox: commands you type with `!`, MCP servers and other extensions; `monitor`'s `ws` source
   (an in-process WebSocket that reads no files); and background jobs already running when you
   turn the sandbox on, until they are restarted. An app the model
   starts cannot read `.env` either; run it yourself with `!`.

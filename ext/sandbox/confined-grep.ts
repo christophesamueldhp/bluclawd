@@ -1,0 +1,136 @@
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { basename, join, relative, resolve } from "node:path";
+import {
+	createGrepToolDefinition,
+	DEFAULT_MAX_BYTES,
+	formatSize,
+	type GrepToolDetails,
+	getAgentDir,
+	truncateHead,
+	truncateLine,
+} from "@earendil-works/pi-coding-agent";
+import { resolveToCwd } from "../_shared/path-resolve.ts";
+import { runSandboxCommand } from "./runtime.ts";
+
+type GrepDefinition = ReturnType<typeof createGrepToolDefinition>;
+type RgEvent = { kind: "summary" } | { kind: "match" | "context"; file: string; number: number; text: string };
+
+function rgText(data: unknown): string {
+	if (!data || typeof data !== "object") return "";
+	if ("text" in data && typeof data.text === "string") return data.text;
+	if ("bytes" in data && typeof data.bytes === "string") return Buffer.from(data.bytes, "base64").toString("utf8");
+	return "";
+}
+
+function rgLine(line: string): RgEvent | undefined {
+	const event: unknown = JSON.parse(line);
+	if (!event || typeof event !== "object" || !("type" in event)) return undefined;
+	if (event.type === "summary") return { kind: "summary" };
+	if (event.type !== "match" && event.type !== "context") return undefined;
+	if (!("data" in event) || !event.data || typeof event.data !== "object") return undefined;
+	const { data } = event;
+	if (!("path" in data) || !("lines" in data) || !("line_number" in data) || typeof data.line_number !== "number") {
+		return undefined;
+	}
+	const file = rgText(data.path);
+	return file ? { kind: event.type, file, number: data.line_number, text: rgText(data.lines) } : undefined;
+}
+
+export function createConfinedGrep(cwd: string, readablePath: (path: string) => string): GrepDefinition {
+	const stock = createGrepToolDefinition(cwd);
+	return {
+		...stock,
+		async execute(_id, { pattern, path, glob, ignoreCase, literal, context, limit }, signal, _onUpdate, ctx) {
+			if (signal?.aborted) throw new Error("Operation aborted");
+			const requested = resolveToCwd(path || ".", ctx?.cwd || cwd);
+			const searchPath = readablePath(requested);
+			const isDirectory = await stat(searchPath)
+				.then((info) => info.isDirectory())
+				.catch(() => {
+					throw new Error(`Path not found: ${requested}`);
+				});
+			const bundled = join(getAgentDir(), "bin", process.platform === "win32" ? "rg.exe" : "rg");
+			const rg = await access(bundled, constants.X_OK).then(
+				() => bundled,
+				() => "rg",
+			);
+			const contextLines = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
+			const matchLimit = Math.max(1, Math.floor(limit ?? 100));
+			const args = ["--no-config", "--no-messages", "--json", "--line-number", "--color=never", "--hidden"];
+			if (ignoreCase) args.push("--ignore-case");
+			if (literal) args.push("--fixed-strings");
+			if (glob) args.push("--glob", glob.replace(/^(!?)(?:\.\/)+/, "$1"));
+			if (contextLines > 0) args.push("--context", String(contextLines));
+			args.push("--", pattern, isDirectory ? "." : searchPath);
+
+			const output: string[] = [];
+			let bytes = 0;
+			let lines = 0;
+			let matches = 0;
+			let lastMatchFile = "";
+			let contextEnd = 0;
+			let limited = false;
+			let searched = false;
+			const details: GrepToolDetails = {};
+			const result = await runSandboxCommand([rg, ...args], isDirectory ? searchPath : cwd, undefined, {
+				signal,
+				onLine(raw) {
+					let event: ReturnType<typeof rgLine>;
+					try {
+						event = rgLine(raw);
+					} catch {
+						return true;
+					}
+					if (!event) return true;
+					if (event.kind === "summary") {
+						searched = true;
+						return true;
+					}
+					const capped = matches >= matchLimit;
+					const trailing = event.file === lastMatchFile && event.number <= contextEnd;
+					if (capped && event.kind === "match") limited = true;
+					if (!capped || trailing) {
+						const path = isDirectory
+							? relative(searchPath, resolve(searchPath, event.file))
+							: basename(requested);
+						const { text, wasTruncated } = truncateLine(event.text.replace(/\r?\n?$/, ""));
+						if (wasTruncated) details.linesTruncated = true;
+						const separator = !capped && event.kind === "match" ? ":" : "-";
+						const line = `${path.replaceAll("\\", "/")}${separator}${event.number}${separator} ${text}`;
+						if (bytes - 1 <= DEFAULT_MAX_BYTES) output.push(line);
+						bytes += Buffer.byteLength(line) + 1;
+						lines++;
+					}
+					if (!capped && event.kind === "match") {
+						matches++;
+						lastMatchFile = event.file;
+						contextEnd = event.number + contextLines;
+					}
+					return !limited || (trailing && event.number < contextEnd);
+				},
+			});
+			if (result.exitCode === 127) throw new Error("ripgrep (rg) is not available");
+			if (result.exitCode !== 0 && result.exitCode !== 1 && !(result.exitCode === 2 && searched)) {
+				throw new Error(result.stderr || `ripgrep exited with code ${result.exitCode}`);
+			}
+			if (matches === 0) return { content: [{ type: "text", text: "No matches found" }], details: undefined };
+
+			const truncation = truncateHead(output.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
+			const notices: string[] = [];
+			if (limited) {
+				details.matchLimitReached = matchLimit;
+				notices.push(
+					`${matchLimit} matches limit reached. Use limit=${matchLimit * 2} for more, or refine pattern`,
+				);
+			}
+			if (truncation.truncated) {
+				details.truncation = { ...truncation, totalLines: lines, totalBytes: bytes - 1 };
+				notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+			}
+			if (details.linesTruncated) notices.push("Some lines truncated to 500 chars. Use read tool to see full lines");
+			const text = notices.length ? `${truncation.content}\n\n[${notices.join(". ")}]` : truncation.content;
+			return { content: [{ type: "text", text }], details: notices.length ? details : undefined };
+		},
+	};
+}

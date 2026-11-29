@@ -56,9 +56,10 @@ relative path against pi's own working directory.
 The command changes only `enabled`; configure domains, filesystem rules and credentials in
 `settings.json`. The sandbox applies the built-in protections even with empty lists. Unreadable
 or malformed global settings are not overwritten. If activation fails, the setting stays on
-and pi refuses the model's shell commands, `write` and `edit` until the configuration is fixed
-or the sandbox is disabled. With the sandbox on, the runtime enforces shell write limits for the
-orchestrator's `write` and `edit`, including through symlinks.
+and pi refuses the model's shell and file tools until the configuration is fixed or the sandbox is
+disabled. The orchestrator runs `grep` and the writes from `write` and `edit` inside the runtime.
+`read`, `ls`, and `find` check resolved paths, including symlink targets, against the sandbox policy.
+`ls` and `find` omit unreadable entries. Pi may still learn that a path exists while resolving it.
 
 ### When a change applies
 

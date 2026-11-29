@@ -238,23 +238,43 @@ describe("the extension", () => {
 		});
 	});
 
-	it("adds and removes built-in file tool rules when /sandbox changes", async () => {
-		const { handlers, ctx, events, command } = load({ permissions: { deny: ["Write(notes.txt)"] } });
+	it("keeps user file-tool rules while the sandbox handles its own credential protection", async () => {
+		const registerTool = vi.fn<(tool: RegisteredTool) => void>();
+		const { handlers, ctx, events, command } = load(
+			{ permissions: { deny: ["Read(notes.txt)", "Edit(notes.txt)"] } },
+			registerTool,
+		);
 		const permission = loadPermissions(ctx, events);
 		const event: SessionStartEvent = { type: "session_start", reason: "startup" };
 		await permission.start(event);
 		await handlers.session_start(event, ctx);
 		const credential = join(getAgentDir(), "auth.json");
+		writeFileSync(credential, "test credential");
 
-		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
+		expect(registerTool).not.toHaveBeenCalled();
 		expect(await permission.call("read", credential)).toBeUndefined();
+		expect(await permission.call("read", "notes.txt")).toMatchObject({ block: true });
+		expect(await permission.call("edit", "notes.txt")).toMatchObject({ block: true });
 		await command("on");
-		expect(await permission.call("write", ".pi/settings.json")).toMatchObject({ block: true });
-		expect(await permission.call("read", credential)).toMatchObject({ block: true });
-		await command("off");
 		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
 		expect(await permission.call("read", credential)).toBeUndefined();
-		expect(await permission.call("write", "notes.txt")).toMatchObject({ block: true });
+		expect(await permission.call("read", "notes.txt")).toMatchObject({ block: true });
+		expect(await permission.call("edit", "notes.txt")).toMatchObject({ block: true });
+		expect(registerTool.mock.calls.map(([tool]) => tool.name).sort()).toEqual([
+			"edit",
+			"find",
+			"grep",
+			"ls",
+			"read",
+			"write",
+		]);
+		const read = registerTool.mock.calls.find(([tool]) => tool.name === "read")?.[0];
+		if (!read) throw new Error("Expected a registered read tool");
+		const context = { cwd: dir } as ExtensionToolContext;
+		const readCredential = () => read.execute("read", { path: credential }, undefined, undefined, context);
+		await expect(readCredential()).rejects.toThrow("credential file");
+		await command("off");
+		expect(await readCredential()).toMatchObject({ content: [{ type: "text", text: "test credential" }] });
 	});
 
 	it("uses confined write and edit when on and pi's operations when off", async () => {
@@ -559,7 +579,7 @@ describe("the extension", () => {
 		const path = join(getAgentDir(), "settings.json");
 		expect(notes).toEqual([
 			`${path} could not be read: its deny rules are not in effect`,
-			`Sandbox cannot run: ${path} could not be read or parsed. The model's bash and monitor are refused.`,
+			`Sandbox cannot run: ${path} could not be read or parsed. The model's shell and file tools are refused.`,
 		]);
 	});
 
@@ -569,7 +589,7 @@ describe("the extension", () => {
 		await missing.start();
 		expect(missing.notes).toHaveLength(1);
 		expect(missing.notes[0]).toContain("Sandbox cannot run: socat not installed");
-		expect(missing.notes[0]).toContain("The model's bash and monitor are refused.");
+		expect(missing.notes[0]).toContain("The model's shell and file tools are refused.");
 
 		await stopSandbox();
 		const wrong = load({ sandbox: { enabled: "yes" } });
