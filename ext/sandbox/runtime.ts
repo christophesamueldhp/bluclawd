@@ -296,74 +296,92 @@ export async function runSandboxCommand(
 	argv: readonly [string, ...string[]],
 	cwd: string,
 	input?: string,
-	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean } = {},
+	options: { signal?: AbortSignal; onLine?: (line: string) => boolean } = {},
 ): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
 	const { status, engine: sandbox, confinement } = state.get();
 	if (status.kind !== "ready" || !sandbox) {
 		const reason = status.kind === "unavailable" ? status.reason : "it has not started";
 		throw new Error(`Sandbox cannot run: ${reason}.`);
 	}
-	const command = `exec ${argv.map(quoteArgument).join(" ")}`;
-	const commandId = randomUUID();
+	const { HOME, PATH, TMPDIR } = process.env;
 	try {
-		signal?.throwIfAborted();
-		const wrapped = await sandbox.wrapWithSandbox(
-			withCommandEnv(command, confinement),
-			HELPER_SHELL,
-			commandConfig(signal),
-			signal,
-			{
-				commandId,
-				commandText: command,
-			},
-		);
-		return await new Promise((resolve, reject) => {
-			const { HOME, PATH, TMPDIR } = process.env;
-			const child = spawn(HELPER_SHELL, ["-c", wrapped], { cwd, env: { HOME, PATH, TMPDIR, LC_ALL: "C" }, signal });
-			const stdout: Buffer[] = [];
-			const stderr: Buffer[] = [];
-			let stopped = false;
-			let failure: Error | undefined;
-			const lines = onLine && createInterface({ input: child.stdout, crlfDelay: Infinity });
-			if (lines && onLine) {
-				lines.on("line", (line) => {
-					if (!stopped && !onLine(line)) {
-						stopped = true;
-						child.kill();
-					}
-				});
-			} else {
-				child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-			}
-			child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-			child.on("error", (error) => {
-				failure = error;
-			});
-			child.on("close", (code, killedBy) => {
-				if (lines) lines.close();
-				if (failure || signal?.aborted || (code === null && !stopped)) {
-					reject(
-						failure ??
-							(signal?.aborted
-								? new Error("Operation aborted")
-								: new Error(`Sandbox command ended by ${killedBy}`)),
-					);
-					return;
-				}
-				resolve({
-					exitCode: stopped ? 0 : (code ?? 1),
-					stdout: Buffer.concat(stdout),
-					stderr: sandbox
-						.annotateStderrWithSandboxFailures(commandId, Buffer.concat(stderr).toString("utf8"))
-						.trim(),
-				});
-			});
-			child.stdin.on("error", () => {});
-			child.stdin.end(input);
+		return await spawnSandboxCommand(argv, cwd, input, options, {
+			env: { HOME, PATH, TMPDIR, LC_ALL: "C" },
+			wrap: (command, commandId) =>
+				sandbox.wrapWithSandbox(
+					withCommandEnv(command, confinement),
+					HELPER_SHELL,
+					commandConfig(options.signal),
+					options.signal,
+					{ commandId, commandText: command },
+				),
+			annotate: (id, stderr) => sandbox.annotateStderrWithSandboxFailures(id, stderr),
 		});
 	} finally {
 		sandbox.cleanupAfterCommand();
 	}
+}
+
+export async function spawnSandboxCommand(
+	argv: readonly [string, ...string[]],
+	cwd: string,
+	input: string | undefined,
+	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean },
+	{
+		env,
+		wrap,
+		annotate,
+	}: {
+		env: NodeJS.ProcessEnv;
+		wrap(command: string, commandId: string): Promise<string>;
+		annotate(commandId: string, stderr: string): string;
+	},
+): ReturnType<typeof runSandboxCommand> {
+	const command = `exec ${argv.map(quoteArgument).join(" ")}`;
+	const commandId = randomUUID();
+	signal?.throwIfAborted();
+	const wrapped = await wrap(command, commandId);
+	return new Promise((resolve, reject) => {
+		const child = spawn(HELPER_SHELL, ["-c", wrapped], { cwd, env, signal });
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		let stopped = false;
+		let failure: Error | undefined;
+		const lines = onLine && createInterface({ input: child.stdout, crlfDelay: Infinity });
+		if (lines && onLine) {
+			lines.on("line", (line) => {
+				if (!stopped && !onLine(line)) {
+					stopped = true;
+					child.kill();
+				}
+			});
+		} else {
+			child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+		}
+		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+		child.on("error", (error) => {
+			failure = error;
+		});
+		child.on("close", (code, killedBy) => {
+			if (lines) lines.close();
+			if (failure || signal?.aborted || (code === null && !stopped)) {
+				reject(
+					failure ??
+						(signal?.aborted
+							? new Error("Operation aborted")
+							: new Error(`Sandbox command ended by ${killedBy}`)),
+				);
+				return;
+			}
+			resolve({
+				exitCode: stopped ? 0 : (code ?? 1),
+				stdout: Buffer.concat(stdout),
+				stderr: annotate(commandId, Buffer.concat(stderr).toString("utf8")).trim(),
+			});
+		});
+		child.stdin.on("error", () => {});
+		child.stdin.end(input);
+	});
 }
 
 /**

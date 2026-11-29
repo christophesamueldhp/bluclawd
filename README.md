@@ -481,18 +481,18 @@ included, never by its instructions:
   its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
   is committed. Outside a Git repository with a commit such a run is refused, never let loose in your
   checkout.
-- `bash` is given only where the run's commands can be contained, which is on macOS and Linux (see [Sandbox](#sandbox)).
-  Elsewhere, or where that check fails, runs get no shell. A role naming `bash` is refused, and `general-purpose` edits
-  without running commands, so its Report says no checks ran.
+- Runs use their own sandbox. `bash` is given only where the run's commands can be contained, on macOS and Linux.
+  When the runtime is unavailable, `write`, `edit`, `grep` and `bash` are refused. `read`, `ls` and `find`
+  still apply the run's path policy. See [Sandbox](#sandbox).
 - MCP tools, tool search and `subagent` are refused.
 - A tool named with a trailing `?` is given only where it can be; any other the run cannot be given
   refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?`.
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
-- Whatever your rules say, no run reads the credentials in your home directory: `~/.ssh`, `~/.aws`,
-  `~/.gnupg`, `~/.config/gh`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` and
-  `~/Library/Keychains`, the macOS keychains where `gh` keeps its token;
-  nor `~/.pi/agent/auth.json` and `models.json`, pi's logins and API keys, or bluclawd's server directory (`~/.pi/server`), which holds the remote-control pairing.
+- Runs take the orchestrator's default-secret switch and effective releases at admission. Only the
+  orchestrator can grant releases. Runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
+  `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` and `~/Library/Keychains`, as well as the
+  agent and server state.
 
 Its model and thinking level are chosen independently: the call's, else the role's, else yours
 (`inherit` takes yours). A level set nowhere is yours, so a role naming a model that does not reason
@@ -746,7 +746,7 @@ It is read when a session starts, so `/reload` after editing:
 - A global `.claude` entry releases settings, commands and agents together. Entries for its
   subdirectories leave `.claude` protected. Explicit denies still apply, and the runtime always
   protects shell startup files, `.gitconfig`, `.gitmodules` and `.ripgreprc`.
-- The runtime enforces the orchestrator's `write` and `edit` limits and runs `grep` inside the sandbox.
+- The runtime enforces `write` and `edit` limits for the orchestrator and runs. It also runs `grep` inside the sandbox.
   `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
   User permission rules still apply in both sandbox modes. Confined `find` skips `.git` and `node_modules`
   and currently searches other ignored files.
@@ -802,16 +802,16 @@ It is read when a session starts, so `/reload` after editing:
   could change. It is compiled when the sandbox starts, so without the Command Line Tools
   (`xcode-select --install`) commands run unreaped, and pi warns at session start. An escaped
   descendant keeps the sandbox's limits.
-- Subagent runs: a run given `bash` (the bundled
-  `general-purpose`, or a role naming it) runs every command in a sandbox of its own, whether or not this one
-  is on. It writes only in its isolated worktree and a temp directory of its own, never the worktree's `.git`,
-  the Git directory it shares or the run's own state (approvals, inbox, definition). It reads nothing of
+- A subagent run uses its own sandbox for commands and file tools, even with the orchestrator's sandbox off.
+  Its commands write only in its isolated worktree and its own temp directory. The worktree's `.git`,
+  the Git directory it shares and the run's own state (approvals, inbox, definition) stay protected. It reads nothing of
   `~/.pi/agent` but its worktree, nor what a `Read` rule denies, in the checkout or its copy in the worktree,
   nor the credentials every run is kept from (see above). If a denied file is tracked in Git,
   a run can still read its committed contents through Git's object store. Its commands see no
   environment variable with a word in its name that ends in `KEY`, `SECRET`, `TOKEN`, `CREDENTIAL`
   (or their plurals), `PASSWORD`, or `PASSWD`, or is `PASS` (`PGPASSWORD`, `NPM_TOKEN`,
-  `npm_config_//host/:_authToken`), and no setting passes one through. The run's pi keeps them.
+  `npm_config_//host/:_authToken`) unless the orchestrator releases that name. Explicit denies and the forced
+  `EXA_API_KEY` deny still apply.
   It opens no Unix socket, so it reaches neither the daemon nor tmux, and a host no rule allows is asked about in the
   orchestrator. The settings above narrow it further, but never widen what it writes. Each command's processes
   are found however they left it, detached, double-forked, `setsid` and environment-scrubbed ones alike. They are

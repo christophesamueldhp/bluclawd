@@ -101,7 +101,7 @@ _Avoid_: idle, stopped, done (while runs are working)
 ### Confinement
 
 **Sandbox**:
-The operating-system boundary around everything the model's tools do in a session, its commands and its file tools alike. A run is confined exactly as far as its orchestrator, narrowed to its own workspace.
+The boundary around the model's commands and file tools. A run always uses its own sandbox and takes the orchestrator's default-secret setting and releases at admission.
 _Avoid_: permissions, deny rules (they match text and hold with the sandbox off)
 
 **Deny rule**:

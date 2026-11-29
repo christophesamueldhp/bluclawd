@@ -31,6 +31,7 @@ export function createConfinement({
 	home = homedir(),
 	ownServerDirs = ownAndDefaultServerDirs(),
 	ownAgentDirs = agentDirs(),
+	runCommand = runSandboxCommand,
 }: {
 	settings: SandboxSettings;
 	denyRules: string[];
@@ -39,6 +40,7 @@ export function createConfinement({
 	home?: string;
 	ownServerDirs?: string[];
 	ownAgentDirs?: string[];
+	runCommand?: typeof runSandboxCommand;
 }) {
 	const config = runtimeConfig(settings, denyRules, cwd, home, tmp, ownServerDirs, ownAgentDirs, releases);
 	const profile = settings.profile?.kind ?? "workspace";
@@ -86,7 +88,7 @@ export function createConfinement({
 				);
 			}
 		}
-		const result = await runSandboxCommand(
+		const result = await runCommand(
 			["/bin/sh", "-c", WRITE_HELPER, "bluclawd-write", path, createParents ? dirname(path) : ""],
 			cwd,
 			content,
@@ -115,7 +117,7 @@ export function createConfinement({
 			signal?: AbortSignal,
 		) => secrets.commandFilesystem(filesystem, platform, (path) => !checkPath("read", path), signal),
 		fileTools: {
-			grep: createConfinedGrep(cwd, readablePath),
+			grep: createConfinedGrep(cwd, readablePath, runCommand),
 			read: createReadToolDefinition(cwd, {
 				operations: {
 					access: (path) => access(readablePath(path), constants.R_OK),

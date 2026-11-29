@@ -11,7 +11,7 @@ import {
 	truncateLine,
 } from "@earendil-works/pi-coding-agent";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
-import { runSandboxCommand } from "./runtime.ts";
+import type { runSandboxCommand } from "./runtime.ts";
 
 type GrepDefinition = ReturnType<typeof createGrepToolDefinition>;
 type RgEvent = { kind: "summary" } | { kind: "match" | "context"; file: string; number: number; text: string };
@@ -37,7 +37,11 @@ function rgLine(line: string): RgEvent | undefined {
 	return file ? { kind: event.type, file, number: data.line_number, text: rgText(data.lines) } : undefined;
 }
 
-export function createConfinedGrep(cwd: string, readablePath: (path: string) => string): GrepDefinition {
+export function createConfinedGrep(
+	cwd: string,
+	readablePath: (path: string) => string,
+	runCommand: typeof runSandboxCommand,
+): GrepDefinition {
 	const stock = createGrepToolDefinition(cwd);
 	return {
 		...stock,
@@ -73,7 +77,7 @@ export function createConfinedGrep(cwd: string, readablePath: (path: string) => 
 			let limited = false;
 			let searched = false;
 			const details: GrepToolDetails = {};
-			const result = await runSandboxCommand([rg, ...args], isDirectory ? searchPath : cwd, undefined, {
+			const result = await runCommand([rg, ...args], isDirectory ? searchPath : cwd, undefined, {
 				signal,
 				onLine(raw) {
 					let event: ReturnType<typeof rgLine>;

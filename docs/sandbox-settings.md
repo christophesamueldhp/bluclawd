@@ -67,6 +67,10 @@ and `edit` and reports the reason. `read`, `ls`, and `find` can still run becaus
 resolved paths, including symlink targets, in pi's own process.
 `ls` and `find` omit unreadable entries. Pi may still learn that a path exists while resolving it.
 
+Subagent runs always use their own sandbox. The run's definition records the orchestrator's
+default-secret switch and effective releases at admission. The run's write limits remain its
+worktree and private temp directory. A run has no `/sandbox` command and cannot change its definition.
+
 ### Profiles
 
 | Profile | Writable paths | Readable paths |

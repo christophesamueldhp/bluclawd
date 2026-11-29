@@ -2,6 +2,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { namesCredential } from "../_shared/credential-env.ts";
+import { sharedRef } from "../_shared/global-state.ts";
 import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import { realPathOfExistingPrefix, saveSandboxSettings } from "./config.ts";
 import { PROTECTED_PROJECT_PATHS, sandboxPath } from "./confinement-config.ts";
@@ -18,8 +19,31 @@ const releaseSchema = Type.Union([
 	Type.Object({ kind: Type.Literal("project-secret"), path: Type.String({ minLength: 1 }) }),
 ]);
 export type SandboxRelease = Static<typeof releaseSchema>;
-const folderReleasesSchema = Type.Record(Type.String(), Type.Array(releaseSchema));
+export const sessionReleases = sharedRef<readonly SandboxRelease[]>("sandbox-session-releases", []);
+const releasesSchema = Type.Array(releaseSchema);
+const folderReleasesSchema = Type.Record(Type.String(), releasesSchema);
 type FolderReleases = Static<typeof folderReleasesSchema>;
+
+export function validSandboxReleases(value: unknown): value is SandboxRelease[] {
+	return (
+		Value.Check(releasesSchema, value) &&
+		value.every((release) => {
+			if (release.kind === "env") return namesCredential(release.name) && release.name !== "EXA_API_KEY";
+			if (release.kind !== "project-secret") return true;
+			const { path } = release;
+			return (
+				childPath("/", join("/", path)) === path &&
+				!/[\r\n\0]/.test(path) &&
+				projectSecretName(basename(path).toLowerCase())
+			);
+		})
+	);
+}
+
+export function globalFolderReleases(sandbox: unknown, cwd: string) {
+	const value = sandbox && typeof sandbox === "object" && "releases" in sandbox ? sandbox.releases : undefined;
+	return scopedFolderReleases(parseFolderReleases(value), cwd);
+}
 
 export function parseFolderReleases(value: unknown): FolderReleases {
 	if (value === undefined) return {};
@@ -30,19 +54,7 @@ export function parseFolderReleases(value: unknown): FolderReleases {
 		if (!isAbsolute(folder) || join(folder) !== folder || /[\r\n\0]/.test(folder)) {
 			throw new Error("sandbox.releases must use absolute, normalized folder paths");
 		}
-		for (const release of releases) {
-			if (release.kind === "env" && (!namesCredential(release.name) || release.name === "EXA_API_KEY")) {
-				throw new Error("sandbox.releases contains an invalid credential variable release");
-			}
-			if (
-				release.kind === "project-secret" &&
-				(childPath(folder, join(folder, release.path)) !== release.path ||
-					/[\r\n\0]/.test(release.path) ||
-					!projectSecretName(basename(release.path).toLowerCase()))
-			) {
-				throw new Error("sandbox.releases contains an invalid project secret release");
-			}
-		}
+		if (!validSandboxReleases(releases)) throw new Error("sandbox.releases contains an invalid release");
 	}
 	return value;
 }
