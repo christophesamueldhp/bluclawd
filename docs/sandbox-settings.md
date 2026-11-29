@@ -56,7 +56,9 @@ relative path against pi's own working directory.
 The command changes only `enabled`; configure domains, filesystem rules and credentials in
 `settings.json`. The sandbox applies the built-in protections even with empty lists. Unreadable
 or malformed global settings are not overwritten. If activation fails, the setting stays on
-and the model's shell commands remain blocked until the configuration is fixed or the sandbox is disabled.
+and pi refuses the model's shell commands, `write` and `edit` until the configuration is fixed
+or the sandbox is disabled. With the sandbox on, the runtime enforces shell write limits for the
+orchestrator's `write` and `edit`, including through symlinks.
 
 ### When a change applies
 
@@ -111,9 +113,10 @@ could list it, read it and connect to both sockets. So on Linux the sandbox does
 directory that exists when it starts; one made, or removed and made again, while it runs stays
 readable to it.
 
-`filesystem.disabled: true` turns off the shell sandbox's read and write protections, including
+`filesystem.disabled: true` turns off shell read and write protections, including
 those for the server directories, credential files, protected project paths, and background job
-output. `/sandbox status` reports when filesystem protection is off. The socket deny still holds on
+output. Pi uses its own `write` and `edit` operations in this mode. `/sandbox status` reports
+when filesystem protection is off. The socket deny still holds on
 macOS, where it is a network rule, and on Linux, where every Unix socket is refused.
 
 Sockets bluclawd does not own, such as your tmux or Docker, follow these keys as written. ADR-0012 records why.
