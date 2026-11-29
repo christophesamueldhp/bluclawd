@@ -305,19 +305,14 @@ describe("wrapExec", () => {
 	});
 
 	it("passes the shell, signal and a fresh id to the engine", async () => {
-		const wrap = vi.fn(async (command: string) => `sandboxed(${command})`);
+		const wrap = vi.fn<SandboxEngine["wrapWithSandbox"]>(async (command) => `sandboxed(${command})`);
 		setSandboxEngine(fakeEngine({ wrapWithSandbox: wrap }));
 		await startSandbox(config, deny, "darwin");
 		const signal = new AbortController().signal;
-		await wrapExec(spyExec(), () => "/bin/zsh")("ls", "/proj", { ...options(), signal });
-		await wrapExec(spyExec(), () => "/bin/zsh")("ls", "/proj", { ...options(), signal });
-		const [first, second] = wrap.mock.calls as unknown as [
-			string,
-			string,
-			undefined,
-			AbortSignal,
-			{ commandId: string; commandText: string },
-		][];
+		await wrapExec(spyExec(), () => "/bin/zsh")("ls", "/proj", { ...options(), signal, env: {} });
+		await wrapExec(spyExec(), () => "/bin/zsh")("ls", "/proj", { ...options(), signal, env: {} });
+		const [first, second] = wrap.mock.calls;
+		if (!first || !second) throw new Error("Expected two wrapped commands");
 		expect(first.slice(0, 4)).toEqual(["ls", "/bin/zsh", undefined, signal]);
 		expect(first[4].commandText).toBe("ls");
 		expect(first[4].commandId).not.toBe(second[4].commandId);
