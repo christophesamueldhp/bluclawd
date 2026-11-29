@@ -114,6 +114,17 @@ function linkedAgentDir(): { home: string; spellings: string[] } {
 }
 
 describe("parseSandbox", () => {
+	it("accepts a boolean default-secret switch and rejects other values", () => {
+		expect(parseSandbox({ enabled: true, defaultSecrets: false })).toMatchObject({
+			kind: "on",
+			settings: { defaultSecrets: false },
+		});
+		expect(parseSandbox({ enabled: true, defaultSecrets: "false" })).toMatchObject({
+			kind: "invalid",
+			reason: expect.stringContaining("sandbox.defaultSecrets"),
+		});
+	});
+
 	it("is off when absent or not enabled", () => {
 		expect(parseSandbox(undefined)).toEqual({ kind: "off" });
 		expect(parseSandbox({})).toEqual({ kind: "off" });

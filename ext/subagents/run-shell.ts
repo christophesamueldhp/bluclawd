@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { type BashOperations, createLocalBashOperations } from "@earendil-works/pi-coding-agent";
 import { runMachMarker } from "../../daemon/run-members.ts";
+import { namesCredential } from "../_shared/credential-env.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { pathRule } from "../permissions/rules.ts";
 import {
@@ -107,12 +108,6 @@ export function runShellConfig(
 type Exec = BashOperations["exec"];
 
 const PANE_ONLY_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
-/** A word of a variable's name that ends like a credential: `PGPASSWORD`, `API_KEY`, `authToken`; not `KEYTIMEOUT`. */
-const CREDENTIAL_WORD = /(KEYS?|SECRETS?|TOKENS?|PASSWORD|PASSWD|CREDENTIALS?)$|^PASS$/i;
-
-const namesCredential = (name: string) =>
-	name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).some((word) => CREDENTIAL_WORD.test(word));
-
 const commandEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
 	Object.fromEntries(
 		Object.entries(env).filter(

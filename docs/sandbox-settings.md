@@ -16,10 +16,10 @@ is ignored, so a repository cannot loosen the sandbox. Runtime keys keep their n
   "sandbox": {
     "enabled": true,
     "network": { "allowedDomains": ["github.com"], "deniedDomains": ["*:22"] },
-    "filesystem": { "denyRead": ["~/.ssh"], "allowRead": ["~/.ssh/known_hosts"] },
+    "filesystem": { "denyRead": ["private"], "allowRead": ["private/README.md"] },
     "credentials": { "envVars": [{ "name": "OPENAI_API_KEY", "mode": "deny" }] }
   },
-  "permissions": { "deny": ["Read(**/.env*)"] }
+  "permissions": { "deny": ["Read(**/internal-notes.md)"] }
 }
 ```
 
@@ -29,11 +29,12 @@ What bluclawd adds before it hands the config to `srt`:
 |---|---|
 | `enabled` | bluclawd's own switch; not sent to `srt` |
 | `profile`, `custom` | bluclawd's [profile settings](#profiles) |
+| `defaultSecrets` | Enables the [default secret file list](#default-secrets) when omitted or true |
 | `network.allowedDomains` | Sent as written |
 | `network.deniedDomains` | Empty when unset, because `srt` requires the key |
 | `network.denyUnixSockets` | Plus bluclawd's server directories ([below](#bluclawds-own-sockets)) |
 | `credentials.files` | Plus bluclawd's server directories, pi's `auth.json`, and `bluclawd/accounts.json`, as `deny` |
-| `credentials.envVars` | Forces `deny` for `EXA_API_KEY` in sandboxed shells |
+| `credentials.envVars` | Denies credential variables by name in sandboxed shells and always denies `EXA_API_KEY` |
 | `filesystem.denyRead` | Plus every `Read(<path>)` deny rule |
 | `filesystem.denyWrite` | Plus every `Edit(<path>)` and `Write(<path>)` deny rule, protected project paths, and pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) by every spelling through its symlinks. `allowWrite` cannot reopen the agent directory. On Linux a symlink on the way that lies in a writable path can still be swapped |
 | `filesystem.allowWrite` | Extra writable paths in the `workspace` profile |
@@ -180,7 +181,7 @@ code, not JSON, so these keys do nothing from settings. They are `allowPlaintext
 | Key | Value | What it does |
 |---|---|---|
 | `denyRead` | paths | Not readable (plus `Read` deny rules). On Linux a denied file is not writable either |
-| `allowRead` | paths | Readable again inside a `denyRead` area; wins over `denyRead`. For example, deny `~/.ssh` and allow `~/.ssh/known_hosts` |
+| `allowRead` | paths | Readable again inside a `denyRead` area. For example, deny `private` and allow `private/README.md` |
 | `allowWrite` | paths | Extra writable paths in the `workspace` profile |
 | `denyWrite` | paths | Not writable even inside `allowWrite`; wins over `allowWrite` |
 
@@ -247,8 +248,21 @@ Other keys of `credentials`:
 | `awsPairs` | `[{ accessKeyIdVar, secretAccessKeyVar, sessionTokenVar? }]` | Masked AWS keys with non-standard names, so the proxy can re-sign requests. `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` pair on their own |
 | `sigv4` | `{ streaming?, presigned?, sigv4a? }`, each `"deny"` or `"passthrough"` | AWS requests the proxy cannot re-sign (default `"deny"`) |
 
-A `.env` file is better kept out entirely with `Read(**/.env*)`. A program that loads it then
-fails in the sandbox, so run that program yourself with `!`.
+### Default secrets
+
+With filesystem protection on, the orchestrator's shell and file tools hide `.env*`, `*.pem`
+and `*.key` in the project, plus `~/.ssh`, `~/.aws`, `~/.config/gh` and `~/.npmrc`.
+`.env.example`, `.env.sample` and `.env.template` are exempt. `ls` and `find` can show
+secret filenames. `write` and `edit` refuse those paths on both platforms.
+
+On macOS the shell gets read denies for default secrets, and writes follow the sandbox's other
+filesystem rules. On Linux the runtime also prevents writing files protected by a read deny.
+The project list is expanded when each Linux command starts. A matching file created during a
+command is protected starting with the next command.
+
+Set global `sandbox.defaultSecrets: false` to turn off the optional file list. Pi's `auth.json`
+and `bluclawd/accounts.json` stay denied while filesystem protection is on. A sandboxed shell
+also drops credential variables such as `GH_TOKEN`, `NPM_TOKEN` and `PGPASSWORD`.
 
 ## Other
 

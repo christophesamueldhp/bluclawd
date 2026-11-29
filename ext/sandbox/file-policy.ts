@@ -10,7 +10,7 @@ import { pathRule, pathRulePatterns, workingDirectoryFoldsCase } from "../permis
 import { realPathOfExistingPrefix, type SandboxProfileName, type UncheckedRuntimeConfig } from "./config.ts";
 import { sandboxPath } from "./confinement-config.ts";
 
-type Access = "read" | "write";
+type Access = "read" | "list" | "write";
 type Matches = (path: string) => boolean;
 
 function pathEntries(value: unknown): FilesystemPathEntry[] {
@@ -40,6 +40,7 @@ export function createFilePolicy({
 	denyRules,
 	protectedPaths,
 	profile,
+	defaultSecret,
 }: {
 	config: UncheckedRuntimeConfig;
 	cwd: string;
@@ -49,6 +50,7 @@ export function createFilePolicy({
 	denyRules: readonly string[];
 	protectedPaths: readonly string[];
 	profile: SandboxProfileName;
+	defaultSecret: Matches;
 }) {
 	if (config.filesystem.disabled === true) return (_access: Access, _path: string, _resolved?: string) => undefined;
 	const fold = workingDirectoryFoldsCase(cwd);
@@ -117,11 +119,12 @@ export function createFilePolicy({
 		const hits = (matches: Matches) => matches(path) || matches(resolved);
 		const rule = rules.find(
 			({ verb, patterns }) =>
-				(access === "read" ? verb === "Read" : verb !== "Read") &&
+				(access === "write" ? verb !== "Read" : verb === "Read") &&
 				patterns.some((pattern) => hits((candidate) => pattern.test(candidate))),
 		);
 		if (rule) return `permission rule (deny): ${rule.rule}`;
-		if (access === "read") {
+		if (access !== "list" && hits(defaultSecret)) return "default secret";
+		if (access !== "write") {
 			if (credentials.some(hits)) return "credential file";
 			if (profile === "custom" && !allowRead.some(({ matches }) => matches(resolved))) {
 				return "outside the custom profile's readable area";

@@ -721,6 +721,10 @@ It is read when a session starts, so `/reload` after editing:
 - Read denies come from `Read` rules and `filesystem.denyRead`.
 - With filesystem protection enabled, sandboxed shells and file tools cannot read `auth.json` or
   `bluclawd/accounts.json` in pi's agent directory.
+- The sandbox hides [default secrets](docs/sandbox-settings.md#default-secrets) such as project
+  `.env` files and `~/.ssh` from the orchestrator. `write` and `edit` refuse these paths.
+  Linux also blocks shell writes to existing matched files. Sandboxed shells drop credential
+  variables such as `GH_TOKEN`.
 - `/sandbox profile read-only|workspace|custom` saves a profile globally and applies it when the agent is idle.
   The default `workspace` profile writes the working directory, temp and `filesystem.allowWrite`.
   `read-only` writes session temp and refuses Integration. `custom` reads the project and system
@@ -755,8 +759,8 @@ It is read when a session starts, so `/reload` after editing:
   `tail`, or pi's `read` to inspect a job's output. Jobs already running keep their output paths.
 - Network: hosts in `network.allowedDomains`. For any other host, pi asks once per host and port
   per session, the one prompt bluclawd adds. Without a UI, the host is refused.
-- Rule paths are anchored at the working directory: `Read(**/.env*)` covers `.env` files
-  under the project. Add others to `filesystem.denyRead`, for example `~/**/.env*`.
+- Rule paths are anchored at the working directory. Use `filesystem.denyRead` for paths
+  outside the project that need protection.
 - Every other key of the sandbox runtime's config goes under `sandbox` as written, for example
   `credentials` to hide environment variables or `network.deniedDomains`. See
   [docs/sandbox-settings.md](docs/sandbox-settings.md). A key the runtime does not know counts

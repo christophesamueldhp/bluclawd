@@ -16,6 +16,7 @@ import {
 	createEditToolDefinition,
 	createFindToolDefinition,
 	createGrepToolDefinition,
+	createLocalBashOperations,
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
@@ -24,7 +25,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { createConfinement } from "../ext/sandbox/confinement.ts";
-import { runSandboxCommand, startConfinement, startSandbox, stopSandbox } from "../ext/sandbox/runtime.ts";
+import { runSandboxCommand, startConfinement, stopSandbox, wrapExec } from "../ext/sandbox/runtime.ts";
 
 const supported =
 	SandboxManager.isSupportedPlatform() &&
@@ -37,32 +38,192 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 	let root: string;
 	let cwd: string;
 	let agentDir: string;
+	let home: string;
+	let tmp: string;
 	let tools: ReturnType<typeof createConfinement>["fileTools"];
 
-	beforeAll(async () => {
-		root = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-files-")));
-		cwd = mkdtempSync(join(root, "workspace-"));
-		agentDir = mkdtempSync(join(root, "agent-"));
-		process.chdir(cwd);
+	async function configure(defaultSecrets: boolean) {
 		const setting = parseSandbox({
 			enabled: true,
+			defaultSecrets,
 			filesystem: { denyRead: ["private", "**/*.hidden"], allowRead: [".", "private/visible.txt"] },
 		});
 		if (setting.kind !== "on") throw new Error("Expected an enabled sandbox");
 		const confinement = createConfinement({
 			settings: setting.settings,
 			denyRules: [],
-			workspace: { cwd, tmp: mkdtempSync(join(root, "temp-")) },
+			workspace: { cwd, tmp },
+			home,
 			ownAgentDirs: [agentDir],
 		});
 		tools = confinement.fileTools;
-		expect(await startSandbox(confinement.config, async () => false)).toEqual({ kind: "ready" });
+		expect(await startConfinement(confinement, async () => false)).toEqual({ kind: "ready" });
+	}
+
+	beforeAll(async () => {
+		root = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-files-")));
+		cwd = mkdtempSync(join(root, "workspace-"));
+		agentDir = mkdtempSync(join(root, "agent-"));
+		home = mkdtempSync(join(root, "home-"));
+		tmp = mkdtempSync(join(root, "temp-"));
+		process.chdir(cwd);
+		await configure(true);
 	});
 
 	afterAll(async () => {
 		await stopSandbox();
 		process.chdir(originalCwd);
 		if (root) rmSync(root, { force: true, recursive: true });
+	});
+
+	it("keeps an existing default secret from the shell and file tools", async () => {
+		const context = { cwd } as ExtensionToolContext;
+		const path = join(cwd, ".env");
+		writeFileSync(path, "KEY=secret\n");
+
+		await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
+			"default secret",
+		);
+		expect((await runSandboxCommand(["/bin/cat", path], cwd)).stdout.toString()).not.toContain("KEY=secret");
+		for (const path of [
+			join(cwd, "hidden", ".git", "private.pem"),
+			join(cwd, "node_modules", "private.key"),
+			join(home, ".aws", "credentials"),
+		]) {
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, "private fixture");
+			const result = await runSandboxCommand(["/bin/cat", path], cwd);
+			expect(result.stdout.toString()).not.toContain("private fixture");
+		}
+	});
+
+	it("lists secret filenames, hides their contents from grep and refuses secret writes", async () => {
+		const context = { cwd } as ExtensionToolContext;
+		const secret = "BLUCLAWD_DEFAULT_SECRET_TEST";
+		const nested = join(cwd, "sub", "dir", "x.pem");
+		const ssh = join(home, ".ssh", "config");
+		mkdirSync(dirname(nested), { recursive: true });
+		mkdirSync(dirname(ssh), { recursive: true });
+		writeFileSync(nested, secret);
+		writeFileSync(ssh, secret);
+		writeFileSync(join(cwd, ".env"), secret);
+
+		await expect(tools.read.execute("read", { path: nested }, undefined, undefined, context)).rejects.toThrow(
+			"default secret",
+		);
+		await expect(
+			tools.grep.execute("grep", { path: nested, pattern: secret }, undefined, undefined, context),
+		).rejects.toThrow("default secret");
+		const search = await tools.grep.execute("grep", { pattern: secret }, undefined, undefined, context);
+		expect(search.content).toEqual([{ type: "text", text: "No matches found" }]);
+		const listing = await tools.ls.execute("ls", { path: "." }, undefined, undefined, context);
+		expect(listing.content).toContainEqual(expect.objectContaining({ text: expect.stringMatching(/^\.env$/m) }));
+		const matches = await tools.find.execute("find", { pattern: "x.pem" }, undefined, undefined, context);
+		expect(matches.content).toEqual([{ type: "text", text: "sub/dir/x.pem" }]);
+		const homeListing = await tools.ls.execute("ls", { path: home }, undefined, undefined, context);
+		expect(homeListing.content).not.toContainEqual(
+			expect.objectContaining({ text: expect.stringContaining(".ssh") }),
+		);
+		await expect(tools.ls.execute("ls", { path: dirname(ssh) }, undefined, undefined, context)).rejects.toThrow(
+			"default secret",
+		);
+		await expect(
+			tools.write.execute("write", { path: ".env", content: "changed" }, undefined, undefined, context),
+		).rejects.toThrow("default secret");
+		await expect(
+			tools.edit.execute(
+				"edit",
+				{ path: ssh, edits: [{ oldText: secret, newText: "changed" }] },
+				undefined,
+				undefined,
+				context,
+			),
+		).rejects.toThrow("default secret");
+		expect(readFileSync(join(cwd, ".env"), "utf8")).toBe(secret);
+		expect(readFileSync(ssh, "utf8")).toBe(secret);
+	});
+
+	it("lets the file tools read and edit environment templates", async () => {
+		const context = { cwd } as ExtensionToolContext;
+		for (const path of [".env.example", ".env.sample", ".env.template"]) {
+			writeFileSync(join(cwd, path), "KEY=example\n");
+			expect((await tools.read.execute("read", { path }, undefined, undefined, context)).content).toEqual([
+				{ type: "text", text: "KEY=example\n" },
+			]);
+			expect((await runSandboxCommand(["/bin/cat", path], cwd)).stdout.toString()).toBe("KEY=example\n");
+			await tools.edit.execute(
+				"edit",
+				{ path, edits: [{ oldText: "example", newText: "placeholder" }] },
+				undefined,
+				undefined,
+				context,
+			);
+			expect(readFileSync(join(cwd, path), "utf8")).toBe("KEY=placeholder\n");
+		}
+	});
+
+	it("opens default secrets after opting out and still protects bluclawd's credential files", async () => {
+		const context = { cwd } as ExtensionToolContext;
+		writeFileSync(join(cwd, ".env"), "open fixture");
+		try {
+			await configure(false);
+			expect((await tools.read.execute("read", { path: ".env" }, undefined, undefined, context)).content).toEqual([
+				{ type: "text", text: "open fixture" },
+			]);
+			const env = await runSandboxCommand(["/bin/cat", ".env"], cwd);
+			expect(env.stdout.toString()).toBe("open fixture");
+			for (const name of ["auth.json", "bluclawd/accounts.json"]) {
+				const path = join(agentDir, name);
+				mkdirSync(dirname(path), { recursive: true });
+				writeFileSync(path, "mandatory fixture");
+				await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
+					"credential file",
+				);
+				const hidden = await runSandboxCommand(["/bin/cat", path], cwd);
+				expect(hidden.stdout.toString()).not.toContain("mandatory fixture");
+			}
+		} finally {
+			await configure(true);
+		}
+	});
+
+	it.skipIf(process.platform !== "linux")("hides a secret created by the previous shell command", async () => {
+		const path = join(cwd, ".env.created");
+		const created = await runSandboxCommand(["/bin/sh", "-c", 'printf created > "$1"', "test", path], cwd);
+		expect(created.exitCode, created.stderr).toBe(0);
+		expect(readFileSync(path, "utf8")).toBe("created");
+		const next = await runSandboxCommand(["/bin/cat", path], cwd);
+		expect(next.stdout.toString()).not.toContain("created");
+		const updated = await runSandboxCommand(["/bin/sh", "-c", 'printf changed > "$1"', "test", path], cwd);
+		expect(updated.exitCode).not.toBe(0);
+		expect(readFileSync(path, "utf8")).toBe("created");
+	});
+
+	it("strips credential variables only while the shell is sandboxed", async () => {
+		const exec = wrapExec(createLocalBashOperations({ shellPath: "/bin/sh" }).exec, () => "/bin/sh");
+		const env = {
+			PATH: "/usr/bin:/bin",
+			GH_TOKEN: "gh-fixture",
+			NPM_TOKEN: "npm-fixture",
+			PGPASSWORD: "pg-fixture",
+			EXA_API_KEY: "exa-fixture",
+		};
+		const shellEnv = async () => {
+			const chunks: Buffer[] = [];
+			const result = await exec("/usr/bin/env", cwd, { env, onData: (data) => chunks.push(data) });
+			expect(result.exitCode).toBe(0);
+			return Buffer.concat(chunks).toString();
+		};
+		const sandboxed = await shellEnv();
+		expect(sandboxed).toContain(`PATH=${env.PATH}`);
+		expect(sandboxed).not.toMatch(/^(?:GH_TOKEN|NPM_TOKEN|PGPASSWORD|EXA_API_KEY)=/m);
+		try {
+			await stopSandbox();
+			const unconfined = await shellEnv();
+			for (const [key, value] of Object.entries(env)) expect(unconfined).toContain(`${key}=${value}`);
+		} finally {
+			await configure(true);
+		}
 	});
 
 	it("refuses to read either credential file directly or through a workspace symlink", async () => {
