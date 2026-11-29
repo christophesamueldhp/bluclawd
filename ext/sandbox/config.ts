@@ -13,9 +13,6 @@ export {
 	sandboxWriteDenies,
 } from "./confinement-config.ts";
 
-export const SANDBOX_SETTINGS_CHANGED = "bluclawd:sandbox-settings-changed";
-export const SANDBOX_FILE_WRITES_CONFINED = "bluclawd:sandbox-file-writes-confined";
-
 export interface SandboxSettings {
 	allowedDomains: string[];
 	allowWrite: string[];
