@@ -735,9 +735,9 @@ It is read when a session starts, so `/reload` after editing:
   These denies apply before the paths exist. To remove one, name the protected path itself,
   such as `.pi`, in the global `sandbox.filesystem.allowWrite` list. An entry for `.` or a file
   inside a protected directory leaves that deny in place.
-- `.git/hooks`, `.git/config`, `.mcp.json`, `.vscode/`, `.idea/`, `.claude/commands/`,
-  and `.claude/agents/` stay protected regardless of `allowWrite`. An exact global entry can
-  release `.pi/`, `.agents/`, or the rest of `.claude/`, subject to other deny rules.
+- A global `.claude` entry releases settings, commands and agents together. Entries for its
+  subdirectories leave `.claude` protected. Explicit denies still apply, and the runtime always
+  protects shell startup files, `.gitconfig`, `.gitmodules` and `.ripgreprc`.
 - The runtime enforces the orchestrator's `write` and `edit` limits and runs `grep` inside the sandbox.
   `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
   User permission rules still apply in both sandbox modes. Confined `find` skips `.git` and `node_modules`

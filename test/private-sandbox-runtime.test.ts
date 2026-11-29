@@ -111,17 +111,8 @@ describe("private sandbox runtime preparation", () => {
 		put(after, "dist/sandbox/socks-proxy.js", "new");
 		await expect(inspectRuntimeDelta(before, after)).rejects.toThrow(/unapproved/i);
 	});
-	it.each(["linux-sandbox-utils.js", "sandbox-utils.js"])(
-		"rejects a change to %s, which no patch touches",
-		async (file) => {
-			const { before, after } = fixture();
-			put(before, `dist/sandbox/${file}`, "old");
-			put(after, `dist/sandbox/${file}`, "new");
-			await expect(inspectRuntimeDelta(before, after)).rejects.toThrow(/unapproved/i);
-		},
-	);
-	it.each(["sandbox-config.js", "macos-sandbox-utils.js"])(
-		"accepts a change to %s, which the Unix-socket deny patch touches",
+	it.each(["sandbox-config.js", "macos-sandbox-utils.js", "linux-sandbox-utils.js", "sandbox-utils.js"])(
+		"accepts a change to %s, which the reviewed patches touch",
 		async (file) => {
 			const { before, after } = fixture();
 			put(before, `dist/sandbox/${file}`, "old");
@@ -170,7 +161,7 @@ describe("private sandbox runtime preparation", () => {
 		const result = privateRuntimeMetadata(basePackage);
 		expect(result).toMatchObject({
 			name: "@anthropic-ai/sandbox-runtime",
-			version: "0.0.81-bluclawd.4",
+			version: "0.0.81-bluclawd.5",
 			private: true,
 			author: "Anthropic PBC",
 			license: "Apache-2.0",
@@ -186,7 +177,7 @@ describe("private sandbox runtime preparation", () => {
 			zod: "^3.25.0",
 		});
 		expect(result.description).toBe(
-			"Anthropic Sandbox Runtime (bluclawd private build: command id in network asks, Unix-socket deny)",
+			"Anthropic Sandbox Runtime (bluclawd private build: command id in network asks, Unix-socket deny, mandatory write-deny releases)",
 		);
 		expect(result.files).toContain("BLUCLAWD-NOTICE.txt");
 		expect(basePackage).toEqual(copy);

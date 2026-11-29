@@ -268,12 +268,17 @@ describe.skipIf(!supported)("sandbox profile access, for real", () => {
 		runSandboxCommand(["/bin/sh", "-c", command, "profile-test", ...args], cwd);
 
 	it("read-only lets the shell write temp and stops the shell and file tools writing the project", async () => {
-		const tools = await activate({ profile: "read-only", filesystem: { allowWrite: ["../outside"] } });
+		const tools = await activate({ profile: "read-only", filesystem: { allowWrite: ["../outside", ".vscode"] } });
 		const context = { cwd } as ExtensionToolContext;
 		await expect(
 			tools.write.execute("write", { path: "new.txt", content: "written" }, undefined, undefined, context),
 		).rejects.toThrow("read-only profile");
 		expect((await shell("echo refused > new.txt")).exitCode).not.toBe(0);
+		const settings = join(cwd, ".vscode", "settings.json");
+		mkdirSync(dirname(settings));
+		writeFileSync(settings, "original");
+		expect((await shell('echo refused > "$1"', settings)).exitCode).not.toBe(0);
+		expect(readFileSync(settings, "utf8")).toBe("original");
 		expect((await shell('echo refused > "$1"', join(root, "outside", "new.txt"))).exitCode).not.toBe(0);
 		expect(await shell('echo accepted > "$TMPDIR/new.txt"')).toMatchObject({ exitCode: 0 });
 		expect(readFileSync(join(temp, "new.txt"), "utf8")).toBe("accepted\n");
