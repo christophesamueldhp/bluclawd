@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,10 +17,17 @@ import {
 	type SessionStartEvent,
 	type ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
+import { sharedRef } from "../_shared/global-state.ts";
 import { denyRules, invalidDenyScopes } from "../_shared/settings.ts";
 import { readSettings, startupSettings } from "../_shared/startup-settings.ts";
 import { timed } from "../_shared/timing.ts";
-import { globalSandboxSetting, saveSandboxEnabled } from "./config.ts";
+import {
+	globalSandboxSetting,
+	isSandboxProfileName,
+	realPathOfExistingPrefix,
+	SANDBOX_PROFILES,
+	saveSandboxSettings,
+} from "./config.ts";
 import { createConfinement } from "./confinement.ts";
 import { prepareReaper } from "./reaper.ts";
 import {
@@ -31,14 +39,24 @@ import {
 	type SandboxStatus,
 	sandboxStatus,
 	sandboxWraps,
-	startSandbox,
+	startConfinement,
 	stopSandbox,
 } from "./runtime.ts";
 
 const runtimeTools = new Set(["bash", "monitor", "write", "edit", "grep"]);
 const policyOnlyTools = new Set(["read", "ls", "find"]);
 const filesystemDisabledNotice = "Filesystem protection is off for all tools (sandbox.filesystem.disabled).";
+const sandboxUsage = "Usage: /sandbox [on|off|status] or /sandbox profile <read-only|workspace|custom>";
 type FilePolicy = ReturnType<typeof createConfinement>;
+const sessionTemp = sharedRef<string | undefined>("sandbox-session-temp", undefined);
+
+function restrictedTemp(): string {
+	const existing = sessionTemp.get();
+	if (existing) return existing;
+	const created = realPathOfExistingPrefix(mkdtempSync(join(tmpdir(), "bluclawd-sandbox-")));
+	sessionTemp.set(created);
+	return created;
+}
 
 export function networkAsker(context: () => ExtensionContext | undefined): { ask: AskNetwork; forget(): void } {
 	const answers = new Map<string, Promise<boolean>>();
@@ -181,9 +199,15 @@ function factory(pi: ExtensionAPI): void {
 			const confinement = createConfinement({
 				settings: setting.settings,
 				denyRules: denyRules(sm),
-				workspace: { cwd: startCtx.cwd, tmp: tmpdir() },
+				workspace: {
+					cwd: startCtx.cwd,
+					tmp:
+						!setting.settings.profile || setting.settings.profile.kind === "workspace"
+							? tmpdir()
+							: restrictedTemp(),
+				},
 			});
-			const status = await startSandbox(confinement.config, asker.ask);
+			const status = await startConfinement(confinement, asker.ask);
 			if (status.kind !== "unavailable" || !status.policyInvalid) filePolicy = confinement;
 			registerFileTools(startCtx.cwd);
 			notifyUnavailable(startCtx, status, filePolicy);
@@ -203,9 +227,11 @@ function factory(pi: ExtensionAPI): void {
 	pi.on("session_start", async (event, startCtx) => applySettings(startCtx, event));
 
 	pi.registerCommand("sandbox", {
-		description: "Manage the global sandbox (/sandbox [on|off|status])",
+		description: sandboxUsage,
 		getArgumentCompletions: (prefix) =>
-			["on", "off", "status"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
+			["on", "off", "status", ...SANDBOX_PROFILES.map((name) => `profile ${name}`)]
+				.filter((value) => value.startsWith(prefix))
+				.map((value) => ({ value, label: value })),
 		handler: async (args, commandCtx) => {
 			let action = args.trim();
 			if (!action && commandCtx.hasUI) {
@@ -215,14 +241,20 @@ function factory(pi: ExtensionAPI): void {
 				action = choice === "Turn on" ? "on" : choice === "Turn off" ? "off" : "status";
 			}
 			if (!action) action = "status";
-			if (!["on", "off", "status"].includes(action)) {
-				commandCtx.ui.notify("Usage: /sandbox [on|off|status]", "warning");
+			const profile = action.startsWith("profile ") ? action.slice("profile ".length).trim() : undefined;
+			const update = isSandboxProfileName(profile)
+				? { profile }
+				: action === "on" || action === "off"
+					? { enabled: action === "on" }
+					: undefined;
+			if (action !== "status" && !update) {
+				commandCtx.ui.notify(sandboxUsage, "warning");
 				return;
 			}
-			if (action !== "status") {
+			if (update) {
 				await commandCtx.waitForIdle();
 				try {
-					saveSandboxEnabled(action === "on");
+					saveSandboxSettings(update);
 				} catch (error) {
 					commandCtx.ui.notify(
 						`Could not save sandbox settings: ${error instanceof Error ? error.message : String(error)}`,
@@ -237,15 +269,20 @@ function factory(pi: ExtensionAPI): void {
 				if (action === "status") notifyUnavailable(commandCtx, status, filePolicy);
 				return;
 			}
+			const profileName = status.kind === "ready" ? filePolicy?.profile : profile;
 			commandCtx.ui.notify(
-				`Sandbox: ${status.kind === "ready" ? "on" : "off"}.${status.kind === "ready" && status.filesystemDisabled ? ` ${filesystemDisabledNotice}` : ""}${status.kind === "ready" && !sandboxWraps() ? " Enable bluclawd's background-bash extension; bash is blocked without it." : ""}${action !== "status" ? " Saved globally. Restart existing background jobs; they do not change sandbox mode." : ""}`,
+				`Sandbox: ${status.kind === "ready" ? "on" : "off"}.${profileName ? ` Profile: ${profileName}.` : ""}${status.kind === "ready" && status.filesystemDisabled ? ` ${filesystemDisabledNotice}` : ""}${status.kind === "ready" && !sandboxWraps() ? " Enable bluclawd's background-bash extension; bash is blocked without it." : ""}${update ? " Saved globally. Restart existing background jobs; they do not change sandbox mode." : ""}`,
 				status.kind === "ready" && status.filesystemDisabled ? "warning" : "info",
 			);
 		},
 	});
 
 	pi.on("session_shutdown", async (event) => {
-		if (endsBackgroundShells(event.reason)) await stopSandbox();
+		if (!endsBackgroundShells(event.reason)) return;
+		await stopSandbox();
+		const temp = sessionTemp.get();
+		if (temp) rmSync(temp, { recursive: true, force: true });
+		sessionTemp.set(undefined);
 	});
 
 	pi.on("tool_call", async (event): Promise<ToolCallEventResult | undefined> => {

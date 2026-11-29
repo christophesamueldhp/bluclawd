@@ -1,7 +1,7 @@
 import { constants, existsSync } from "node:fs";
 import { access, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, matchesGlob } from "node:path";
+import { basename, dirname, isAbsolute, join, matchesGlob, resolve } from "node:path";
 import {
 	createEditToolDefinition,
 	createFindToolDefinition,
@@ -36,6 +36,7 @@ export function createConfinement({
 	ownAgentDirs?: string[];
 }) {
 	const config = runtimeConfig(settings, denyRules, cwd, home, tmp, ownServerDirs, ownAgentDirs);
+	const profile = settings.profile?.kind ?? "workspace";
 	const checkPath = createFilePolicy({
 		config,
 		cwd,
@@ -44,7 +45,17 @@ export function createConfinement({
 		credentialFiles: settings.credentialFiles,
 		denyRules,
 		protectedPaths: protectedProjectWritePaths(cwd, home, settings.allowWrite),
+		profile,
 	});
+	const commandEnv: Record<string, string> = {};
+	if (config.filesystem.disabled !== true && profile !== "workspace") {
+		commandEnv.TMPDIR = tmp;
+		const gitConfig = process.env.GIT_CONFIG_GLOBAL || join(home, ".gitconfig");
+		if (profile === "custom" && checkPath("read", resolve(cwd, gitConfig))) {
+			const xdgGitConfig = resolve(cwd, process.env.XDG_CONFIG_HOME || join(home, ".config"), "git", "config");
+			commandEnv.GIT_CONFIG_GLOBAL = checkPath("read", xdgGitConfig) ? "/dev/null" : xdgGitConfig;
+		}
+	}
 	const readablePath = (path: string) => {
 		const resolved = realPathOfExistingPrefix(path);
 		const reason = checkPath("read", path, resolved);
@@ -63,7 +74,7 @@ export function createConfinement({
 		if (result.exitCode === WRITE_FAILED && config.filesystem.disabled !== true) {
 			const reason = checkPath("write", path);
 			const accessDenied = /permission denied|operation not permitted|read-only file system/i.test(result.stderr);
-			if (reason && (reason.startsWith("protected path ") || accessDenied)) {
+			if (reason && (reason.startsWith("protected path ") || reason.startsWith("outside the ") || accessDenied)) {
 				throw new Error(`Sandbox refused to write ${path}: ${reason}.`);
 			}
 		}
@@ -73,6 +84,9 @@ export function createConfinement({
 	};
 	return {
 		config,
+		checkPath,
+		profile,
+		commandEnv,
 		fileTools: {
 			grep: createConfinedGrep(cwd, readablePath),
 			read: createReadToolDefinition(cwd, {
