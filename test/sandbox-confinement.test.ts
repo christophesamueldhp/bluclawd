@@ -90,7 +90,9 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 		await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
 			"default secret",
 		);
-		expect((await runSandboxCommand(["/bin/cat", path], cwd)).stdout.toString()).not.toContain("KEY=secret");
+		const hidden = await runSandboxCommand(["/bin/cat", path], cwd);
+		expect(hidden.exitCode).toBe(1);
+		expect(hidden.stdout.toString()).not.toContain("KEY=secret");
 		for (const path of [
 			join(cwd, "hidden", ".git", "private.pem"),
 			join(cwd, "node_modules", "private.key"),
@@ -99,6 +101,7 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 			mkdirSync(dirname(path), { recursive: true });
 			writeFileSync(path, "private fixture");
 			const result = await runSandboxCommand(["/bin/cat", path], cwd);
+			expect(result.exitCode).toBe(1);
 			expect(result.stdout.toString()).not.toContain("private fixture");
 		}
 	});
@@ -186,6 +189,7 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 					"credential file",
 				);
 				const hidden = await runSandboxCommand(["/bin/cat", path], cwd);
+				expect(hidden.exitCode).toBe(1);
 				expect(hidden.stdout.toString()).not.toContain("mandatory fixture");
 			}
 		} finally {
@@ -230,11 +234,16 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 				context,
 			);
 			expect(readFileSync(released, "utf8")).toBe("changed fixture");
-			for (const path of [explicit, ruled, hidden, auth]) {
-				await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
-					"Sandbox refused",
-				);
-				expect((await runSandboxCommand(["/bin/cat", path], cwd)).stdout.toString()).toBe("");
+			for (const [path, reason] of [
+				[explicit, "sandbox.filesystem.denyRead"],
+				[ruled, "deny rule: Read(.env.ruled)"],
+				[hidden, "default secret"],
+				[auth, "credential file"],
+			]) {
+				await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(reason);
+				const result = await runSandboxCommand(["/bin/cat", path], cwd);
+				expect(result.exitCode).toBe(1);
+				expect(result.stdout.toString()).toBe("");
 			}
 		} finally {
 			await configure(true);
@@ -259,6 +268,7 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 			expect(readFileSync(join(cwd, path), "utf8")).toBe("editor fixtureshell fixture");
 			await configure(true, release, ["Write(.vscode/denied.json)"]);
 			expect((await runSandboxCommand(["/bin/sh", "-c", "touch .vscode/denied.json"], cwd)).exitCode).not.toBe(0);
+			expect(existsSync(join(cwd, ".vscode", "denied.json"))).toBe(false);
 		} finally {
 			await configure(true);
 		}
@@ -270,6 +280,7 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 		expect(created.exitCode, created.stderr).toBe(0);
 		expect(readFileSync(path, "utf8")).toBe("created");
 		const next = await runSandboxCommand(["/bin/cat", path], cwd);
+		expect(next.exitCode).toBe(1);
 		expect(next.stdout.toString()).not.toContain("created");
 		const updated = await runSandboxCommand(["/bin/sh", "-c", 'printf changed > "$1"', "test", path], cwd);
 		expect(updated.exitCode).not.toBe(0);
@@ -516,12 +527,15 @@ describe.skipIf(!supported)("sandbox profile access, for real", () => {
 			tools.write.execute("write", { path: "new.txt", content: "written" }, undefined, undefined, context),
 		).rejects.toThrow("read-only profile");
 		expect((await shell("echo refused > new.txt")).exitCode).not.toBe(0);
+		expect(existsSync(join(cwd, "new.txt"))).toBe(false);
 		const settings = join(cwd, ".vscode", "settings.json");
 		mkdirSync(dirname(settings));
 		writeFileSync(settings, "original");
 		expect((await shell('echo refused > "$1"', settings)).exitCode).not.toBe(0);
 		expect(readFileSync(settings, "utf8")).toBe("original");
-		expect((await shell('echo refused > "$1"', join(root, "outside", "new.txt"))).exitCode).not.toBe(0);
+		const outside = join(root, "outside", "new.txt");
+		expect((await shell('echo refused > "$1"', outside)).exitCode).not.toBe(0);
+		expect(existsSync(outside)).toBe(false);
 		expect(await shell('echo accepted > "$TMPDIR/new.txt"')).toMatchObject({ exitCode: 0 });
 		expect(readFileSync(join(temp, "new.txt"), "utf8")).toBe("accepted\n");
 	});
@@ -548,7 +562,9 @@ describe.skipIf(!supported)("sandbox profile access, for real", () => {
 			await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
 				"outside the custom profile's readable area",
 			);
-			expect((await shell('cat "$1"', path)).exitCode).not.toBe(0);
+			const result = await shell('cat "$1"', path);
+			expect(result.exitCode).not.toBe(0);
+			expect(result.stdout.toString()).not.toContain("outside");
 		}
 		for (const directory of ["project", "readonly"]) {
 			const path = join(root, directory, "blocked.txt");
@@ -556,6 +572,7 @@ describe.skipIf(!supported)("sandbox profile access, for real", () => {
 				tools.write.execute("write", { path, content: "blocked" }, undefined, undefined, context),
 			).rejects.toThrow("custom profile");
 			expect((await shell('echo blocked > "$1"', path)).exitCode).not.toBe(0);
+			expect(existsSync(path)).toBe(false);
 		}
 		const path = join(root, "writable", "new.txt");
 		await tools.write.execute("write", { path, content: "accepted" }, undefined, undefined, context);

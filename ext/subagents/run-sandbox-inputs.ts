@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { globalSandboxSetting, realPathOfExistingPrefix } from "../sandbox/config.ts";
+import { globalSandboxSetting, parseDefaultSecrets, realPathOfExistingPrefix } from "../sandbox/config.ts";
 import { releasedProjectPaths } from "../sandbox/confinement-config.ts";
 import {
 	globalFolderReleases,
@@ -42,13 +42,12 @@ export function admitRunSandboxInputs(
 		const sandbox = "sandbox" in global ? global.sandbox : undefined;
 		const setting = globalSandboxSetting(settings);
 		if (setting.kind === "invalid") throw new Error(setting.reason);
-		const defaultSecrets =
-			sandbox && typeof sandbox === "object" && "defaultSecrets" in sandbox ? sandbox.defaultSecrets : undefined;
-		if (defaultSecrets !== undefined && typeof defaultSecrets !== "boolean") {
-			throw new Error("sandbox.defaultSecrets is not true or false");
-		}
+		const defaultSecrets = parseDefaultSecrets(sandbox);
+		if (typeof defaultSecrets === "string") throw new Error(defaultSecrets);
 		const protectedPaths =
-			setting.kind === "on" ? releasedProjectPaths(cwd, homedir(), setting.settings.allowWrite) : [];
+			setting.kind === "on"
+				? releasedProjectPaths({ cwd, home: homedir(), globalAllowWrite: setting.settings.allowWrite })
+				: [];
 		const releases: SandboxRelease[] = [
 			...sessionReleases.get(),
 			...globalFolderReleases(sandbox, cwd).map(({ release }) => release),

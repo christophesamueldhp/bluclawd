@@ -6,7 +6,7 @@ import { sharedRef } from "../_shared/global-state.ts";
 import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import { realPathOfExistingPrefix, saveSandboxSettings } from "./config.ts";
 import { PROTECTED_PROJECT_PATHS, sandboxPath } from "./confinement-config.ts";
-import { HOME_SECRETS, projectSecretName } from "./default-secrets.ts";
+import { canReleaseProjectSecret, HOME_SECRETS, projectSecretName } from "./default-secrets.ts";
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const releaseSchema = Type.Union([
@@ -110,6 +110,17 @@ export function releaseTarget(release: SandboxRelease): string {
 			return release.name;
 		case "project-secret":
 			return /\s|^"/.test(release.path) ? JSON.stringify(release.path) : release.path;
+	}
+}
+
+export function releaseAppliesToPath(release: SandboxRelease, cwd: string): boolean {
+	if (release.kind !== "project-secret") return true;
+	try {
+		const name = workingDirectoryFoldsCase(cwd) ? release.path.toLowerCase() : release.path;
+		if (name.split(sep).slice(0, -1).some(projectSecretName)) return false;
+		return canReleaseProjectSecret(join(realPathOfExistingPrefix(cwd), release.path));
+	} catch {
+		return false;
 	}
 }
 

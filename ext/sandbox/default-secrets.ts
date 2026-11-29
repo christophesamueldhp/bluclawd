@@ -15,6 +15,11 @@ export function projectSecretName(name: string): boolean {
 	return !envTemplates.includes(name) && projectMatchers.some((matcher) => matcher.test(name));
 }
 
+export function canReleaseProjectSecret(path: string): boolean {
+	const info = lstatSync(path, { throwIfNoEntry: false });
+	return !info || info.isFile();
+}
+
 type Filesystem = SandboxRuntimeConfig["filesystem"];
 const literal = (path: string): { path: string; literal: true } => ({ path, literal: true });
 
@@ -55,10 +60,7 @@ export function defaultSecrets(cwd: string, home: string, enabled: boolean, rele
 			if (index === -1) continue;
 			const parts = path.split(sep).slice(-components.length);
 			const target = parts.slice(0, index + 1).join(sep);
-			if (parts.length === index + 1 && releasedNames.has(child)) {
-				const info = lstatSync(path, { throwIfNoEntry: false });
-				if (!info || info.isFile()) continue;
-			}
+			if (parts.length === index + 1 && releasedNames.has(child) && canReleaseProjectSecret(path)) continue;
 			return /\s|^"/.test(target) ? JSON.stringify(target) : target;
 		}
 		return undefined;
@@ -77,9 +79,8 @@ export function defaultSecrets(cwd: string, home: string, enabled: boolean, rele
 			const released = [...releasedFiles]
 				.map((file) => join(root, file))
 				.filter((path) => {
-					const info = lstatSync(path, { throwIfNoEntry: false });
 					return (
-						(!info || info.isFile()) &&
+						canReleaseProjectSecret(path) &&
 						normalize(realPathOfExistingPrefix(path)) === normalize(path) &&
 						canRead(path)
 					);

@@ -100,6 +100,13 @@ function parseProfile(name: unknown, custom: unknown): SandboxProfile | string {
 	return { kind: "custom", read, write };
 }
 
+export function parseDefaultSecrets(value: unknown): boolean | undefined | string {
+	const setting = isPlainObject(value) ? value.defaultSecrets : undefined;
+	return setting === undefined || typeof setting === "boolean"
+		? setting
+		: "sandbox.defaultSecrets is not true or false";
+}
+
 export function parseSandbox(value: unknown): SandboxSetting {
 	if (value === undefined) return { kind: "off" };
 	if (!isPlainObject(value)) return { kind: "invalid", reason: "sandbox is not an object" };
@@ -115,9 +122,8 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	if (!isPlainObject(network)) return { kind: "invalid", reason: "sandbox.network is not an object" };
 	if (!isPlainObject(filesystem)) return { kind: "invalid", reason: "sandbox.filesystem is not an object" };
 	if (!isPlainObject(credentials)) return { kind: "invalid", reason: "sandbox.credentials is not an object" };
-	if (value.defaultSecrets !== undefined && typeof value.defaultSecrets !== "boolean") {
-		return { kind: "invalid", reason: "sandbox.defaultSecrets is not true or false" };
-	}
+	const defaultSecrets = parseDefaultSecrets(value);
+	if (typeof defaultSecrets === "string") return { kind: "invalid", reason: defaultSecrets };
 	const credentialFiles = credentials.files === undefined ? [] : credentials.files;
 	if (!Array.isArray(credentialFiles)) return { kind: "invalid", reason: "sandbox.credentials.files is not a list" };
 	const lists = {
@@ -130,7 +136,14 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	for (const list of Object.values(lists)) {
 		if (typeof list === "string") return { kind: "invalid", reason: list };
 	}
-	const { enabled, profile: _profile, custom: _custom, defaultSecrets, releases: _releases, ...written } = value;
+	const {
+		enabled,
+		profile: _profile,
+		custom: _custom,
+		defaultSecrets: _defaultSecrets,
+		releases: _releases,
+		...written
+	} = value;
 	return enabled === true
 		? {
 				kind: "on",

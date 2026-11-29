@@ -1,6 +1,17 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEventBus,
@@ -279,6 +290,104 @@ describe("the extension", () => {
 		]);
 	});
 
+	it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].includes(process.arch))(
+		"greps on a fresh Pi install without rg on PATH",
+		() => {
+			const fixture = join(dir, "fixture");
+			mkdirSync(fixture);
+			writeFileSync(join(fixture, "source.txt"), "searchable fixture\n");
+			const bin = join(dir, "bin");
+			mkdirSync(bin);
+			const tar = execFileSync("which", ["tar"], { encoding: "utf8" }).trim();
+			symlinkSync(tar, join(bin, "tar"));
+			symlinkSync(execFileSync("which", ["gzip"], { encoding: "utf8" }).trim(), join(bin, "gzip"));
+			copyFileSync(execFileSync("which", ["rg"], { encoding: "utf8" }).trim(), join(dir, "rg"));
+			const archive = join(dir, "ripgrep.tar.gz");
+			execFileSync(tar, ["czf", archive, "-C", dir, "rg"]);
+			const script = `
+				import { readFileSync } from "node:fs";
+				import { createSearchGrep } from "./ext/sandbox/confined-grep.ts";
+				import { runLocalCommand } from "./ext/sandbox/runtime.ts";
+				const [cwd, archive] = process.argv.slice(1);
+				globalThis.fetch = async (url) => {
+					if (url.endsWith("/releases/latest")) {
+						return new Response(null, { status: 302, headers: { location: "/BurntSushi/ripgrep/releases/tag/15.0.0" } });
+					}
+					if (url.includes("/releases/download/15.0.0/")) return new Response(readFileSync(archive));
+					throw new Error("Unexpected download URL: " + url);
+				};
+				const grep = createSearchGrep({ cwd, respectGitignore: true, runCommand: runLocalCommand });
+				const result = await grep.execute("grep", { pattern: "searchable fixture" });
+				process.stdout.write(JSON.stringify(result.content));
+			`;
+			const output = execFileSync(process.execPath, ["--input-type=module", "-e", script, fixture, archive], {
+				encoding: "utf8",
+				env: { HOME: home, PATH: bin },
+			});
+			expect(JSON.parse(output)).toEqual([{ type: "text", text: "source.txt:1: searchable fixture" }]);
+		},
+	);
+
+	it.each([true, false])("find includes dotfiles in wildcard searches (sandbox enabled: %s)", async (enabled) => {
+		writeFileSync(join(dir, ".gitignore"), "");
+		writeFileSync(join(dir, ".env"), "secret fixture");
+		mkdirSync(join(dir, ".config"));
+		writeFileSync(join(dir, ".config", "settings.json"), "{}");
+		const { start, execute } = loadFileTools({ sandbox: { enabled } });
+		await start();
+
+		expect((await execute("find", { pattern: "*gitignore" })).content).toEqual([
+			{ type: "text", text: ".gitignore" },
+		]);
+		const wildcard = (await execute("find", { pattern: "*" })).content[0];
+		expect(wildcard?.type === "text" && wildcard.text.split("\n").sort()).toEqual([
+			".config",
+			".config/settings.json",
+			".env",
+			".gitignore",
+		]);
+		expect((await execute("find", { pattern: "**/*.json" })).content).toEqual([
+			{ type: "text", text: ".config/settings.json" },
+		]);
+	});
+
+	it.skipIf(process.platform === "win32")("does not launch the discovered rg outside the sandbox runner", async () => {
+		const bin = join(home, "search-bin");
+		mkdirSync(bin);
+		symlinkSync(execFileSync("which", ["rg"], { encoding: "utf8" }).trim(), join(bin, "system-rg"));
+		writeFileSync(
+			join(bin, "rg"),
+			'#!/bin/sh\nbin=$(/usr/bin/dirname "$0")\nif [ "$1" = "--version" ]; then touch "$bin/probed"; fi\nexec "$bin/system-rg" "$@"\n',
+			{ mode: 0o700 },
+		);
+		vi.stubEnv("PATH", [bin, process.env.PATH].join(delimiter));
+		writeFileSync(join(dir, "source.txt"), "searchable fixture\n");
+		const { start, execute } = loadFileTools({ sandbox: { enabled: true } });
+		await start();
+		expect((await execute("grep", { pattern: "searchable fixture" })).content).toEqual([
+			{ type: "text", text: "source.txt:1: searchable fixture" },
+		]);
+		expect(existsSync(join(bin, "probed"))).toBe(false);
+	});
+
+	it.each([true, false])("find honors .ignore and .fdignore (respectGitignore: %s)", async (respectGitignore) => {
+		mkdirSync(join(dir, "pkg"));
+		writeFileSync(join(dir, ".gitignore"), "git-only.js\n");
+		writeFileSync(join(dir, ".ignore"), "ignore-only.js\nrevealed.js\n");
+		writeFileSync(join(dir, ".fdignore"), "fd-only.js\n!revealed.js\n");
+		writeFileSync(join(dir, "pkg", ".gitignore"), "!ignore-only.js\n");
+		for (const name of ["git-only.js", "ignore-only.js", "fd-only.js", "revealed.js", "source.js"]) {
+			writeFileSync(join(dir, "pkg", name), "");
+		}
+		const { start, execute } = loadFileTools({ search: { respectGitignore } });
+		await start();
+
+		const result = (await execute("find", { path: "pkg", pattern: "*.js" })).content[0];
+		expect(result?.type === "text" && result.text.split("\n").sort()).toEqual(
+			respectGitignore ? ["revealed.js", "source.js"] : ["git-only.js", "revealed.js", "source.js"],
+		);
+	});
+
 	it("releases a default secret for the session and protects it again in a new session", async () => {
 		const path = join(home, ".config", "gh", "hosts.yml");
 		mkdirSync(join(home, ".config", "gh"), { recursive: true });
@@ -291,6 +400,36 @@ describe("the extension", () => {
 		await expect(read()).resolves.toMatchObject({ content: [{ type: "text", text: "github fixture" }] });
 		await start("new");
 		await expect(read()).rejects.toThrow("/sandbox allow ~/.config/gh");
+	});
+
+	it.each(["", " --folder"])("refuses to release a project secret directory%s", async (scope) => {
+		mkdirSync(join(dir, ".env.local"));
+		writeFileSync(join(dir, ".env.local", "settings"), "secret fixture");
+		const { start, command, execute, notes } = loadFileTools({ sandbox: { enabled: true } });
+		await start();
+		await command(`allow .env.local${scope}`);
+		expect(notes.at(-1)).toContain("Project secret releases apply to files only");
+		writeFileSync(join(dir, ".env.local", "private.pem"), "secret fixture");
+		await command(`allow .env.local/private.pem${scope}`);
+		expect(notes.at(-1)).toContain("and its contents cannot be released");
+		await command("status");
+		expect(notes.at(-1)).not.toContain(".env.local");
+		await expect(execute("read", { path: ".env.local/settings" })).rejects.toThrow("default secret");
+	});
+
+	it("omits a saved project secret directory from status and keeps it revocable", async () => {
+		mkdirSync(join(dir, ".env.local"));
+		const { start, command, notes } = loadFileTools({
+			sandbox: {
+				enabled: true,
+				releases: { [realpathSync(dir)]: [{ kind: "project-secret", path: ".env.local" }] },
+			},
+		});
+		await start();
+		await command("status");
+		expect(notes.at(-1)).not.toContain(".env.local");
+		await command("revoke .env.local --folder");
+		expect(notes.at(-1)).toBe("Revoked .env.local for the folder.");
 	});
 
 	it("inherits a folder release through the real project path and revokes either scope", async () => {
@@ -379,6 +518,21 @@ describe("the extension", () => {
 			"sandbox.releases must map real folder paths to lists of valid releases",
 		);
 		expect(await call("bash")).toMatchObject({ block: true });
+	});
+
+	it("keeps shell and file tools available when releases are malformed and the sandbox is off", async () => {
+		writeFileSync(join(dir, ".env"), "fixture");
+		const { start, call, command, execute, notes } = loadFileTools({
+			sandbox: { enabled: false, releases: { [realpathSync(dir)]: ["/etc"] } },
+		});
+		await start();
+		expect(notes).toEqual([expect.stringContaining("sandbox.releases")]);
+		await command("status");
+		expect(notes.at(-1)).toBe("Sandbox: off.");
+		expect(await call("bash")).toBeUndefined();
+		await expect(execute("find", { pattern: ".env" })).resolves.toMatchObject({
+			content: [{ type: "text", text: ".env" }],
+		});
 	});
 
 	it("saves a profile at idle and uses it after restart when the sandbox is turned on", async () => {

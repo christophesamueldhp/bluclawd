@@ -122,7 +122,7 @@ export function createFilePolicy({
 				(access === "write" ? verb !== "Read" : verb === "Read") &&
 				patterns.some((pattern) => hits((candidate) => pattern.test(candidate))),
 		);
-		if (rule) return `permission rule (deny): ${rule.rule}`;
+		if (rule) return `deny rule: ${rule.rule}`;
 		if (access !== "write" && credentials.some(hits)) return "credential file";
 		const secret = access === "list" ? undefined : (defaultSecret(path) ?? defaultSecret(resolved));
 		if (secret) return `default secret. The user can run /sandbox allow ${secret}`;

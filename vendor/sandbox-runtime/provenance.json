@@ -25,7 +25,7 @@
     "harnessSha256": "b1b6e397eec612761b8ee69365a6e42bbd38d82f16e175e13bef4aa7250332a3",
     "commandIdSha256": "03f5940c35769dcbf0801aabb4574edbe83b1117cc90a33d1884203f49eab275",
     "unixSocketDenySha256": "1645f319b3f7f86ce1b86c850f2d52bc2364faf91bafc0dd8be28ef2334d1934",
-    "mandatoryWriteDenyReleasesSha256": "c3973d2fcd3770777e4157bfacdd6c3eabae957f0d9f77f3653b1ddd2ada6327"
+    "mandatoryWriteDenyReleasesSha256": "2e9470027ab7dc10c1036e2119641f3f18900fa68a93dbb7fff1273faf6e4c8b"
   },
   "sourceHashes": {
     "src/sandbox/linux-sandbox-utils.ts": "8935b5c2d18f8114ebafafaf65cf3dff4200bece474f28052acd1be3423e98e8",

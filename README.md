@@ -761,7 +761,8 @@ It is read when a session starts, so `/reload` after editing:
   The runtime's remaining mandatory write denies cover shell startup files, `.gitconfig`,
   `.gitmodules`, and `.ripgreprc`. See [Filesystem settings](docs/sandbox-settings.md#filesystem).
 - `grep` and `find` respect `.gitignore` in both sandbox modes and in runs. Set
-  `search.respectGitignore` to `false` in global settings to include ignored files in searches.
+  `search.respectGitignore` to `false` in global settings to skip `.gitignore` rules.
+  Both tools still use `.ignore`, and `find` also uses `.fdignore`.
   [File search settings](docs/sandbox-settings.md#file-search) apply independently of read and write access.
 - `sandbox.filesystem.disabled: true` turns off the orchestrator's filesystem protection for
   shells and file tools. Network restrictions and user permission rules still apply.

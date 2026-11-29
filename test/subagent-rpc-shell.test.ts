@@ -312,6 +312,7 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		const [beforeProject, beforeHome, beforeBash] = toolResults(real.requests("first")[3]);
 		expect(beforeProject).toContain("default secret");
 		expect(beforeHome).toContain("/sandbox allow ~/.config/gh");
+		expect(beforeBash).toMatch(/Command exited with code [1-9]\d*$/);
 		expect(beforeBash).not.toContain("gh-fixture");
 		await waitFor(() => expect(screen()).toContain("First finished."));
 		real.tmux.sendKeys(pane, ["/sandbox allow ~/.config/gh", "Enter"]);

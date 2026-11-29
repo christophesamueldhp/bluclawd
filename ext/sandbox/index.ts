@@ -36,6 +36,7 @@ import {
 	globalFolderReleases,
 	parseRelease,
 	parseReleaseCommand,
+	releaseAppliesToPath,
 	releaseTarget,
 	saveFolderRelease,
 	type scopedFolderReleases,
@@ -62,7 +63,7 @@ const policyOnlyTools = new Set(["read", "ls", "find"]);
 const filesystemDisabledNotice = "Filesystem protection is off for all tools (sandbox.filesystem.disabled).";
 const sandboxUsage =
 	"Usage: /sandbox [on|off|status], /sandbox profile <read-only|workspace|custom>, or /sandbox <allow|revoke> <path|env NAME> [--folder]";
-type FilePolicy = ReturnType<typeof createConfinement>;
+type Confinement = ReturnType<typeof createConfinement>;
 const sessionTemp = sharedRef<string | undefined>("sandbox-session-temp", undefined);
 
 function restrictedTemp(): string {
@@ -108,7 +109,7 @@ export function networkAsker(context: () => ExtensionContext | undefined): { ask
 	};
 }
 
-function notifyUnavailable(ctx: ExtensionContext, status: SandboxStatus, filePolicy: FilePolicy | undefined): void {
+function notifyUnavailable(ctx: ExtensionContext, status: SandboxStatus, filePolicy: Confinement | undefined): void {
 	if (status.kind !== "unavailable") return;
 	let tools = "The model's shell and file tools are refused.";
 	if (filePolicy) {
@@ -131,8 +132,8 @@ function factory(pi: ExtensionAPI): void {
 	let globalSettingsUnreadable = false;
 	let registered = false;
 	let searchRegistered = false;
-	let filePolicy: FilePolicy | undefined;
-	let unconfinedSearch: Pick<FilePolicy["fileTools"], "grep" | "find">;
+	let filePolicy: Confinement | undefined;
+	let unconfinedSearch: Pick<Confinement["fileTools"], "grep" | "find">;
 	let folderReleases: ReturnType<typeof scopedFolderReleases> = [];
 	let globalWriteReleases: string[] = [];
 	const asker = networkAsker(() => ctx);
@@ -220,7 +221,12 @@ function factory(pi: ExtensionAPI): void {
 				grep: createSearchGrep({ ...search, runCommand: runLocalCommand }),
 				find: createSearchFind(search),
 			};
-			folderReleases = globalFolderReleases(globalSandbox, startCtx.cwd);
+			try {
+				folderReleases = globalFolderReleases(globalSandbox, startCtx.cwd);
+			} catch (error) {
+				if (setting.kind !== "off") throw error;
+				startCtx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+			}
 			if (setting.kind === "off") {
 				await stopSandbox();
 				registerFileTools(startCtx.cwd);
@@ -250,7 +256,13 @@ function factory(pi: ExtensionAPI): void {
 			});
 			const status = await startConfinement(confinement, asker.ask);
 			if (status.kind !== "unavailable" || !status.policyInvalid) filePolicy = confinement;
-			globalWriteReleases = [...releasedProjectPaths(startCtx.cwd, homedir(), setting.settings.allowWrite)];
+			globalWriteReleases = [
+				...releasedProjectPaths({
+					cwd: startCtx.cwd,
+					home: homedir(),
+					globalAllowWrite: setting.settings.allowWrite,
+				}),
+			];
 			registerFileTools(startCtx.cwd);
 			notifyUnavailable(startCtx, status, filePolicy);
 			const problem = status.kind === "ready" ? await prepareReaper() : undefined;
@@ -297,6 +309,11 @@ function factory(pi: ExtensionAPI): void {
 					const release = parseRelease(releaseCommand.target, commandCtx.cwd, homedir());
 					const target = releaseTarget(release);
 					await commandCtx.waitForIdle();
+					if (allow && !releaseAppliesToPath(release, commandCtx.cwd)) {
+						throw new Error(
+							"Project secret releases apply to files only. A directory matched by a secret pattern and its contents cannot be released.",
+						);
+					}
 					if (folderScope) {
 						const folder = realPathOfExistingPrefix(commandCtx.cwd);
 						const inherited = allow
@@ -359,8 +376,13 @@ function factory(pi: ExtensionAPI): void {
 			}
 			const status = sandboxStatus();
 			const releases = [
-				...sessionReleases.get().map((release) => `${releaseTarget(release)} (session)`),
-				...folderReleases.map(({ folder, release }) => `${releaseTarget(release)} (folder: ${folder})`),
+				...sessionReleases
+					.get()
+					.filter((release) => releaseAppliesToPath(release, commandCtx.cwd))
+					.map((release) => `${releaseTarget(release)} (session)`),
+				...folderReleases
+					.filter(({ release }) => releaseAppliesToPath(release, commandCtx.cwd))
+					.map(({ folder, release }) => `${releaseTarget(release)} (folder: ${folder})`),
 				...globalWriteReleases.map((name) => `${name} (global allowWrite)`),
 			];
 			const releaseStatus = releases.length ? ` Releases: ${releases.join(", ")}.` : "";

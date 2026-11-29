@@ -462,15 +462,41 @@ index c85cbbdb9787f4e6e93d0db323032dcafba5833b..c37a3a64bb787d37742ab88867b2b1f2
   * Normalizes a path for case-insensitive comparison.
   * This prevents bypassing security checks using mixed-case paths on case-insensitive
 diff --git a/test/sandbox/deny-order-independence.test.ts b/test/sandbox/deny-order-independence.test.ts
-index cbcaab1e9f0560ced55772fd56836880aa00570e..e2bf1da0228eabc2fb9b3691bd78c3ccfc52d8e3 100644
+index cbcaab1e9f0560ced55772fd56836880aa00570e..f1be32f6f9d805ef604813d76e603dd72f6212fd 100644
 --- a/test/sandbox/deny-order-independence.test.ts
 +++ b/test/sandbox/deny-order-independence.test.ts
-@@ -376,7 +376,7 @@ describe.if(isLinux)('Deny order independence over random trees', () => {
+@@ -14,6 +14,7 @@ import {
+   wrapCommandWithSandboxLinux,
+   cleanupBwrapMountPoints,
+ } from '../../src/sandbox/linux-sandbox-utils.js'
++import type { MandatoryWriteDenyRelease } from '../../src/sandbox/sandbox-config.js'
+ import { isLinux } from '../helpers/platform.js'
+ import { mountsOf } from '../helpers/bwrap-argv.js'
+
+@@ -220,7 +221,7 @@ describe.if(isLinux)('Deny order independence over random trees', () => {
+     allowOnly: string[]
+     denyWithinAllow: string[]
+     readConfig?: { denyOnly: string[]; allowWithinDeny: string[] }
+-    allowGitConfig: boolean
++    releaseMandatoryWriteDenies: MandatoryWriteDenyRelease[]
+     allowAllUnixSockets: boolean
+   }
+
+@@ -350,7 +351,7 @@ describe.if(isLinux)('Deny order independence over random trees', () => {
+         r() < 0.4
+           ? undefined
+           : { denyOnly, allowWithinDeny: some(tree.dirs, Math.floor(r() * 2)) },
+-      allowGitConfig: r() < 0.25,
++      releaseMandatoryWriteDenies: r() < 0.25 ? ['.git/config'] : [],
+       allowAllUnixSockets: r() < 0.5,
+     }
+   }
+@@ -376,7 +377,7 @@ describe.if(isLinux)('Deny order independence over random trees', () => {
                ? [...config.denyWithinAllow].reverse()
                : config.denyWithinAllow,
            },
 -          allowGitConfig: config.allowGitConfig,
-+          releaseMandatoryWriteDenies: config.allowGitConfig ? ['.git/config'] : [],
++          releaseMandatoryWriteDenies: config.releaseMandatoryWriteDenies,
            allowAllUnixSockets: config.allowAllUnixSockets,
          }),
        )
@@ -500,37 +526,51 @@ index 38e8f58270e3b238f72bfde4bb62c4d1bf690609..d3411716b915bc742b0c0110e6983a2c
      const cwd = process.cwd()
      process.chdir(root)
 diff --git a/test/sandbox/mandatory-deny-paths.test.ts b/test/sandbox/mandatory-deny-paths.test.ts
-index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08feec534889 100644
+index 3090265b2d98ce482c23ab71587dba18fa1f9a84..429d715101d34a1aec4baab4aee4ad246f78112d 100644
 --- a/test/sandbox/mandatory-deny-paths.test.ts
 +++ b/test/sandbox/mandatory-deny-paths.test.ts
-@@ -605,7 +605,7 @@ describe.if(isSupportedPlatform)(
+@@ -38,6 +38,7 @@ import {
+   DANGEROUS_FILES,
+   getDangerousDirectories,
+ } from '../../src/sandbox/sandbox-utils.js'
++import type { MandatoryWriteDenyRelease } from '../../src/sandbox/sandbox-config.js'
+ import { isLinux, isSupportedPlatform } from '../helpers/platform.js'
+
+ /**
+@@ -605,11 +606,11 @@ describe.if(isSupportedPlatform)(
        })
      })
 
 -    describe('allowGitConfig option', () => {
+-      async function runSandboxedWriteWithGitConfig(
 +    describe('releasing the mandatory .git/config deny', () => {
-       async function runSandboxedWriteWithGitConfig(
++      async function runSandboxedWriteWithReleases(
          filePath: string,
          content: string,
-@@ -626,7 +626,7 @@ describe.if(isSupportedPlatform)(
+-        allowGitConfig: boolean,
++        releaseMandatoryWriteDenies: MandatoryWriteDenyRelease[],
+       ): Promise<{ success: boolean; stderr: string }> {
+         const platform = getPlatform()
+         const command = `echo '${content}' > '${filePath}'`
+@@ -626,7 +627,7 @@ describe.if(isSupportedPlatform)(
              needsNetworkRestriction: false,
              readConfig: undefined,
              writeConfig,
 -            allowGitConfig,
-+            releaseMandatoryWriteDenies: allowGitConfig ? ['.git/config'] : [],
++            releaseMandatoryWriteDenies,
            })
          } else {
            wrappedCommand = await wrapCommandWithSandboxLinux({
-@@ -634,7 +634,7 @@ describe.if(isSupportedPlatform)(
+@@ -634,7 +635,7 @@ describe.if(isSupportedPlatform)(
              needsNetworkRestriction: false,
              readConfig: undefined,
              writeConfig,
 -            allowGitConfig,
-+            releaseMandatoryWriteDenies: allowGitConfig ? ['.git/config'] : [],
++            releaseMandatoryWriteDenies,
            })
          }
 
-@@ -650,7 +650,7 @@ describe.if(isSupportedPlatform)(
+@@ -650,28 +651,28 @@ describe.if(isSupportedPlatform)(
          }
        }
 
@@ -539,7 +579,15 @@ index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08fe
          // Reset .git/config to original content
          writeFileSync('.git/config', ORIGINAL_CONTENT)
 
-@@ -664,7 +664,7 @@ describe.if(isSupportedPlatform)(
+-        const result = await runSandboxedWriteWithGitConfig(
++        const result = await runSandboxedWriteWithReleases(
+           '.git/config',
+           MODIFIED_CONTENT,
+-          false,
++          [],
+         )
+
+         expect(result.success).toBe(false)
          expect(readFileSync('.git/config', 'utf8')).toBe(ORIGINAL_CONTENT)
        })
 
@@ -548,7 +596,16 @@ index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08fe
          // Reset .git/config to original content
          writeFileSync('.git/config', ORIGINAL_CONTENT)
 
-@@ -680,7 +680,7 @@ describe.if(isSupportedPlatform)(
+-        const result = await runSandboxedWriteWithGitConfig(
++        const result = await runSandboxedWriteWithReleases(
+           '.git/config',
+           MODIFIED_CONTENT,
+-          true,
++          ['.git/config'],
+         )
+
+         expect(result.success).toBe(true)
+@@ -680,14 +681,14 @@ describe.if(isSupportedPlatform)(
          )
        })
 
@@ -557,7 +614,16 @@ index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08fe
          // Reset pre-commit to original content
          writeFileSync('.git/hooks/pre-commit', ORIGINAL_CONTENT)
 
-@@ -1580,8 +1580,8 @@ describe.if(isSupportedPlatform)(
+-        const result = await runSandboxedWriteWithGitConfig(
++        const result = await runSandboxedWriteWithReleases(
+           '.git/hooks/pre-commit',
+           MODIFIED_CONTENT,
+-          true,
++          ['.git/config'],
+         )
+
+         expect(result.success).toBe(false)
+@@ -1580,8 +1581,8 @@ describe.if(isSupportedPlatform)(
  )
 
  describe('macGetMandatoryDenyEntries - Unit Tests', () => {
@@ -568,7 +634,7 @@ index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08fe
 
      // Should include .git/config pattern
      const hasGitConfigPattern = patterns.some(
-@@ -1590,8 +1590,8 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
+@@ -1590,8 +1591,8 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
      expect(hasGitConfigPattern).toBe(true)
    })
 
@@ -579,7 +645,7 @@ index 3090265b2d98ce482c23ab71587dba18fa1f9a84..5e61beea7b4634cbb5604bc03f6e08fe
 
      // Should NOT include .git/config pattern
      const hasGitConfigPattern = patterns.some(
-@@ -1600,11 +1600,11 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
+@@ -1600,11 +1601,11 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
      expect(hasGitConfigPattern).toBe(false)
    })
 

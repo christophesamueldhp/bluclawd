@@ -79,9 +79,10 @@ command. Run `grep` uses `rg` from `PATH`. See [Subagents](../README.md#subagent
 
 ### File search
 
-`grep` and `find` skip files and directories matched by `.gitignore` by default, with the
-sandbox on or off. Set `search.respectGitignore` to `false` in `~/.pi/agent/settings.json`,
-then run `/reload` to search ignored paths.
+`grep` and `find` honor `.gitignore` by default in both sandbox modes. Set
+`search.respectGitignore` to `false` in `~/.pi/agent/settings.json`, then run
+`/reload` to skip `.gitignore` rules. Both tools still use `.ignore`, and `find`
+also uses `.fdignore`. Wildcards in `find` match dotfiles such as `.gitignore`.
 
 ```json
 {
@@ -91,7 +92,8 @@ then run `/reload` to search ignored paths.
 
 Only global settings control this option. Runs keep the orchestrator's setting from admission
 when they resume. Ignored files are still available to `read`, `edit`, and `write` under the
-usual file policy. `grep` uses ripgrep from pi's tool directory or `PATH`.
+usual file policy. `grep` uses pi's ripgrep provisioning, which can download `rg`
+when it is missing from pi's tool directory and `PATH`.
 
 ### Profiles
 
@@ -142,7 +144,8 @@ and releases. The runtime also validates the config at session start. An unknown
 If the policy is valid and the runtime cannot start, `bash`, `monitor`, `write`, `edit`, and
 `grep` report the runtime failure. `read`, `ls`, and `find` can still run under the policy.
 An activation failure leaves the sandbox enabled in settings. Unreadable or malformed global
-settings also stop these tools with the sandbox off.
+settings also stop these tools with the sandbox off. If the global settings load and only
+`sandbox.releases` is malformed, the disabled orchestrator sandbox warns and its tools still run.
 
 ### Releases
 
@@ -157,6 +160,9 @@ The release lasts for the current session by default. Add `--folder` to save it 
 `sandbox.releases` settings under the current folder's real path. That scope covers the folder,
 its subfolders, and the runs admitted there. Only you can grant releases from the terminal.
 Use `/sandbox status` to see the releases in effect.
+
+Project secret releases apply to individual files and may be granted before a file exists.
+The command refuses a directory matched by a project secret pattern and any path inside it.
 
 Use `/sandbox revoke <path>` or `/sandbox revoke env GH_TOKEN` to remove a session release.
 Add `--folder` to remove the nearest matching folder release. Changes apply when the agent is

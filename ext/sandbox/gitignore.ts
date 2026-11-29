@@ -12,7 +12,8 @@ const createIgnore: (options: { ignorecase: boolean }) => IgnoreMatcher = create
 	import.meta.resolve("@earendil-works/pi-coding-agent"),
 )("ignore");
 
-type Rules = readonly { directory: string; matcher: IgnoreMatcher }[];
+type IgnoreFile = ".gitignore" | ".ignore" | ".fdignore";
+type Rules = readonly { directory: string; file: IgnoreFile; matcher: IgnoreMatcher }[];
 
 export function inGitWorktree(directory: string): boolean {
 	for (let current = directory; ; current = dirname(current)) {
@@ -29,16 +30,15 @@ function readIgnoreFile(path: string): string | undefined {
 }
 
 function matches(rules: Rules, path: string, isDirectory: boolean): boolean {
-	let ignored = false;
 	for (const { directory, matcher } of rules) {
 		const name = relative(directory, path).split(sep).join("/");
 		const result = matcher.test(isDirectory ? `${name}/` : name);
-		if (result.ignored || result.unignored) ignored = result.ignored;
+		if (result.ignored || result.unignored) return result.ignored;
 	}
-	return ignored;
+	return false;
 }
 
-export function createGitignoreFilter(canRead: (path: string) => boolean) {
+export function createSearchIgnoreFilter(canRead: (path: string) => boolean, files: readonly IgnoreFile[]) {
 	const directories = new Map<string, { rules: Rules; ignored: boolean }>();
 	function scope(directory: string): { rules: Rules; ignored: boolean } {
 		const cached = directories.get(directory);
@@ -48,13 +48,15 @@ export function createGitignoreFilter(canRead: (path: string) => boolean) {
 		const ignored = inherited.ignored || matches(inherited.rules, directory, true);
 		let rules = inherited.rules;
 		if (!ignored) {
-			if (existsSync(join(directory, ".git"))) rules = [];
-			const path = join(directory, ".gitignore");
-			const contents = canRead(path) ? readIgnoreFile(path) : undefined;
-			if (contents) {
+			const gitRoot = files.includes(".gitignore") && existsSync(join(directory, ".git"));
+			rules = files.flatMap((file) => {
+				const previous = file === ".gitignore" && gitRoot ? [] : rules.filter((rule) => rule.file === file);
+				const path = join(directory, file);
+				const contents = canRead(path) ? readIgnoreFile(path) : undefined;
+				if (!contents) return previous;
 				const matcher = createIgnore({ ignorecase: false }).add(contents);
-				rules = [...rules, { directory, matcher }];
-			}
+				return [{ directory, file, matcher }, ...previous];
+			});
 		}
 		const result = { rules, ignored };
 		directories.set(directory, result);
