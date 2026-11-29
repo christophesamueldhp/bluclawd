@@ -25,6 +25,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { createConfinement } from "../ext/sandbox/confinement.ts";
+import type { SandboxRelease } from "../ext/sandbox/releases.ts";
 import { runSandboxCommand, startConfinement, stopSandbox, wrapExec } from "../ext/sandbox/runtime.ts";
 
 const supported =
@@ -42,7 +43,11 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 	let tmp: string;
 	let tools: ReturnType<typeof createConfinement>["fileTools"];
 
-	async function configure(defaultSecrets: boolean) {
+	async function configure(
+		defaultSecrets: boolean,
+		releases: readonly SandboxRelease[] = [],
+		denyRules: string[] = [],
+	) {
 		const setting = parseSandbox({
 			enabled: true,
 			defaultSecrets,
@@ -51,7 +56,8 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 		if (setting.kind !== "on") throw new Error("Expected an enabled sandbox");
 		const confinement = createConfinement({
 			settings: setting.settings,
-			denyRules: [],
+			denyRules,
+			releases,
 			workspace: { cwd, tmp },
 			home,
 			ownAgentDirs: [agentDir],
@@ -187,6 +193,77 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 		}
 	});
 
+	it("opens home and project secrets in both interfaces while preserving other denies", async () => {
+		const context = { cwd } as ExtensionToolContext;
+		const gh = join(home, ".config", "gh", "hosts.yml");
+		const explicit = join(cwd, "private", ".env.explicit");
+		const ruled = join(cwd, ".env.ruled");
+		const released = join(cwd, ".env.release");
+		const hidden = join(cwd, ".env.retained");
+		const auth = join(agentDir, "auth.json");
+		mkdirSync(dirname(gh), { recursive: true });
+		mkdirSync(dirname(explicit), { recursive: true });
+		for (const path of [gh, explicit, ruled, released, hidden, auth]) writeFileSync(path, "secret fixture");
+
+		try {
+			await configure(
+				true,
+				[
+					{ kind: "home-secret", name: ".config/gh" },
+					{ kind: "project-secret", path: ".env.release" },
+					{ kind: "project-secret", path: "private/.env.explicit" },
+					{ kind: "project-secret", path: ".env.ruled" },
+				],
+				["Read(.env.ruled)"],
+			);
+			for (const path of [gh, released]) {
+				expect((await tools.read.execute("read", { path }, undefined, undefined, context)).content).toEqual([
+					{ type: "text", text: "secret fixture" },
+				]);
+				expect((await runSandboxCommand(["/bin/cat", path], cwd)).stdout.toString()).toBe("secret fixture");
+			}
+			await tools.write.execute(
+				"write",
+				{ path: released, content: "changed fixture" },
+				undefined,
+				undefined,
+				context,
+			);
+			expect(readFileSync(released, "utf8")).toBe("changed fixture");
+			for (const path of [explicit, ruled, hidden, auth]) {
+				await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
+					"Sandbox refused",
+				);
+				expect((await runSandboxCommand(["/bin/cat", path], cwd)).stdout.toString()).toBe("");
+			}
+		} finally {
+			await configure(true);
+		}
+	});
+
+	it("releases a protected path for writes in the shell and file tools", async () => {
+		const context = { cwd } as ExtensionToolContext;
+		const path = ".vscode/settings.json";
+		const write = () =>
+			tools.write.execute("write", { path, content: "editor fixture" }, undefined, undefined, context);
+		await expect(write()).rejects.toThrow("/sandbox allow .vscode");
+		try {
+			const release = [{ kind: "protected", name: ".vscode" }] satisfies SandboxRelease[];
+			await configure(true, release);
+			await write();
+			const command = await runSandboxCommand(
+				["/bin/sh", "-c", "printf 'shell fixture' >> .vscode/settings.json"],
+				cwd,
+			);
+			expect(command.exitCode, command.stderr).toBe(0);
+			expect(readFileSync(join(cwd, path), "utf8")).toBe("editor fixtureshell fixture");
+			await configure(true, release, ["Write(.vscode/denied.json)"]);
+			expect((await runSandboxCommand(["/bin/sh", "-c", "touch .vscode/denied.json"], cwd)).exitCode).not.toBe(0);
+		} finally {
+			await configure(true);
+		}
+	});
+
 	it.skipIf(process.platform !== "linux")("hides a secret created by the previous shell command", async () => {
 		const path = join(cwd, ".env.created");
 		const created = await runSandboxCommand(["/bin/sh", "-c", 'printf created > "$1"', "test", path], cwd);
@@ -218,6 +295,10 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 		expect(sandboxed).toContain(`PATH=${env.PATH}`);
 		expect(sandboxed).not.toMatch(/^(?:GH_TOKEN|NPM_TOKEN|PGPASSWORD|EXA_API_KEY)=/m);
 		try {
+			await configure(true, [{ kind: "env", name: "GH_TOKEN" }]);
+			const released = await shellEnv();
+			expect(released).toContain(`GH_TOKEN=${env.GH_TOKEN}`);
+			expect(released).not.toMatch(/^(?:NPM_TOKEN|PGPASSWORD|EXA_API_KEY)=/m);
 			await stopSandbox();
 			const unconfined = await shellEnv();
 			for (const [key, value] of Object.entries(env)) expect(unconfined).toContain(`${key}=${value}`);

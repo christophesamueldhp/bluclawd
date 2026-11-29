@@ -725,6 +725,10 @@ It is read when a session starts, so `/reload` after editing:
   `.env` files and `~/.ssh` from the orchestrator. `write` and `edit` refuse these paths.
   Linux also blocks shell writes to existing matched files. Sandboxed shells drop credential
   variables such as `GH_TOKEN`.
+- Use `/sandbox allow ~/.config/gh`, `/sandbox allow env GH_TOKEN`, or `/sandbox allow .vscode`
+  to release one entry. Add `--folder` to save it for the folder and its subfolders. Use
+  `/sandbox status` to list releases and `/sandbox revoke` with the same target and scope to remove one.
+  See [release settings](docs/sandbox-settings.md#releases).
 - `/sandbox profile read-only|workspace|custom` saves a profile globally and applies it when the agent is idle.
   The default `workspace` profile writes the working directory, temp and `filesystem.allowWrite`.
   `read-only` writes session temp and refuses Integration. `custom` reads the project and system
@@ -736,8 +740,8 @@ It is read when a session starts, so `/reload` after editing:
   unavailable. `/sandbox status` names the pattern. Use a literal path such as `Write(.env)`.
 - bluclawd blocks shell writes to `.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`,
   `.idea/`, `.claude/`, and `.mcp.json` in the working directory, including a run's worktree.
-  These denies apply before the paths exist. To remove one, name the protected path itself,
-  such as `.pi`, in the global `sandbox.filesystem.allowWrite` list. An entry for `.` or a file
+  These denies apply before the paths exist. Use `/sandbox allow` with the protected path itself
+  or name it in the global `sandbox.filesystem.allowWrite` list. An entry for `.` or a file
   inside a protected directory leaves that deny in place.
 - A global `.claude` entry releases settings, commands and agents together. Entries for its
   subdirectories leave `.claude` protected. Explicit denies still apply, and the runtime always

@@ -7,6 +7,7 @@ import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { taskOutputRoot } from "../background-bash/output-path.ts";
 import { pathRule } from "../permissions/rules.ts";
 import type { SandboxSettings, UncheckedRuntimeConfig } from "./config.ts";
+import type { SandboxRelease } from "./releases.ts";
 
 /**
  * A settings path as the sandbox takes it, absolute because `srt` on Linux skips a
@@ -44,22 +45,52 @@ const runtimeReleases: Partial<Record<(typeof PROTECTED_PROJECT_PATHS)[number], 
 		".mcp.json": [".mcp.json"],
 	};
 
-function releasedProjectPaths(cwd: string, home: string, globalAllowWrite: readonly string[]) {
+export function releasedProjectPaths(cwd: string, home: string, globalAllowWrite: readonly string[]) {
 	const allowed = new Set(globalAllowWrite.map((path) => resolve(sandboxPath(path, cwd, home))));
 	return new Set(PROTECTED_PROJECT_PATHS.filter((entry) => allowed.has(resolve(cwd, entry))));
 }
 
-export function protectedProjectWritePaths(cwd: string, home: string, globalAllowWrite: readonly string[]): string[] {
-	const released = releasedProjectPaths(cwd, home, globalAllowWrite);
+export function protectedProjectWritePaths(
+	cwd: string,
+	home: string,
+	globalAllowWrite: readonly string[],
+	releases: readonly SandboxRelease[] = [],
+): string[] {
+	const released = allProtectedReleases(cwd, home, globalAllowWrite, releases);
 	return PROTECTED_PROJECT_PATHS.filter((entry) => !released.has(entry)).map((entry) => resolve(cwd, entry));
 }
 
-export function mandatoryWriteDenyReleases(cwd: string, home: string, globalAllowWrite: readonly string[]) {
-	return [...releasedProjectPaths(cwd, home, globalAllowWrite)].flatMap((entry) => runtimeReleases[entry] ?? []);
+function allProtectedReleases(
+	cwd: string,
+	home: string,
+	globalAllowWrite: readonly string[],
+	releases: readonly SandboxRelease[],
+) {
+	const released = releasedProjectPaths(cwd, home, globalAllowWrite);
+	for (const release of releases) {
+		if (release.kind === "protected") released.add(release.name);
+	}
+	return released;
 }
 
-export function sandboxWriteDenies(cwd: string, home: string, globalAllowWrite: readonly string[]) {
-	return [...protectedProjectWritePaths(cwd, home, globalAllowWrite), taskOutputRoot(home)].map((path) => ({
+export function mandatoryWriteDenyReleases(
+	cwd: string,
+	home: string,
+	globalAllowWrite: readonly string[],
+	releases: readonly SandboxRelease[] = [],
+) {
+	return [...allProtectedReleases(cwd, home, globalAllowWrite, releases)].flatMap(
+		(entry) => runtimeReleases[entry] ?? [],
+	);
+}
+
+export function sandboxWriteDenies(
+	cwd: string,
+	home: string,
+	globalAllowWrite: readonly string[],
+	releases: readonly SandboxRelease[] = [],
+) {
+	return [...protectedProjectWritePaths(cwd, home, globalAllowWrite, releases), taskOutputRoot(home)].map((path) => ({
 		path,
 		literal: true as const,
 	}));
@@ -99,6 +130,7 @@ export function runtimeConfig(
 	tmp: string,
 	ownServerDirs: string[],
 	ownAgentDirs: string[],
+	releases: readonly SandboxRelease[] = [],
 ): UncheckedRuntimeConfig {
 	const ruled = (verbs: string[]) =>
 		denyRules.flatMap((rule) => {
@@ -148,14 +180,14 @@ export function runtimeConfig(
 		},
 		filesystem: {
 			...(filesystem as object),
-			releaseMandatoryWriteDenies: mandatoryWriteDenyReleases(cwd, home, settings.allowWrite),
+			releaseMandatoryWriteDenies: mandatoryWriteDenyReleases(cwd, home, settings.allowWrite, releases),
 			denyRead: paths(settings.denyRead, [...(customReads ? ["/"] : []), ...ruled(["Read"])]),
 			...(customReads && { allowRead: customReads.map((path) => ({ path, literal: true })) }),
 			allowWrite,
 			denyWrite: [
 				...paths([...settings.denyWrite, ...ownAgentDirs], ruled(["Edit", "Write"])),
 				...implicitWrites,
-				...sandboxWriteDenies(cwd, home, settings.allowWrite),
+				...sandboxWriteDenies(cwd, home, settings.allowWrite, releases),
 			],
 		},
 	};

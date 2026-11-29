@@ -2,6 +2,7 @@ import { constants, existsSync } from "node:fs";
 import { access, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, matchesGlob, resolve } from "node:path";
+import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEditToolDefinition,
 	createFindToolDefinition,
@@ -15,6 +16,7 @@ import { createConfinedGrep } from "./confined-grep.ts";
 import { agentCredentialPaths, protectedProjectWritePaths, runtimeConfig } from "./confinement-config.ts";
 import { defaultSecrets } from "./default-secrets.ts";
 import { createFilePolicy } from "./file-policy.ts";
+import type { SandboxRelease } from "./releases.ts";
 import { runSandboxCommand } from "./runtime.ts";
 
 const WRITE_FAILED = 51;
@@ -24,6 +26,7 @@ const WRITE_HELPER = `if [ -n "$2" ]; then /bin/mkdir -p -- "$2" || exit ${WRITE
 export function createConfinement({
 	settings,
 	denyRules,
+	releases = [],
 	workspace: { cwd, tmp },
 	home = homedir(),
 	ownServerDirs = ownAndDefaultServerDirs(),
@@ -31,14 +34,20 @@ export function createConfinement({
 }: {
 	settings: SandboxSettings;
 	denyRules: string[];
+	releases?: readonly SandboxRelease[];
 	workspace: { cwd: string; tmp: string };
 	home?: string;
 	ownServerDirs?: string[];
 	ownAgentDirs?: string[];
 }) {
-	const config = runtimeConfig(settings, denyRules, cwd, home, tmp, ownServerDirs, ownAgentDirs);
+	const config = runtimeConfig(settings, denyRules, cwd, home, tmp, ownServerDirs, ownAgentDirs, releases);
 	const profile = settings.profile?.kind ?? "workspace";
-	const secrets = defaultSecrets(cwd, home, settings.defaultSecrets !== false && config.filesystem.disabled !== true);
+	const secrets = defaultSecrets(
+		cwd,
+		home,
+		settings.defaultSecrets !== false && config.filesystem.disabled !== true,
+		releases,
+	);
 	const checkPath = createFilePolicy({
 		config,
 		cwd,
@@ -46,9 +55,9 @@ export function createConfinement({
 		credentialPaths: [...ownServerDirs, ...ownAgentDirs.flatMap(agentCredentialPaths)],
 		credentialFiles: settings.credentialFiles,
 		denyRules,
-		protectedPaths: protectedProjectWritePaths(cwd, home, settings.allowWrite),
+		protectedPaths: protectedProjectWritePaths(cwd, home, settings.allowWrite, releases),
 		profile,
-		defaultSecret: secrets.matches,
+		defaultSecret: secrets.targetFor,
 	});
 	const commandEnv: Record<string, string> = {};
 	if (config.filesystem.disabled !== true && profile !== "workspace") {
@@ -70,8 +79,11 @@ export function createConfinement({
 	const writeFile = async (path: string, content: string, createParents: boolean) => {
 		if (config.filesystem.disabled !== true) {
 			const resolved = realPathOfExistingPrefix(path);
-			if (secrets.matches(path) || secrets.matches(resolved)) {
-				throw new Error(`Sandbox refused to write ${path}: default secret.`);
+			const secret = secrets.targetFor(path) ?? secrets.targetFor(resolved);
+			if (secret) {
+				throw new Error(
+					`Sandbox refused to write ${path}: default secret. The user can run /sandbox allow ${secret}.`,
+				);
 			}
 		}
 		const result = await runSandboxCommand(
@@ -96,7 +108,12 @@ export function createConfinement({
 		checkPath,
 		profile,
 		commandEnv,
-		commandFilesystem: secrets.commandFilesystem,
+		releasedEnv: new Set(releases.flatMap((release) => (release.kind === "env" ? [release.name] : []))),
+		commandFilesystem: (
+			filesystem: SandboxRuntimeConfig["filesystem"],
+			platform: NodeJS.Platform,
+			signal?: AbortSignal,
+		) => secrets.commandFilesystem(filesystem, platform, (path) => !checkPath("read", path), signal),
 		fileTools: {
 			grep: createConfinedGrep(cwd, readablePath),
 			read: createReadToolDefinition(cwd, {

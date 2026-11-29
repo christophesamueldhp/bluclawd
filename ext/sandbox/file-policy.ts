@@ -50,7 +50,7 @@ export function createFilePolicy({
 	denyRules: readonly string[];
 	protectedPaths: readonly string[];
 	profile: SandboxProfileName;
-	defaultSecret: Matches;
+	defaultSecret: (path: string) => string | undefined;
 }) {
 	if (config.filesystem.disabled === true) return (_access: Access, _path: string, _resolved?: string) => undefined;
 	const fold = workingDirectoryFoldsCase(cwd);
@@ -123,9 +123,10 @@ export function createFilePolicy({
 				patterns.some((pattern) => hits((candidate) => pattern.test(candidate))),
 		);
 		if (rule) return `permission rule (deny): ${rule.rule}`;
-		if (access !== "list" && hits(defaultSecret)) return "default secret";
+		if (access !== "write" && credentials.some(hits)) return "credential file";
+		const secret = access === "list" ? undefined : (defaultSecret(path) ?? defaultSecret(resolved));
+		if (secret) return `default secret. The user can run /sandbox allow ${secret}`;
 		if (access !== "write") {
-			if (credentials.some(hits)) return "credential file";
 			if (profile === "custom" && !allowRead.some(({ matches }) => matches(resolved))) {
 				return "outside the custom profile's readable area";
 			}
@@ -139,7 +140,10 @@ export function createFilePolicy({
 			return undefined;
 		}
 		const protectedPath = protectedWrites.find(({ matches }) => hits(matches));
-		if (protectedPath) return `protected path ${relative(cwd, protectedPath.path)}`;
+		if (protectedPath) {
+			const name = relative(cwd, protectedPath.path);
+			return `protected path ${name}. The user can run /sandbox allow ${name}`;
+		}
 		if (denyWrite.some(hits)) return "sandbox.filesystem.denyWrite";
 		if (!allowWrite.some((allowed) => allowed(resolved))) return `outside the ${profile} profile's writable area`;
 		return undefined;
