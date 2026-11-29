@@ -1,6 +1,8 @@
 # Confining a coding agent: how others sandbox, and what bluclawd lacks
 
-This compares how coding agents confine what the model can do, which isolation technologies they rest on, and where bluclawd stands. Sources were read on 2026-11-25. Source code is cited at these commits: `openai/codex` `ebd0765`, `anthropic-experimental/sandbox-runtime` `0bbebed` (srt 0.0.83), `google-gemini/gemini-cli` `08e9a20`, and pi 1.5.2 as installed. Where a behaviour of srt matters to bluclawd, it was also checked in the vendored `0.0.81-bluclawd.4`. A bracketed number points into [Sources](#sources). "Unconfirmed" means no primary source was found for the claim.
+This compares how coding agents confine what the model can do and which isolation technologies they use. The bluclawd findings describe the state on 2026-11-25. See [ADR-0016](../adr/0016-the-sandbox-confines-file-tools.md) for the implemented file tool policy.
+
+Source code is cited at these commits: `openai/codex` `ebd0765`, `anthropic-experimental/sandbox-runtime` `0bbebed` (srt 0.0.83), `google-gemini/gemini-cli` `08e9a20`, and pi 1.5.2 as installed. Where a behaviour of srt matters to bluclawd, it was also checked in the vendored `0.0.81-bluclawd.4`. A bracketed number points into [Sources](#sources). "Unconfirmed" means no primary source was found for the claim.
 
 ## Short answer
 
@@ -8,7 +10,7 @@ No sandbox on a shared kernel guarantees confinement. Seatbelt, Landlock, seccom
 
 The strongest practical option is a VM or microVM that holds the whole agent, with only the project mounted and egress through an allowlisting proxy [14][35]. That costs a VM boot or an always-on VM, Linux binaries only, and a mounted checkout (ADR-0001). Even then, the agent can still change the mounted project and leak whatever it can read to an allowed host [14].
 
-The larger practical gap is scope, not strength. A sandbox around `bash` does not cover tools that run in the agent's own process. In bluclawd, those are pi's `read`, `edit`, `write`, `grep`, `find` and `ls`.
+A sandbox around `bash` covers only the processes it starts. At the time of this audit, pi's `read`, `edit`, `write`, `grep`, `find`, and `ls` ran outside bluclawd's shell sandbox.
 
 ## Agents compared
 

@@ -6,6 +6,8 @@ Builds up to `0.0.81-bluclawd.2` also carried Mach-lookup denial. Its only consu
 
 In `0.0.81-bluclawd.5`, `mandatory-write-deny-releases.patch` replaces `filesystem.allowGitConfig` with `filesystem.releaseMandatoryWriteDenies`. Seatbelt, bubblewrap, and the Linux violation monitor use the same list of releases. The builder now also accepts compiled changes from `linux-sandbox-utils` and `sandbox-utils`. Apply the new patch after `harness.patch`, `command-id-ask.patch`, and `unix-socket-deny.patch`.
 
+bluclawd derives the runtime list from protected path releases and exact global `filesystem.allowWrite` entries. It maps a release for `.claude/` to both `.claude/commands` and `.claude/agents` in the runtime. The runtime's other mandatory write denies have no release. See [ADR-0016](0016-the-sandbox-confines-file-tools.md) and [Filesystem settings](../sandbox-settings.md#filesystem).
+
 The builder accepts only a pinned toolchain: Node 22.23.4 and npm 10.9.9 by hash, plus bun 1.4.2. It verifies:
 - the official archive's integrity;
 - that the unpatched source build matches the published `dist` byte for byte;

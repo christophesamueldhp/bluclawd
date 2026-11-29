@@ -481,7 +481,9 @@ included, never by its instructions:
   its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
   is committed. Outside a Git repository with a commit such a run is refused, never let loose in your
   checkout.
-- Runs use their own sandbox. `bash` is given only where the run's commands can be contained, on macOS and Linux.
+- Runs use their own sandbox even when the orchestrator turns its sandbox off. Run file tools
+  use the shared confinement code with the run's own policy. `bash` is given only where commands
+  can be contained, on macOS and Linux.
   When the runtime is unavailable, `write`, `edit`, `grep` and `bash` are refused. `read`, `ls` and `find`
   still apply the run's path policy. See [Sandbox](#sandbox).
 - MCP tools, tool search and `subagent` are refused.
@@ -489,8 +491,10 @@ included, never by its instructions:
   refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?`.
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
-- Runs take the orchestrator's default-secret switch and effective releases at admission. Only the
-  orchestrator can grant releases. Runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
+- Runs take the orchestrator's default-secret switch, effective releases, and
+  `search.respectGitignore` at admission. Resume keeps the search setting and can narrow the
+  secret and release settings. Only the user can grant releases from the orchestrator's terminal.
+  Runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
   `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` and `~/Library/Keychains`, as well as the
   agent and server state.
 
@@ -525,11 +529,13 @@ The orchestrator has these tools:
   edits there. It uses a three-way merge. A conflict in a selected path stops Integration and lists the
   paths. `keep` leaves paths you resolved yourself, `preview` applies nothing, and `check` runs a
   command in the checkout afterwards to validate the combined result, as your own bash would, and
-  only while your bash tool is active. Nothing is staged or committed. If the run changed protected
-  project paths (`.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`, `.idea/`, `.claude/` or
-  `.mcp.json`), pi lists them and asks whether to integrate everything, integrate everything else,
-  or integrate nothing. In print and JSON mode, Integration skips the protected paths and names
-  them in its result. Skipped changes stay available for later Integration.
+  only while your bash tool is active. Nothing is staged or committed. With filesystem protection on,
+  Integration follows the orchestrator's write policy. In `read-only`, or if the profile or a deny
+  blocks a selected path, the run's changes stay available for later Integration. If the run
+  changed protected project paths (`.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`,
+  `.idea/`, `.claude/`, or `.mcp.json`), pi lists them and asks whether to integrate everything,
+  integrate everything else, or integrate nothing. In print and JSON mode, Integration skips the
+  protected paths and names them in its result. Skipped changes stay available for later Integration.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.
@@ -694,11 +700,13 @@ in pi's own `packages/ai` that the extension API cannot reach.
 
 ### Sandbox
 
-Deny rules match the text of a call, so `grep -r KEY .` or a script that opens `.env`
-still reads it. Turn on the sandbox to have the operating system stop that. The model's
-`bash` and `monitor` commands, and everything they start, then run inside Anthropic's
-[sandbox runtime](https://github.com/anthropics/sandbox-runtime), the one bluclawd uses.
-The orchestrator's `write` and `edit` tools send file writes through the same runtime.
+The orchestrator's sandbox is off by default. While it is off, only your deny rules apply,
+by matching the text of a tool call. With the sandbox on, the model's `bash` and `monitor`
+commands run inside a private build of Anthropic's sandbox runtime. With filesystem protection
+enabled, `write` and `edit` write through a helper in the runtime, and `grep` runs ripgrep there.
+`read`, `ls`, and `find` check resolved paths, including symlink targets, against the policy
+in pi's process. Path resolution can reveal that a file exists. Reading its contents requires
+access under the policy. See [Sandbox settings](docs/sandbox-settings.md).
 Run `/sandbox` for a menu, `/sandbox on` to enable, `/sandbox off` to disable, or
 `/sandbox status` to inspect the current runtime. The on or off state is saved globally and applies
 as soon as the agent is idle. Restart existing background jobs to apply it to them.
@@ -714,7 +722,7 @@ It is read when a session starts, so `/reload` after editing:
     "network": { "allowedDomains": ["registry.npmjs.org", "github.com"] },
     "filesystem": { "allowWrite": ["~/.npm"], "denyRead": [], "denyWrite": [] }
   },
-  "permissions": { "deny": ["Read(**/.env*)"] }
+  "permissions": { "deny": ["Read(**/internal-notes.md)"] }
 }
 ```
 
@@ -722,12 +730,16 @@ It is read when a session starts, so `/reload` after editing:
 - With filesystem protection enabled, sandboxed shells and file tools cannot read `auth.json` or
   `bluclawd/accounts.json` in pi's agent directory.
 - The sandbox hides [default secrets](docs/sandbox-settings.md#default-secrets) such as project
-  `.env` files and `~/.ssh` from the orchestrator. `write` and `edit` refuse these paths.
-  Linux also blocks shell writes to existing matched files. Sandboxed shells drop credential
-  variables such as `GH_TOKEN`.
+  `.env` files and `~/.ssh` from the orchestrator's shell and file tools. Set global
+  `sandbox.defaultSecrets: false` to turn off the optional file list. `write` and `edit`
+  refuse writes to default secrets on both platforms. On Linux the shell's read denies also
+  block writes to files matched at command start. A newly created match is protected from the
+  next command. On macOS default secrets add only read denies to the shell. Sandboxed shells
+  drop credential variables such as `GH_TOKEN` independently of the file list.
 - Use `/sandbox allow ~/.config/gh`, `/sandbox allow env GH_TOKEN`, or `/sandbox allow .vscode`
-  to release one entry. Add `--folder` to save it for the folder and its subfolders. Use
-  `/sandbox status` to list releases and `/sandbox revoke` with the same target and scope to remove one.
+  in the terminal to release one entry for the session. Add `--folder` to save it for the folder
+  and its subfolders. Use `/sandbox status` to list releases. Use `/sandbox revoke` with the
+  same target and scope to remove one.
   See [release settings](docs/sandbox-settings.md#releases).
 - `/sandbox profile read-only|workspace|custom` saves a profile globally and applies it when the agent is idle.
   The default `workspace` profile writes the working directory, temp and `filesystem.allowWrite`.
@@ -738,30 +750,30 @@ It is read when a session starts, so `/reload` after editing:
   Linux a file a `Read` rule or `filesystem.denyRead` denies is not writable either, `>>` included.
 - On Linux, an unsupported filesystem glob such as `Write(**/.env*)` makes the sandbox
   unavailable. `/sandbox status` names the pattern. Use a literal path such as `Write(.env)`.
-- bluclawd blocks shell writes to `.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`,
-  `.idea/`, `.claude/`, and `.mcp.json` in the working directory, including a run's worktree.
+- With filesystem protection on, bluclawd blocks shell and file tool writes to `.pi/`,
+  `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`, `.idea/`, `.claude/`, and `.mcp.json`
+  in the working directory, including a run's worktree.
   These denies apply before the paths exist. Use `/sandbox allow` with the protected path itself
   or name it in the global `sandbox.filesystem.allowWrite` list. An entry for `.` or a file
   inside a protected directory leaves that deny in place.
-- A global `.claude` entry releases settings, commands and agents together. Entries for its
-  subdirectories leave `.claude` protected. Explicit denies still apply, and the runtime always
-  protects shell startup files, `.gitconfig`, `.gitmodules` and `.ripgreprc`.
-- The runtime enforces `write` and `edit` limits for the orchestrator and runs. It also runs `grep` inside the sandbox.
-  `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
-  User permission rules still apply in both sandbox modes.
+- Release `.claude` as one directory, including settings, commands, and agents. The command
+  refuses requests for `.claude/commands` or `.claude/agents` alone. Explicit denies still apply.
+  The runtime's remaining mandatory write denies cover shell startup files, `.gitconfig`,
+  `.gitmodules`, and `.ripgreprc`. See [Filesystem settings](docs/sandbox-settings.md#filesystem).
 - `grep` and `find` respect `.gitignore` in both sandbox modes and in runs. Set
   `search.respectGitignore` to `false` in global settings to include ignored files in searches.
   [File search settings](docs/sandbox-settings.md#file-search) apply independently of read and write access.
-- `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file tools.
-  Network restrictions and user permission rules still apply. `/sandbox status` warns that
-  filesystem protection is off for all tools.
-- No write reaches pi's agent directory, whatever `filesystem.allowWrite` says: a command cannot
-  turn the sandbox off in its `settings.json`, add an extension or a skill there, or `pi install`.
+- `sandbox.filesystem.disabled: true` turns off the orchestrator's filesystem protection for
+  shells and file tools. Network restrictions and user permission rules still apply.
+  `/sandbox status` warns that filesystem protection is off for all tools.
+- With filesystem protection on, no write reaches pi's agent directory, whatever
+  `filesystem.allowWrite` says. A command cannot turn the sandbox off in its `settings.json`,
+  add an extension or a skill there, or `pi install`.
   On Linux the sandbox does not start when a symlink on the way to it lies where commands may write
   (`~/.pi` linked into a dotfiles directory, with the session in `~`), since a command could swap
   the link. Replace the link with its directory, or set `PI_CODING_AGENT_DIR` to the real path.
-- Pi writes background shell and monitor output under `~/.bluclawd-task-output`. The filesystem
-  sandbox keeps this directory read-only even if `filesystem.allowWrite` includes it. Use `cat`,
+- Pi writes background shell and monitor output under `~/.bluclawd-task-output`. With filesystem
+  protection on, this directory stays read-only even if `filesystem.allowWrite` includes it. Use `cat`,
   `tail`, or pi's `read` to inspect a job's output. Jobs already running keep their output paths.
 - Network: hosts in `network.allowedDomains`. For any other host, pi asks once per host and port
   per session, the one prompt bluclawd adds. Without a UI, the host is refused.
@@ -804,8 +816,8 @@ It is read when a session starts, so `/reload` after editing:
   could change. It is compiled when the sandbox starts, so without the Command Line Tools
   (`xcode-select --install`) commands run unreaped, and pi warns at session start. An escaped
   descendant keeps the sandbox's limits.
-- A subagent run uses its own sandbox for commands and file tools, even with the orchestrator's sandbox off.
-  Its commands write only in its isolated worktree and its own temp directory. The worktree's `.git`,
+- A subagent run keeps its own sandbox for commands and file tools. Its commands write in its
+  own temp directory and, for a run with an isolated worktree, in that worktree. The worktree's `.git`,
   the Git directory it shares and the run's own state (approvals, inbox, definition) stay protected. It reads nothing of
   `~/.pi/agent` but its worktree, nor what a `Read` rule denies, in the checkout or its copy in the worktree,
   nor the credentials every run is kept from (see above). If a denied file is tracked in Git,
