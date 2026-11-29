@@ -1,4 +1,6 @@
 import { isAbsolute, join, resolve } from "node:path";
+import { getApplySeccompBinaryPath } from "@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js";
+import { isAtOrUnder, normalizePathForSandbox } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { taskOutputRoot } from "../background-bash/output-path.ts";
@@ -51,6 +53,28 @@ export function agentCredentialPaths(agentDir = getAgentDir()): string[] {
 	return [resolve(agentDir, "auth.json"), resolve(agentDir, "bluclawd", "accounts.json")];
 }
 
+const unixSystemReads = ["/bin", "/sbin", "/usr", "/etc", "/dev"];
+
+function systemReads(seccomp: unknown): string[] {
+	if (process.platform === "darwin") {
+		return [
+			...unixSystemReads,
+			"/private/etc",
+			"/private/var/select/sh",
+			"/System",
+			"/Library/Apple",
+			"/opt/homebrew",
+		];
+	}
+	if (process.platform !== "linux") return [];
+	const applyPath =
+		seccomp && typeof seccomp === "object" && "applyPath" in seccomp && typeof seccomp.applyPath === "string"
+			? seccomp.applyPath
+			: undefined;
+	const helper = getApplySeccompBinaryPath(applyPath);
+	return [...unixSystemReads, "/lib", "/lib32", "/lib64", "/opt/node", "/proc", "/sys", ...(helper ? [helper] : [])];
+}
+
 export function runtimeConfig(
 	settings: SandboxSettings,
 	denyRules: string[],
@@ -69,6 +93,28 @@ export function runtimeConfig(
 		...new Set([...rulePaths, ...list.map((path) => sandboxPath(path, cwd, home))]),
 	];
 	const { network, filesystem, credentials, ...rest } = settings.written;
+	const profile = settings.profile;
+	const allowWrite = paths(
+		profile?.kind === "custom"
+			? [tmp, ...profile.write]
+			: profile?.kind === "read-only"
+				? [tmp]
+				: [cwd, tmp, ...settings.allowWrite],
+	);
+	const customReads =
+		profile?.kind === "custom"
+			? paths([cwd, ...profile.read, ...systemReads(rest.seccomp), ...allowWrite])
+			: undefined;
+	const writableRoots = allowWrite.map((path) => normalizePathForSandbox(path));
+	const implicitWrites =
+		profile?.kind === "read-only" || profile?.kind === "custom"
+			? [join(home, ".npm", "_logs"), join(home, ".claude", "debug"), "/tmp/claude", "/private/tmp/claude"]
+					.filter((path) => {
+						const real = normalizePathForSandbox(path);
+						return !writableRoots.some((root) => isAtOrUnder(real, root));
+					})
+					.map((path) => ({ path, literal: true as const }))
+			: [];
 	const credentialDenies = new Set([...ownServerDirs, ...ownAgentDirs.flatMap(agentCredentialPaths)]);
 	return {
 		...rest,
@@ -86,10 +132,12 @@ export function runtimeConfig(
 		},
 		filesystem: {
 			...(filesystem as object),
-			denyRead: paths(settings.denyRead, ruled(["Read"])),
-			allowWrite: paths([cwd, tmp, ...settings.allowWrite]),
+			denyRead: paths(settings.denyRead, [...(customReads ? ["/"] : []), ...ruled(["Read"])]),
+			...(customReads && { allowRead: customReads.map((path) => ({ path, literal: true })) }),
+			allowWrite,
 			denyWrite: [
 				...paths([...settings.denyWrite, ...ownAgentDirs], ruled(["Edit", "Write"])),
+				...implicitWrites,
 				...sandboxWriteDenies(cwd, home, settings.allowWrite),
 			],
 		},

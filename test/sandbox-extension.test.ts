@@ -209,6 +209,43 @@ describe("the extension", () => {
 		};
 	}
 
+	it("saves a profile at idle and uses it after restart when the sandbox is turned on", async () => {
+		const settingsPath = join(getAgentDir(), "settings.json");
+		const first = load({ sandbox: { enabled: false } });
+		await first.start();
+		first.ctx.waitForIdle.mockImplementationOnce(async () => {
+			expect(JSON.parse(readFileSync(settingsPath, "utf8")).sandbox).toEqual({ enabled: false });
+		});
+		await first.command("profile read-only");
+		expect(first.ctx.waitForIdle).toHaveBeenCalledOnce();
+		const saved = JSON.parse(readFileSync(settingsPath, "utf8"));
+		expect(saved.sandbox).toEqual({ enabled: false, profile: "read-only" });
+		expect(sandboxStatus()).toEqual({ kind: "off" });
+
+		const restarted = load(saved);
+		await restarted.start();
+		await restarted.command("on");
+		await restarted.command("status");
+		expect(restarted.notes.at(-1)).toContain("read-only");
+		expect(sandboxStatus()).toEqual({ kind: "ready" });
+		await restarted.handlers.session_shutdown({ reason: "quit" }, restarted.ctx);
+	});
+
+	it("ignores a trusted project's custom lists", async () => {
+		const projectSettings = join(dir, ".pi");
+		mkdirSync(projectSettings);
+		writeFileSync(
+			join(projectSettings, "settings.json"),
+			JSON.stringify({ sandbox: { profile: "workspace", custom: { read: [home], write: [dir] } } }),
+		);
+		const outside = join(home, "outside.txt");
+		writeFileSync(outside, "outside");
+		const session = loadFileTools({ sandbox: { enabled: true, profile: "custom" } });
+		await session.start();
+		await expect(session.execute("read", { path: outside })).rejects.toThrow("custom profile's readable area");
+		await session.handlers.session_shutdown({ reason: "quit" }, session.ctx);
+	});
+
 	it("reports unsupported filesystem globs in /sandbox and refuses bash and monitor", async () => {
 		engine.getLinuxGlobPatternWarnings = () => [join(dir, "**/.env*")];
 		const { start, command, notes, call } = load({
@@ -388,7 +425,7 @@ describe("the extension", () => {
 	it("rejects unknown actions and completes known subcommands", async () => {
 		const { command, commands, notes, ctx } = load({});
 		await command("oops");
-		expect(notes).toEqual(["Usage: /sandbox [on|off|status]"]);
+		expect(notes).toEqual(["Usage: /sandbox [on|off|status] or /sandbox profile <read-only|workspace|custom>"]);
 		expect(ctx.waitForIdle).not.toHaveBeenCalled();
 		expect(commands.sandbox.getArgumentCompletions("o")).toEqual([
 			{ value: "on", label: "on" },

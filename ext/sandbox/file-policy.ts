@@ -7,7 +7,7 @@ import {
 	removeTrailingGlobSuffix,
 } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
 import { pathRule, pathRulePatterns, workingDirectoryFoldsCase } from "../permissions/rules.ts";
-import { realPathOfExistingPrefix, type UncheckedRuntimeConfig } from "./config.ts";
+import { realPathOfExistingPrefix, type SandboxProfileName, type UncheckedRuntimeConfig } from "./config.ts";
 import { sandboxPath } from "./confinement-config.ts";
 
 type Access = "read" | "write";
@@ -39,6 +39,7 @@ export function createFilePolicy({
 	credentialFiles,
 	denyRules,
 	protectedPaths,
+	profile,
 }: {
 	config: UncheckedRuntimeConfig;
 	cwd: string;
@@ -47,7 +48,9 @@ export function createFilePolicy({
 	credentialFiles: readonly unknown[];
 	denyRules: readonly string[];
 	protectedPaths: readonly string[];
+	profile: SandboxProfileName;
 }) {
+	if (config.filesystem.disabled === true) return (_access: Access, _path: string, _resolved?: string) => undefined;
 	const fold = workingDirectoryFoldsCase(cwd);
 	const flags = fold ? "isu" : "s";
 	const normalized = (path: string) => (fold ? path.toLowerCase() : path);
@@ -120,6 +123,9 @@ export function createFilePolicy({
 		if (rule) return `permission rule (deny): ${rule.rule}`;
 		if (access === "read") {
 			if (credentials.some(hits)) return "credential file";
+			if (profile === "custom" && !allowRead.some(({ matches }) => matches(resolved))) {
+				return "outside the custom profile's readable area";
+			}
 			if (
 				denyRead.some(
 					(denied) => hits(denied) && !allowRead.some(({ name, matches }) => denied(name) && matches(resolved)),
@@ -132,7 +138,7 @@ export function createFilePolicy({
 		const protectedPath = protectedWrites.find(({ matches }) => hits(matches));
 		if (protectedPath) return `protected path ${relative(cwd, protectedPath.path)}`;
 		if (denyWrite.some(hits)) return "sandbox.filesystem.denyWrite";
-		if (!allowWrite.some((allowed) => allowed(resolved))) return "outside the workspace profile's writable area";
+		if (!allowWrite.some((allowed) => allowed(resolved))) return `outside the ${profile} profile's writable area`;
 		return undefined;
 	};
 }

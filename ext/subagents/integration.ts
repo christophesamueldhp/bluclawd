@@ -13,7 +13,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
 	createLocalBashOperations,
 	type ExtensionAPI,
@@ -28,7 +28,7 @@ import { evaluateToolCallDeny } from "../permissions/policy.ts";
 import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import { PROTECTED_PROJECT_PATHS } from "../sandbox/config.ts";
 import { prepareRunContainment, runProcesses } from "../sandbox/run-containment.ts";
-import { sandboxStatus, sandboxWraps, wrapExec } from "../sandbox/runtime.ts";
+import { integrationWriteRefusal, sandboxStatus, sandboxWraps, wrapExec } from "../sandbox/runtime.ts";
 import { CHAIN_ID_PREFIX } from "./admission.ts";
 import type { ChainResultDetails } from "./chains.ts";
 import type { RunDirectory } from "./directory.ts";
@@ -181,6 +181,8 @@ async function integrate(
 	checkMayRun: boolean,
 	signal: AbortSignal | undefined,
 ): Promise<ToolResult> {
+	const profileRefusal = integrationWriteRefusal();
+	if (!params.preview && profileRefusal) return result(`Not integrated: ${profileRefusal}.`, true);
 	const target = resolveTarget(deps, scope, params.agent, params.halted === true);
 	if (typeof target === "string") return result(target, true);
 	const generations = target.runs.map(({ record }) => ({ runId: record.runId, generation: record.generation }));
@@ -271,7 +273,11 @@ async function integrate(
 		const deny = denyRules(deps.agentDir(), ctx, ownerDir);
 		for (const change of writes) {
 			if (blocked.has(change.path)) continue;
-			const rule = denied(deny, change.status === "A" ? "write" : "edit", join(source, change.path));
+			const path = join(source, change.path);
+			const rule =
+				denied(deny, change.status === "A" ? "write" : "edit", path) ??
+				integrationWriteRefusal(path) ??
+				(NO_OBJECT.test(change.to) ? undefined : integrationWriteRefusal(temporaryPath(path)));
 			if (rule) blocked.set(change.path, `${rule}, so you may not change it`);
 		}
 		const problems = [
@@ -700,6 +706,8 @@ function denied(deny: RpcDenyRules[], tool: string, path: string): string | unde
 	return undefined;
 }
 
+const temporaryPath = (target: string) => join(dirname(target), `.${basename(target)}.bluclawd-${process.pid}`);
+
 function applyChange(source: string, gitDir: string, change: TreeChange): void {
 	const target = join(source, change.path);
 	if (NO_OBJECT.test(change.to)) {
@@ -713,7 +721,7 @@ function applyChange(source: string, gitDir: string, change: TreeChange): void {
 	);
 	if (content.status !== 0) throw new Error(`Git could not read ${change.path}`);
 	mkdirSync(dirname(target), { recursive: true });
-	const temporary = join(dirname(target), `.${change.path.split("/").at(-1)}.bluclawd-${process.pid}`);
+	const temporary = temporaryPath(target);
 	rmSync(temporary, { force: true });
 	if (change.toMode === SYMLINK) {
 		symlinkSync(content.stdout.toString("utf8"), temporary);

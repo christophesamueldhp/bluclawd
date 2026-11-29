@@ -8,8 +8,8 @@ JSON file can hold, and how to set it for bluclawd. The README's
 ## Where settings go
 
 Everything goes under `sandbox` in `~/.pi/agent/settings.json`. A project's `.pi/settings.json`
-is ignored, so a repository cannot loosen the sandbox. The key names are `srt`'s, unchanged:
-`srt`'s `network.deniedDomains` is `sandbox.network.deniedDomains`.
+is ignored, so a repository cannot loosen the sandbox. Runtime keys keep their names under
+`sandbox`. For example, `srt`'s `network.deniedDomains` is `sandbox.network.deniedDomains`.
 
 ```json
 {
@@ -28,6 +28,7 @@ What bluclawd adds before it hands the config to `srt`:
 | Key | bluclawd's part |
 |---|---|
 | `enabled` | bluclawd's own switch; not sent to `srt` |
+| `profile`, `custom` | bluclawd's [profile settings](#profiles) |
 | `network.allowedDomains` | Sent as written |
 | `network.deniedDomains` | Empty when unset, because `srt` requires the key |
 | `network.denyUnixSockets` | Plus bluclawd's server directories ([below](#bluclawds-own-sockets)) |
@@ -35,7 +36,7 @@ What bluclawd adds before it hands the config to `srt`:
 | `credentials.envVars` | Forces `deny` for `EXA_API_KEY` in sandboxed shells |
 | `filesystem.denyRead` | Plus every `Read(<path>)` deny rule |
 | `filesystem.denyWrite` | Plus every `Edit(<path>)` and `Write(<path>)` deny rule, protected project paths, and pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) by every spelling through its symlinks. `allowWrite` cannot reopen the agent directory. On Linux a symlink on the way that lies in a writable path can still be swapped |
-| `filesystem.allowWrite` | Plus the working directory and the temp directory |
+| `filesystem.allowWrite` | Extra writable paths in the `workspace` profile |
 | Everything else | Sent as written |
 
 `network.allowedDomains`, `network.denyUnixSockets` and the three `filesystem` lists take strings
@@ -51,15 +52,44 @@ relative path against pi's own working directory.
 - `/sandbox on` or `/sandbox off`: save `sandbox.enabled` globally, preserving all other
   settings, and apply it after the agent is idle. Restart existing background jobs; their
   sandbox mode does not change. Other running pi instances pick it up on reload or restart.
+- `/sandbox profile read-only|workspace|custom` saves `sandbox.profile` globally after the agent is idle.
+  If the sandbox is on, the new profile applies to subsequent tool calls. `/sandbox on` uses the last
+  profile you chose and defaults to `workspace`.
 - `/sandbox status`: show the current runtime state and any startup failure, without writing settings.
 
-The command changes only `enabled`; configure domains, filesystem rules and credentials in
-`settings.json`. The sandbox applies the built-in protections even with empty lists. Unreadable
+Configure domains, filesystem rules and credentials in `settings.json`. The sandbox applies the built-in
+protections even with empty lists. Unreadable
 or malformed global settings are not overwritten. If activation fails, the setting stays on.
 With a valid policy and an unavailable runtime, pi refuses `bash`, `monitor`, `grep`, `write`,
 and `edit` and reports the reason. `read`, `ls`, and `find` can still run because they check
 resolved paths, including symlink targets, in pi's own process.
 `ls` and `find` omit unreadable entries. Pi may still learn that a path exists while resolving it.
+
+### Profiles
+
+| Profile | Writable paths | Readable paths |
+|---|---|---|
+| `workspace` | Working directory, temp and `filesystem.allowWrite` | Governed by the configured read rules |
+| `read-only` | Session temp | Governed by the configured read rules |
+| `custom` | Session temp and `sandbox.custom.write` | Working directory, writable directories, `sandbox.custom.read` and system toolchain paths |
+
+For example, choose `custom` and add these keys to the global `sandbox` object.
+
+```json
+{
+  "profile": "custom",
+  "custom": { "read": ["~/reference"], "write": ["./output"] }
+}
+```
+
+Custom paths are directories. Relative paths start at the working directory, and `~/` starts at
+your home directory. Use `custom.read` for directories that should stay read-only. Add `.` to
+`custom.write` to make the project writable. The custom read list replaces `filesystem.allowRead`
+in this profile. Custom keeps system toolchain paths readable on macOS and Linux. Add a toolchain
+installed elsewhere to `custom.read`. If Git's global config is outside the profile, Git skips it.
+
+Filesystem denies still apply. With filesystem protection enabled, Integration follows the
+orchestrator's write policy. In `read-only` the run's changes wait for a later Integration.
 
 ### When a change applies
 
@@ -149,7 +179,7 @@ code, not JSON, so these keys do nothing from settings. They are `allowPlaintext
 |---|---|---|
 | `denyRead` | paths | Not readable (plus `Read` deny rules). On Linux a denied file is not writable either |
 | `allowRead` | paths | Readable again inside a `denyRead` area; wins over `denyRead`. For example, deny `~/.ssh` and allow `~/.ssh/known_hosts` |
-| `allowWrite` | paths | Writable (plus the working directory and temp) |
+| `allowWrite` | paths | Extra writable paths in the `workspace` profile |
 | `denyWrite` | paths | Not writable even inside `allowWrite`; wins over `allowWrite` |
 | `allowGitConfig` | boolean | Removes the runtime's `.git/config` deny. bluclawd still denies writes to the working directory's `.git/config` |
 

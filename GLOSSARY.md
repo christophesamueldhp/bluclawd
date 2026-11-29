@@ -109,7 +109,7 @@ A rule that blocks a tool call whose text matches it, whether the sandbox is on 
 _Avoid_: permission, policy (for the sandbox's)
 
 **Sandbox profile**:
-How far the sandbox lets the model write: only its temp directory (read-only), the project and temp (workspace), or the directories the user lists (custom).
+The model's filesystem access while the sandbox is on. Read-only confines writes to session temp. Workspace lets the model write the project, temp, and configured extra directories. Custom lets the model read the project and system directories, read and write session temp and its listed write directories, and read its listed read-only directories.
 _Avoid_: mode, permission mode
 
 **Protected path**:
