@@ -322,11 +322,27 @@ export async function runSandboxCommand(
 	}
 }
 
+export async function runLocalCommand(
+	argv: readonly [string, ...string[]],
+	cwd: string,
+	input?: string,
+	options: { signal?: AbortSignal; onLine?: (line: string) => boolean } = {},
+): ReturnType<typeof runSandboxCommand> {
+	try {
+		return await spawnCommand(argv, cwd, input, options, process.env);
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+			return { exitCode: 127, stdout: Buffer.alloc(0), stderr: error.message };
+		}
+		throw error;
+	}
+}
+
 export async function spawnSandboxCommand(
 	argv: readonly [string, ...string[]],
 	cwd: string,
 	input: string | undefined,
-	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean },
+	options: { signal?: AbortSignal; onLine?: (line: string) => boolean },
 	{
 		env,
 		wrap,
@@ -339,10 +355,21 @@ export async function spawnSandboxCommand(
 ): ReturnType<typeof runSandboxCommand> {
 	const command = `exec ${argv.map(quoteArgument).join(" ")}`;
 	const commandId = randomUUID();
-	signal?.throwIfAborted();
+	options.signal?.throwIfAborted();
 	const wrapped = await wrap(command, commandId);
+	const result = await spawnCommand([HELPER_SHELL, "-c", wrapped], cwd, input, options, env);
+	return { ...result, stderr: annotate(commandId, result.stderr).trim() };
+}
+
+function spawnCommand(
+	[file, ...args]: readonly [string, ...string[]],
+	cwd: string,
+	input: string | undefined,
+	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean },
+	env: NodeJS.ProcessEnv,
+): ReturnType<typeof runSandboxCommand> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(HELPER_SHELL, ["-c", wrapped], { cwd, env, signal });
+		const child = spawn(file, args, { cwd, env, signal });
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
 		let stopped = false;
@@ -376,7 +403,7 @@ export async function spawnSandboxCommand(
 			resolve({
 				exitCode: stopped ? 0 : (code ?? 1),
 				stdout: Buffer.concat(stdout),
-				stderr: annotate(commandId, Buffer.concat(stderr).toString("utf8")).trim(),
+				stderr: Buffer.concat(stderr).toString("utf8"),
 			});
 		});
 		child.stdin.on("error", () => {});

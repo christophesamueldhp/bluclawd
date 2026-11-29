@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
 import {
@@ -234,6 +235,49 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		real.start(["--", "delegate"]);
 		await real.waitForRequests("main", 2);
 		expect(toolResults(real.requests("searcher")[1])).toEqual(["a.txt:1: one"]);
+	});
+
+	it.each([undefined, false])("uses the global .gitignore search setting (%s) in runs", async (respectGitignore) => {
+		const real = await startOrchestrator();
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({ ...readJson(settings), defaultTools: ["+grep", "+find"], search: { respectGitignore } }),
+		);
+		mkdirSync(join(real.cwd, ".pi"));
+		new ProjectTrustStore(real.agentDir).set(realpathSync(real.cwd), true);
+		writeFileSync(
+			join(real.cwd, ".pi", "settings.json"),
+			JSON.stringify({ search: { respectGitignore: respectGitignore === false } }),
+		);
+		mkdirSync(join(real.cwd, "dist"));
+		writeFileSync(join(real.cwd, ".gitignore"), "dist/\n");
+		writeFileSync(join(real.cwd, "dist", "bundle.js"), "bundle fixture\n");
+		git(real.cwd, "add", "-f", ".gitignore", ".pi/settings.json", "dist/bundle.js");
+		git(real.cwd, "commit", "-qm", "search fixture");
+		const agent = {
+			name: "searcher",
+			description: "Search files",
+			instructions: "Search files",
+			tools: ["grep", "find", "read"],
+		};
+		real.script("main", [
+			{ tool: "subagent", args: { agent, name: "searcher", task: "Search the project." } },
+			{ text: "Done." },
+		]);
+		real.script("searcher", [
+			{ tool: "grep", args: { pattern: "bundle fixture" } },
+			{ tool: "find", args: { pattern: "*.js" } },
+			{ tool: "read", args: { path: "dist/bundle.js" } },
+			{ text: "Done." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		const [grep, find, read] = toolResults(real.requests("searcher")[3]);
+		expect(grep).toBe(respectGitignore === false ? "dist/bundle.js:1: bundle fixture" : "No matches found");
+		expect(find).toBe(respectGitignore === false ? "dist/bundle.js" : "No files found matching pattern");
+		expect(read).toBe("bundle fixture\n");
 	});
 
 	it("carries a terminal session release into the next run's file tools and shell", async () => {

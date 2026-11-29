@@ -28,6 +28,7 @@ import {
 	SANDBOX_PROFILES,
 	saveSandboxSettings,
 } from "./config.ts";
+import { createSearchGrep } from "./confined-grep.ts";
 import { createConfinement } from "./confinement.ts";
 import { releasedProjectPaths } from "./confinement-config.ts";
 import { prepareReaper } from "./reaper.ts";
@@ -46,12 +47,15 @@ import {
 	markSandboxUnavailable,
 	noteHostAllowed,
 	resetBashWrapOnLoad,
+	runLocalCommand,
 	type SandboxStatus,
 	sandboxStatus,
 	sandboxWraps,
 	startConfinement,
 	stopSandbox,
 } from "./runtime.ts";
+import { createSearchFind } from "./search-find.ts";
+import { globalRespectGitignore } from "./search-settings.ts";
 
 const runtimeTools = new Set(["bash", "monitor", "write", "edit", "grep"]);
 const policyOnlyTools = new Set(["read", "ls", "find"]);
@@ -127,6 +131,7 @@ function factory(pi: ExtensionAPI): void {
 	let globalSettingsUnreadable = false;
 	let registered = false;
 	let filePolicy: FilePolicy | undefined;
+	let unconfinedSearch: Pick<FilePolicy["fileTools"], "grep" | "find">;
 	let folderReleases: ReturnType<typeof scopedFolderReleases> = [];
 	let globalWriteReleases: string[] = [];
 	const asker = networkAsker(() => ctx);
@@ -143,12 +148,14 @@ function factory(pi: ExtensionAPI): void {
 		};
 		function activeTools(runtimeRequired: boolean) {
 			const status = sandboxStatus();
-			if (status.kind === "off") return stock;
+			if (status.kind === "off") return { ...stock, ...unconfinedSearch };
 			if (status.kind === "unavailable" && (runtimeRequired || !filePolicy)) {
 				throw new Error(`Sandbox cannot run: ${status.reason}.`);
 			}
 			if (!filePolicy) throw new Error("Sandbox file tools are not ready.");
-			return filePolicy.config.filesystem.disabled === true ? stock : filePolicy.fileTools;
+			return filePolicy.config.filesystem.disabled === true
+				? { ...stock, ...unconfinedSearch }
+				: filePolicy.fileTools;
 		}
 		pi.registerTool({
 			...stock.read,
@@ -200,9 +207,16 @@ function factory(pi: ExtensionAPI): void {
 			if (setting.kind === "invalid") throw new Error(setting.reason);
 			const globalSettings = sm.getGlobalSettings();
 			const globalSandbox = "sandbox" in globalSettings ? globalSettings.sandbox : undefined;
+			const respectGitignore = globalRespectGitignore(sm);
+			const search = { cwd: startCtx.cwd, respectGitignore };
+			unconfinedSearch = {
+				grep: createSearchGrep({ ...search, runCommand: runLocalCommand }),
+				find: createSearchFind(search),
+			};
 			folderReleases = globalFolderReleases(globalSandbox, startCtx.cwd);
 			if (setting.kind === "off") {
 				await stopSandbox();
+				registerFileTools(startCtx.cwd);
 				return;
 			}
 			const projectError = errors.find(({ scope }) => scope === "project");
@@ -216,6 +230,7 @@ function factory(pi: ExtensionAPI): void {
 			}
 			const confinement = createConfinement({
 				settings: setting.settings,
+				respectGitignore,
 				denyRules: denyRules(sm),
 				releases: [...sessionReleases.get(), ...folderReleases.map(({ release }) => release)],
 				workspace: {

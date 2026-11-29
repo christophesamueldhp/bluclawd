@@ -7,8 +7,8 @@ JSON file can hold, and how to set it for bluclawd. The README's
 
 ## Where settings go
 
-Everything goes under `sandbox` in `~/.pi/agent/settings.json`. A project's `.pi/settings.json`
-is ignored, so a repository cannot loosen the sandbox. Runtime keys keep their names under
+Sandbox settings go under `sandbox` in `~/.pi/agent/settings.json`. A project's `.pi/settings.json`
+cannot change them. Runtime keys keep their names under
 `sandbox`. For example, `srt`'s `network.deniedDomains` is `sandbox.network.deniedDomains`.
 
 ```json
@@ -71,6 +71,22 @@ Subagent runs always use their own sandbox. The run's definition records the orc
 default-secret switch and effective releases at admission. The run's write limits remain its
 worktree and private temp directory. A run has no `/sandbox` command and cannot change its definition.
 Run `grep` uses `rg` from `PATH` because the run cannot read pi's private tool directory.
+
+### File search
+
+`grep` and `find` skip files and directories matched by `.gitignore` by default, with the
+sandbox on or off. Set `search.respectGitignore` to `false` in `~/.pi/agent/settings.json`,
+then run `/reload` to search ignored paths.
+
+```json
+{
+  "search": { "respectGitignore": false }
+}
+```
+
+Only global settings control this option. Runs keep the orchestrator's setting from admission
+when they resume. Ignored files are still available to `read`, `edit`, and `write` under the
+usual file policy. `grep` uses ripgrep from pi's tool directory or `PATH`.
 
 ### Profiles
 

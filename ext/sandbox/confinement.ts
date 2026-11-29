@@ -1,23 +1,23 @@
 import { constants, existsSync } from "node:fs";
 import { access, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, matchesGlob, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEditToolDefinition,
-	createFindToolDefinition,
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	detectSupportedImageMimeTypeFromFile,
 } from "@earendil-works/pi-coding-agent";
 import { agentDirs, ownAndDefaultServerDirs, realPathOfExistingPrefix, type SandboxSettings } from "./config.ts";
-import { createConfinedGrep } from "./confined-grep.ts";
+import { createSearchGrep } from "./confined-grep.ts";
 import { agentCredentialPaths, protectedProjectWritePaths, runtimeConfig } from "./confinement-config.ts";
 import { defaultSecrets } from "./default-secrets.ts";
 import { createFilePolicy } from "./file-policy.ts";
 import type { SandboxRelease } from "./releases.ts";
 import { runSandboxCommand } from "./runtime.ts";
+import { createSearchFind } from "./search-find.ts";
 
 const WRITE_FAILED = 51;
 const WRITE_HELPER = `if [ -n "$2" ]; then /bin/mkdir -p -- "$2" || exit ${WRITE_FAILED}; fi
@@ -26,6 +26,7 @@ const WRITE_HELPER = `if [ -n "$2" ]; then /bin/mkdir -p -- "$2" || exit ${WRITE
 export function createConfinement({
 	settings,
 	denyRules,
+	respectGitignore = true,
 	releases = [],
 	workspace: { cwd, tmp },
 	home = homedir(),
@@ -35,6 +36,7 @@ export function createConfinement({
 }: {
 	settings: SandboxSettings;
 	denyRules: string[];
+	respectGitignore?: boolean;
 	releases?: readonly SandboxRelease[];
 	workspace: { cwd: string; tmp: string };
 	home?: string;
@@ -77,7 +79,6 @@ export function createConfinement({
 		return resolved;
 	};
 	const exists = (path: string) => existsSync(readablePath(path));
-	const find = createFindToolDefinition(cwd);
 	const writeFile = async (path: string, content: string, createParents: boolean) => {
 		if (config.filesystem.disabled !== true) {
 			const resolved = realPathOfExistingPrefix(path);
@@ -117,7 +118,13 @@ export function createConfinement({
 			signal?: AbortSignal,
 		) => secrets.commandFilesystem(filesystem, platform, (path) => !checkPath("read", path), signal),
 		fileTools: {
-			grep: createConfinedGrep(cwd, readablePath, runCommand),
+			grep: createSearchGrep({
+				cwd,
+				respectGitignore,
+				readablePath,
+				canRead: (path) => !checkPath("read", path),
+				runCommand,
+			}),
 			read: createReadToolDefinition(cwd, {
 				operations: {
 					access: (path) => access(readablePath(path), constants.R_OK),
@@ -147,43 +154,12 @@ export function createConfinement({
 					},
 				},
 			}),
-			find: {
-				...find,
-				execute(...args: Parameters<typeof find.execute>) {
-					const signal = args[2];
-					return createFindToolDefinition(cwd, {
-						operations: {
-							exists,
-							async glob(pattern, root, { ignore, limit }) {
-								const names: string[] = [];
-								const matchPath = pattern.includes("/");
-								const absolute = isAbsolute(pattern);
-								const folded = pattern === pattern.toLowerCase();
-								const match = matchPath && !absolute && !pattern.startsWith("**/") ? `**/${pattern}` : pattern;
-								const directories = [""];
-								for (const dir of directories) {
-									signal?.throwIfAborted();
-									for (const entry of await readdir(readablePath(join(root, dir)), { withFileTypes: true })) {
-										const path = join(dir, entry.name);
-										if (
-											ignore.some((glob) => matchesGlob(path, glob)) ||
-											checkPath(entry.isFile() ? "list" : "read", join(root, path))
-										)
-											continue;
-										const candidate = absolute ? join(root, path) : matchPath ? path : basename(path);
-										if (matchesGlob(folded ? candidate.toLowerCase() : candidate, match)) {
-											names.push(path);
-											if (names.length === limit) return names;
-										}
-										if (entry.isDirectory()) directories.push(path);
-									}
-								}
-								return names;
-							},
-						},
-					}).execute(...args);
-				},
-			},
+			find: createSearchFind({
+				cwd,
+				respectGitignore,
+				readablePath,
+				visible: (path, isFile) => !checkPath(isFile ? "list" : "read", path),
+			}),
 			write: createWriteToolDefinition(cwd, {
 				operations: {
 					// The same sandbox invocation creates parent directories and writes the file.

@@ -214,6 +214,64 @@ describe("the extension", () => {
 		};
 	}
 
+	it.each([
+		{ enabled: false, respectGitignore: undefined },
+		{ enabled: true, respectGitignore: undefined },
+		{ enabled: false, respectGitignore: false },
+		{ enabled: true, respectGitignore: false },
+	])(
+		"applies the global .gitignore search setting with sandbox settings %j",
+		async ({ enabled, respectGitignore }) => {
+			mkdirSync(join(dir, "dist"));
+			mkdirSync(join(dir, ".pi"));
+			writeFileSync(
+				join(dir, ".pi", "settings.json"),
+				JSON.stringify({ search: { respectGitignore: respectGitignore === false } }),
+			);
+			writeFileSync(join(dir, ".gitignore"), "dist/\n");
+			writeFileSync(join(dir, "dist", "bundle.js"), "searchable fixture\n");
+			writeFileSync(join(dir, "source.js"), "searchable fixture\n");
+			const { start, execute } = loadFileTools({ sandbox: { enabled }, search: { respectGitignore } });
+			await start();
+
+			const grep = (await execute("grep", { pattern: "searchable fixture" })).content[0];
+			const find = (await execute("find", { pattern: "*.js" })).content[0];
+			const paths = respectGitignore === false ? ["dist/bundle.js", "source.js"] : ["source.js"];
+			if (grep?.type !== "text" || find?.type !== "text") throw new Error("Expected text search results");
+			expect(grep.text.split("\n").sort()).toEqual(paths.map((path) => `${path}:1: searchable fixture`));
+			expect(find.text.split("\n").sort()).toEqual(paths);
+			expect((await execute("read", { path: "dist/bundle.js" })).content).toEqual([
+				{ type: "text", text: "searchable fixture\n" },
+			]);
+			await execute("write", { path: "dist/bundle.js", content: "updated fixture\n" });
+			expect(readFileSync(join(dir, "dist", "bundle.js"), "utf8")).toBe("updated fixture\n");
+		},
+	);
+
+	it("keeps nested .gitignore exceptions and skips ignored paths in targeted searches", async () => {
+		mkdirSync(join(dir, "pkg", "dist"), { recursive: true });
+		writeFileSync(join(dir, ".gitignore"), "*.js\n");
+		writeFileSync(join(dir, "pkg", ".gitignore"), "!keep.js\ndist/\n");
+		for (const path of ["pkg/keep.js", "pkg/hide.js", "pkg/dist/keep.js"]) {
+			writeFileSync(join(dir, path), "searchable fixture\n");
+		}
+		const { start, execute } = loadFileTools({});
+		await start();
+
+		expect((await execute("find", { path: "pkg", pattern: "*.js" })).content).toEqual([
+			{ type: "text", text: "keep.js" },
+		]);
+		expect((await execute("find", { path: "pkg/dist", pattern: "*.js" })).content).toEqual([
+			{ type: "text", text: "No files found matching pattern" },
+		]);
+		expect((await execute("grep", { path: "pkg", pattern: "searchable fixture", glob: "*.js" })).content).toEqual([
+			{ type: "text", text: "keep.js:1: searchable fixture" },
+		]);
+		expect((await execute("grep", { path: "pkg/hide.js", pattern: "searchable fixture" })).content).toEqual([
+			{ type: "text", text: "No matches found" },
+		]);
+	});
+
 	it("releases a default secret for the session and protects it again in a new session", async () => {
 		const path = join(home, ".config", "gh", "hosts.yml");
 		mkdirSync(join(home, ".config", "gh"), { recursive: true });
