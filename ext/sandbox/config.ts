@@ -14,6 +14,7 @@ export {
 } from "./confinement-config.ts";
 
 export interface SandboxSettings {
+	profile?: SandboxProfile;
 	allowedDomains: string[];
 	allowWrite: string[];
 	denyRead: string[];
@@ -21,6 +22,14 @@ export interface SandboxSettings {
 	denyUnixSockets: string[];
 	credentialFiles: unknown[];
 	written: Record<string, unknown>;
+}
+
+export const SANDBOX_PROFILES = ["read-only", "workspace", "custom"] as const;
+export type SandboxProfileName = (typeof SANDBOX_PROFILES)[number];
+type SandboxProfile = { kind: "read-only" | "workspace" } | { kind: "custom"; read: string[]; write: string[] };
+
+export function isSandboxProfileName(value: unknown): value is SandboxProfileName {
+	return SANDBOX_PROFILES.some((name) => name === value);
 }
 
 export type SandboxSetting =
@@ -45,7 +54,7 @@ function strings(value: unknown, name: string): string[] | string {
 		: `${name} is not a list of strings`;
 }
 
-export function saveSandboxEnabled(enabled: boolean): void {
+export function saveSandboxSettings(update: { enabled: boolean } | { profile: SandboxProfileName }): void {
 	const dir = getAgentDir();
 	const path = join(dir, "settings.json");
 	let settings: unknown;
@@ -61,13 +70,27 @@ export function saveSandboxEnabled(enabled: boolean): void {
 	if (settings.sandbox !== undefined && !isPlainObject(settings.sandbox)) {
 		throw new Error("sandbox is not an object; fix global settings first");
 	}
-	settings.sandbox = { ...(settings.sandbox as Record<string, unknown> | undefined), enabled };
+	settings.sandbox = { ...settings.sandbox, ...update };
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 }
 
 export function globalSandboxSetting(sm: SettingsManager): SandboxSetting {
 	return parseSandbox((sm.getGlobalSettings() as Record<string, unknown>).sandbox);
+}
+
+function parseProfile(name: unknown, custom: unknown): SandboxProfile | string {
+	if (name === undefined) return { kind: "workspace" };
+	if (!isSandboxProfileName(name)) return "sandbox.profile must be read-only, workspace or custom";
+	if (name !== "custom") return { kind: name };
+	if (custom === undefined) return { kind: "custom", read: [], write: [] };
+	if (!isPlainObject(custom)) return "sandbox.custom is not an object";
+	const read = strings(custom.read, "sandbox.custom.read");
+	if (typeof read === "string") return read;
+	const write = strings(custom.write, "sandbox.custom.write");
+	if (typeof write === "string") return write;
+	if ([...read, ...write].some((path) => !path.trim())) return "sandbox.custom paths must not be empty";
+	return { kind: "custom", read, write };
 }
 
 export function parseSandbox(value: unknown): SandboxSetting {
@@ -77,6 +100,8 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	if (value.enabled !== undefined && value.enabled !== true) {
 		return { kind: "invalid", reason: "sandbox.enabled is not true or false" };
 	}
+	const profile = parseProfile(value.profile, value.custom);
+	if (typeof profile === "string") return { kind: "invalid", reason: profile };
 	const network = value.network ?? {};
 	const filesystem = value.filesystem ?? {};
 	const credentials = value.credentials ?? {};
@@ -95,11 +120,16 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	for (const list of Object.values(lists)) {
 		if (typeof list === "string") return { kind: "invalid", reason: list };
 	}
-	const { enabled, ...written } = value;
+	const { enabled, profile: _profile, custom: _custom, ...written } = value;
 	return enabled === true
 		? {
 				kind: "on",
-				settings: { ...(lists as Omit<SandboxSettings, "credentialFiles" | "written">), credentialFiles, written },
+				settings: {
+					...(lists as Omit<SandboxSettings, "profile" | "credentialFiles" | "written">),
+					...(value.profile === undefined ? {} : { profile }),
+					credentialFiles,
+					written,
+				},
 			}
 		: { kind: "off" };
 }

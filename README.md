@@ -721,8 +721,12 @@ It is read when a session starts, so `/reload` after editing:
 - Read denies come from `Read` rules and `filesystem.denyRead`.
 - With filesystem protection enabled, sandboxed shells and file tools cannot read `auth.json` or
   `bluclawd/accounts.json` in pi's agent directory.
-- Writes: the working directory and the temp directory, plus `filesystem.allowWrite`; never
-  what an `Edit` or `Write` rule denies. Under the sandbox a `Write` rule blocks `>>` too. On
+- `/sandbox profile read-only|workspace|custom` saves a profile globally and applies it when the agent is idle.
+  The default `workspace` profile writes the working directory, temp and `filesystem.allowWrite`.
+  `read-only` writes session temp and refuses Integration. `custom` reads the project and system
+  toolchain paths. It also reads and writes session temp and `sandbox.custom.write`, and reads
+  `sandbox.custom.read`. See [profile settings](docs/sandbox-settings.md#profiles).
+- Writes still follow `Edit` and `Write` deny rules. Under the sandbox a `Write` rule blocks `>>` too. On
   Linux a file a `Read` rule or `filesystem.denyRead` denies is not writable either, `>>` included.
 - On Linux, an unsupported filesystem glob such as `Write(**/.env*)` makes the sandbox
   unavailable. `/sandbox status` names the pattern. Use a literal path such as `Write(.env)`.

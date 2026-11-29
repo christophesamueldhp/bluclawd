@@ -11,6 +11,7 @@ import {
 	swappableLinks,
 	type UncheckedRuntimeConfig,
 } from "./config.ts";
+import type { createConfinement } from "./confinement.ts";
 import { reapDescendantsOfSimpleCommand } from "./reaper.ts";
 
 export type Exec = BackgroundExec;
@@ -45,9 +46,12 @@ export type SandboxStatus =
 	| { kind: "ready"; filesystemDisabled?: true }
 	| { kind: "unavailable"; reason: string; policyInvalid?: true };
 
+type ActiveConfinement = Pick<ReturnType<typeof createConfinement>, "checkPath" | "profile" | "commandEnv">;
+
 const state = sharedRef<{
 	status: SandboxStatus;
 	engine?: SandboxEngine;
+	confinement?: ActiveConfinement;
 	initialized: boolean;
 	bashWrapLoaded: boolean;
 	ask: AskNetwork;
@@ -103,6 +107,16 @@ export function sandboxStatus(): SandboxStatus {
 	return state.get().status;
 }
 
+export function integrationWriteRefusal(path?: string): string | undefined {
+	const { status, confinement } = state.get();
+	if (status.kind === "off") return undefined;
+	if (status.kind === "unavailable") return `the sandbox cannot run: ${status.reason}`;
+	if (status.filesystemDisabled) return undefined;
+	if (!confinement) return "the sandbox policy is unavailable";
+	if (confinement.profile === "read-only") return "the read-only profile does not allow Integration";
+	return path === undefined ? undefined : confinement.checkPath("write", path);
+}
+
 function setStatus(status: SandboxStatus): SandboxStatus {
 	state.set({ ...state.get(), status });
 	return status;
@@ -143,6 +157,10 @@ export function startSandbox(
 	return serialized(() => start(config, ask, platform, agentDirSpellings));
 }
 
+export function startConfinement(confinement: ActiveConfinement & { config: UncheckedRuntimeConfig }, ask: AskNetwork) {
+	return serialized(() => start(confinement.config, ask, process.platform, agentDirs(), confinement));
+}
+
 function refusedEvenForRunningSandbox(
 	config: SandboxRuntimeConfig,
 	platform: NodeJS.Platform,
@@ -160,6 +178,7 @@ async function start(
 	ask: AskNetwork,
 	platform: NodeJS.Platform,
 	agentDirSpellings: string[],
+	confinement?: ActiveConfinement,
 ): Promise<SandboxStatus> {
 	// `srt` keeps the callback it gets at initialize, so it gets one that follows the latest session's.
 	state.set({ ...state.get(), ask });
@@ -199,6 +218,7 @@ async function start(
 		}
 		const globRefusal = linuxGlobRefusal(sandbox.getLinuxGlobPatternWarnings());
 		if (globRefusal) return markSandboxUnavailable(globRefusal);
+		state.set({ ...state.get(), confinement });
 		return setStatus(checked.filesystem.disabled ? { kind: "ready", filesystemDisabled: true } : { kind: "ready" });
 	} catch (error) {
 		return markSandboxUnavailable(error instanceof Error ? error.message : String(error));
@@ -216,7 +236,7 @@ export function resetBashWrapOnLoad(): void {
 export function stopSandbox(): Promise<void> {
 	return serialized(async () => {
 		const { initialized, engine: sandbox } = state.get();
-		state.set({ ...state.get(), status: { kind: "off" }, initialized: false });
+		state.set({ ...state.get(), status: { kind: "off" }, initialized: false, confinement: undefined });
 		if (initialized && sandbox) await sandbox.reset();
 	});
 }
@@ -224,13 +244,19 @@ export function stopSandbox(): Promise<void> {
 const HELPER_SHELL = "/bin/sh";
 const quoteArgument = (argument: string) => `'${argument.replaceAll("'", "'\\''")}'`;
 
+function withCommandEnv(command: string, confinement: ActiveConfinement | undefined): string {
+	const entries = Object.entries(confinement?.commandEnv ?? {});
+	if (entries.length === 0) return command;
+	return `export ${entries.map(([key, value]) => `${key}=${quoteArgument(value)}`).join(" ")}\n${command}`;
+}
+
 export async function runSandboxCommand(
 	argv: readonly [string, ...string[]],
 	cwd: string,
 	input?: string,
 	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean } = {},
 ): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
-	const { status, engine: sandbox } = state.get();
+	const { status, engine: sandbox, confinement } = state.get();
 	if (status.kind !== "ready" || !sandbox) {
 		const reason = status.kind === "unavailable" ? status.reason : "it has not started";
 		throw new Error(`Sandbox cannot run: ${reason}.`);
@@ -239,10 +265,16 @@ export async function runSandboxCommand(
 	const commandId = randomUUID();
 	try {
 		signal?.throwIfAborted();
-		const wrapped = await sandbox.wrapWithSandbox(command, HELPER_SHELL, undefined, signal, {
-			commandId,
-			commandText: command,
-		});
+		const wrapped = await sandbox.wrapWithSandbox(
+			withCommandEnv(command, confinement),
+			HELPER_SHELL,
+			undefined,
+			signal,
+			{
+				commandId,
+				commandText: command,
+			},
+		);
 		return await new Promise((resolve, reject) => {
 			const { HOME, PATH, TMPDIR } = process.env;
 			const child = spawn(HELPER_SHELL, ["-c", wrapped], { cwd, env: { HOME, PATH, TMPDIR, LC_ALL: "C" }, signal });
@@ -299,17 +331,23 @@ export function wrapExec(exec: Exec, shellPath: () => string | undefined): Exec 
 	state.set({ ...state.get(), bashWrapLoaded: true });
 	const reapingExec = reapDescendantsOfSimpleCommand(exec);
 	return async (command, cwd, options) => {
-		const { status, engine: sandbox } = state.get();
+		const { status, engine: sandbox, confinement } = state.get();
 		if (status.kind === "off") return exec(command, cwd, options);
 		if (status.kind === "unavailable" || !sandbox) {
 			const reason = status.kind === "unavailable" ? status.reason : "it has not started";
 			throw new Error(`The sandbox is on but cannot run: ${reason}`);
 		}
 		const commandId = randomUUID();
-		const wrapped = await sandbox.wrapWithSandbox(command, shellPath(), undefined, options.signal, {
-			commandId,
-			commandText: command,
-		});
+		const wrapped = await sandbox.wrapWithSandbox(
+			withCommandEnv(command, confinement),
+			shellPath(),
+			undefined,
+			options.signal,
+			{
+				commandId,
+				commandText: command,
+			},
+		);
 		try {
 			return await reapingExec(wrapped, cwd, options);
 		} finally {
