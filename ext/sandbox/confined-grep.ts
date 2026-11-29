@@ -55,10 +55,12 @@ export function createConfinedGrep(
 					throw new Error(`Path not found: ${requested}`);
 				});
 			const bundled = join(getAgentDir(), "bin", process.platform === "win32" ? "rg.exe" : "rg");
-			const rg = await access(bundled, constants.X_OK).then(
-				() => bundled,
-				() => "rg",
-			);
+			let rg = "rg";
+			try {
+				const executable = readablePath(bundled);
+				await access(executable, constants.X_OK);
+				rg = executable;
+			} catch {}
 			const contextLines = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
 			const matchLimit = Math.max(1, Math.floor(limit ?? 100));
 			const args = ["--no-config", "--no-messages", "--json", "--line-number", "--color=never", "--hidden"];

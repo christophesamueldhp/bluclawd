@@ -218,6 +218,24 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		expect(existsSync(join(real.agentDir, "bluclawd", "run-tmp", recordOf(real, "writer").runId))).toBe(false);
 	});
 
+	it("searches the run's files when pi's private tool directory is unreadable", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		mkdirSync(join(real.agentDir, "bin"));
+		writeFileSync(join(real.agentDir, "bin/rg"), "#!/bin/sh\nexit 127\n", { mode: 0o700 });
+		const agent = { name: "searcher", description: "Search files", instructions: "Search files", tools: ["grep"] };
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), defaultTools: ["+grep"] }));
+		real.script("main", [
+			{ tool: "subagent", args: { agent, name: "searcher", task: "Find the word one." } },
+			{ text: "Done." },
+		]);
+		real.script("searcher", [{ tool: "grep", args: { pattern: "^one$" } }, { text: "Done." }]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(toolResults(real.requests("searcher")[1])).toEqual(["a.txt:1: one"]);
+	});
+
 	it("carries a terminal session release into the next run's file tools and shell", async () => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
