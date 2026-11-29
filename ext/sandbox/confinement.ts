@@ -59,7 +59,7 @@ export function createConfinement({
 		credentialPaths: [...ownServerDirs, ...ownAgentDirs.flatMap(agentCredentialPaths)],
 		credentialFiles: settings.credentialFiles,
 		denyRules,
-		protectedPaths: protectedProjectWritePaths(cwd, home, settings.allowWrite, releases),
+		protectedPaths: protectedProjectWritePaths({ cwd, home, globalAllowWrite: settings.allowWrite, releases }),
 		profile,
 		defaultSecret: secrets.targetFor,
 	});

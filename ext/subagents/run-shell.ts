@@ -96,7 +96,7 @@ export function createRunShell(
 		ownAgentDirs: [],
 		releases:
 			releases ??
-			Array.from(releasedProjectPaths(cwd, home, on?.allowWrite ?? []), (name) => ({
+			Array.from(releasedProjectPaths({ cwd, home, globalAllowWrite: on?.allowWrite ?? [] }), (name) => ({
 				kind: "protected",
 				name,
 			})),

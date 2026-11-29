@@ -4,6 +4,8 @@ Revises ADR-0003 (one level of delegation, no quotas), ADR-0013 (a run loads a f
 
 The user chose to follow Claude Code: a run is confined exactly as far as its orchestrator is. bluclawd was stricter than all three agents compared, which confine a subagent only through its parent. That strictness cost runs every host resource their orchestrator could use, and the user preferred one switch for the whole tree.
 
+[ADR-0016](0016-the-sandbox-confines-file-tools.md) governs run confinement until spec 3 implements this decision.
+
 ## Decisions
 
 - **The sandbox follows the orchestrator.** With its orchestrator's sandbox on, a run's commands and file tools are confined as they are today, narrowed to its workspace. With it off, a run is not confined by the OS, its shell keeps the environment, and only deny rules and the role's tools apply. Its processes are then ended by the best-effort reaper of ADR-0001; one that cannot be confirmed ended makes the run report "uncertain" without holding up a Stop. A run is never wider than its orchestrator.

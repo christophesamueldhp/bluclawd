@@ -1,21 +1,21 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import {
 	createGrepToolDefinition,
 	DEFAULT_MAX_BYTES,
 	formatSize,
 	type GrepToolDetails,
-	getAgentDir,
 	truncateHead,
 	truncateLine,
 } from "@earendil-works/pi-coding-agent";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
-import { createGitignoreFilter, inGitWorktree } from "./gitignore.ts";
+import { createSearchIgnoreFilter, inGitWorktree } from "./gitignore.ts";
 import type { runSandboxCommand } from "./runtime.ts";
 import { searchToolText } from "./search-settings.ts";
 
 type GrepDefinition = ReturnType<typeof createGrepToolDefinition>;
+const piToolsManager = new URL("./utils/tools-manager.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href;
 type RgEvent = { kind: "summary" } | { kind: "match" | "context"; file: string; number: number; text: string };
 const noMatches: Awaited<ReturnType<GrepDefinition["execute"]>> = {
 	content: [{ type: "text", text: "No matches found" }],
@@ -69,15 +69,21 @@ export function createSearchGrep({
 				.catch(() => {
 					throw new Error(`Path not found: ${requested}`);
 				});
-			const ignored = respectGitignore ? createGitignoreFilter(canRead) : undefined;
+			const ignored = respectGitignore ? createSearchIgnoreFilter(canRead, [".gitignore"]) : undefined;
 			if (ignored?.(requested, isDirectory)) return noMatches;
-			const bundled = join(getAgentDir(), "bin", process.platform === "win32" ? "rg.exe" : "rg");
-			let rg = "rg";
-			try {
-				const executable = readablePath(bundled);
-				await access(executable, constants.X_OK);
-				rg = executable;
-			} catch {}
+			const { ensureTool }: { ensureTool(tool: "rg"): Promise<string | undefined> } = await import(piToolsManager);
+			const provisioned = await ensureTool("rg");
+			if (!provisioned) throw new Error("ripgrep (rg) is not available");
+			let rg = provisioned;
+			if (isAbsolute(provisioned)) {
+				try {
+					const executable = readablePath(provisioned);
+					await access(executable, constants.X_OK);
+					rg = executable;
+				} catch {
+					rg = "rg";
+				}
+			}
 			const contextLines = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
 			const matchLimit = Math.max(1, Math.floor(limit ?? 100));
 			const args = ["--no-config", "--no-messages", "--json", "--line-number", "--color=never", "--hidden"];

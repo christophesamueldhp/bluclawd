@@ -116,7 +116,7 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 		expect(w).toHaveLength(5);
 		expect(systemPrompt(w[0])).toMatch(/You work in an isolated Git worktree, .*You have no shell/s);
 		expect(lastToolResult(w[1])?.text).toBe("untracked\n");
-		expect(lastToolResult(w[2])?.text).toMatch(/ENOENT|not found|No such file/i);
+		expect(lastToolResult(w[2])?.text).toMatch(/Sandbox refused to read .*: default secret\./);
 		expect(JSON.stringify(w)).not.toContain("SECRET");
 
 		const report = lastToolResult(main[1])?.text;
