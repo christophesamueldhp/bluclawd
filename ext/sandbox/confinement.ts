@@ -13,6 +13,7 @@ import {
 import { agentDirs, ownAndDefaultServerDirs, realPathOfExistingPrefix, type SandboxSettings } from "./config.ts";
 import { createConfinedGrep } from "./confined-grep.ts";
 import { agentCredentialPaths, protectedProjectWritePaths, runtimeConfig } from "./confinement-config.ts";
+import { defaultSecrets } from "./default-secrets.ts";
 import { createFilePolicy } from "./file-policy.ts";
 import { runSandboxCommand } from "./runtime.ts";
 
@@ -37,6 +38,7 @@ export function createConfinement({
 }) {
 	const config = runtimeConfig(settings, denyRules, cwd, home, tmp, ownServerDirs, ownAgentDirs);
 	const profile = settings.profile?.kind ?? "workspace";
+	const secrets = defaultSecrets(cwd, home, settings.defaultSecrets !== false && config.filesystem.disabled !== true);
 	const checkPath = createFilePolicy({
 		config,
 		cwd,
@@ -46,6 +48,7 @@ export function createConfinement({
 		denyRules,
 		protectedPaths: protectedProjectWritePaths(cwd, home, settings.allowWrite),
 		profile,
+		defaultSecret: secrets.matches,
 	});
 	const commandEnv: Record<string, string> = {};
 	if (config.filesystem.disabled !== true && profile !== "workspace") {
@@ -56,15 +59,21 @@ export function createConfinement({
 			commandEnv.GIT_CONFIG_GLOBAL = checkPath("read", xdgGitConfig) ? "/dev/null" : xdgGitConfig;
 		}
 	}
-	const readablePath = (path: string) => {
+	const readablePath = (path: string, access: "read" | "list" = "read") => {
 		const resolved = realPathOfExistingPrefix(path);
-		const reason = checkPath("read", path, resolved);
+		const reason = checkPath(access, path, resolved);
 		if (reason) throw new Error(`Sandbox refused to read ${path}: ${reason}.`);
 		return resolved;
 	};
 	const exists = (path: string) => existsSync(readablePath(path));
 	const find = createFindToolDefinition(cwd);
 	const writeFile = async (path: string, content: string, createParents: boolean) => {
+		if (config.filesystem.disabled !== true) {
+			const resolved = realPathOfExistingPrefix(path);
+			if (secrets.matches(path) || secrets.matches(resolved)) {
+				throw new Error(`Sandbox refused to write ${path}: default secret.`);
+			}
+		}
 		const result = await runSandboxCommand(
 			["/bin/sh", "-c", WRITE_HELPER, "bluclawd-write", path, createParents ? dirname(path) : ""],
 			cwd,
@@ -87,6 +96,7 @@ export function createConfinement({
 		checkPath,
 		profile,
 		commandEnv,
+		commandFilesystem: secrets.commandFilesystem,
 		fileTools: {
 			grep: createConfinedGrep(cwd, readablePath),
 			read: createReadToolDefinition(cwd, {
@@ -109,9 +119,12 @@ export function createConfinement({
 			ls: createLsToolDefinition(cwd, {
 				operations: {
 					exists,
-					stat: (path) => stat(readablePath(path)),
+					stat: (path) => stat(readablePath(path, "list")),
 					async readdir(path) {
-						return (await readdir(readablePath(path))).filter((name) => !checkPath("read", join(path, name)));
+						const entries = await readdir(readablePath(path), { withFileTypes: true });
+						return entries
+							.filter((entry) => !checkPath(entry.isFile() ? "list" : "read", join(path, entry.name)))
+							.map((entry) => entry.name);
 					},
 				},
 			}),
@@ -133,7 +146,10 @@ export function createConfinement({
 									signal?.throwIfAborted();
 									for (const entry of await readdir(readablePath(join(root, dir)), { withFileTypes: true })) {
 										const path = join(dir, entry.name);
-										if (ignore.some((glob) => matchesGlob(path, glob)) || checkPath("read", join(root, path)))
+										if (
+											ignore.some((glob) => matchesGlob(path, glob)) ||
+											checkPath(entry.isFile() ? "list" : "read", join(root, path))
+										)
 											continue;
 										const candidate = absolute ? join(root, path) : matchPath ? path : basename(path);
 										if (matchesGlob(folded ? candidate.toLowerCase() : candidate, match)) {

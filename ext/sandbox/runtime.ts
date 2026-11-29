@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
+import { namesCredential } from "../_shared/credential-env.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import type { BackgroundExec } from "../background-bash/background-bash.ts";
 import {
@@ -32,7 +33,7 @@ export interface SandboxEngine {
 	wrapWithSandbox(
 		command: string,
 		binShell: string | undefined,
-		customConfig: undefined,
+		customConfig: Partial<SandboxRuntimeConfig> | undefined,
 		signal: AbortSignal | undefined,
 		options: { commandId: string; commandText: string },
 	): Promise<string>;
@@ -46,7 +47,10 @@ export type SandboxStatus =
 	| { kind: "ready"; filesystemDisabled?: true }
 	| { kind: "unavailable"; reason: string; policyInvalid?: true };
 
-type ActiveConfinement = Pick<ReturnType<typeof createConfinement>, "checkPath" | "profile" | "commandEnv">;
+type ActiveConfinement = Pick<
+	ReturnType<typeof createConfinement>,
+	"checkPath" | "profile" | "commandEnv" | "commandFilesystem"
+>;
 
 const state = sharedRef<{
 	status: SandboxStatus;
@@ -56,6 +60,10 @@ const state = sharedRef<{
 	bashWrapLoaded: boolean;
 	ask: AskNetwork;
 	queue: Promise<unknown>;
+	commandPolicy?: {
+		config: SandboxRuntimeConfig;
+		platform: NodeJS.Platform;
+	};
 }>("sandbox", {
 	status: { kind: "off" },
 	initialized: false,
@@ -218,7 +226,7 @@ async function start(
 		}
 		const globRefusal = linuxGlobRefusal(sandbox.getLinuxGlobPatternWarnings());
 		if (globRefusal) return markSandboxUnavailable(globRefusal);
-		state.set({ ...state.get(), confinement });
+		state.set({ ...state.get(), confinement, commandPolicy: { config: checked, platform } });
 		return setStatus(checked.filesystem.disabled ? { kind: "ready", filesystemDisabled: true } : { kind: "ready" });
 	} catch (error) {
 		return markSandboxUnavailable(error instanceof Error ? error.message : String(error));
@@ -236,7 +244,13 @@ export function resetBashWrapOnLoad(): void {
 export function stopSandbox(): Promise<void> {
 	return serialized(async () => {
 		const { initialized, engine: sandbox } = state.get();
-		state.set({ ...state.get(), status: { kind: "off" }, initialized: false, confinement: undefined });
+		state.set({
+			...state.get(),
+			status: { kind: "off" },
+			initialized: false,
+			confinement: undefined,
+			commandPolicy: undefined,
+		});
 		if (initialized && sandbox) await sandbox.reset();
 	});
 }
@@ -248,6 +262,30 @@ function withCommandEnv(command: string, confinement: ActiveConfinement | undefi
 	const entries = Object.entries(confinement?.commandEnv ?? {});
 	if (entries.length === 0) return command;
 	return `export ${entries.map(([key, value]) => `${key}=${quoteArgument(value)}`).join(" ")}\n${command}`;
+}
+
+function commandConfig(signal?: AbortSignal, env?: NodeJS.ProcessEnv): Partial<SandboxRuntimeConfig> | undefined {
+	const { commandPolicy, confinement } = state.get();
+	if (!commandPolicy) return undefined;
+	const { config, platform } = commandPolicy;
+	const override: Partial<SandboxRuntimeConfig> = {};
+	const filesystem = confinement?.commandFilesystem(config.filesystem, platform, signal);
+	if (filesystem && filesystem !== config.filesystem) override.filesystem = filesystem;
+	if (env) {
+		const configured = config.credentials?.envVars ?? [];
+		const maskedNames = configured.filter(({ mode }) => mode === "mask").map(({ name }) => name);
+		const denied = new Set([...Object.keys(env), ...maskedNames].filter(namesCredential));
+		if (denied.size > 0) {
+			override.credentials = {
+				...config.credentials,
+				envVars: [
+					...configured.filter(({ name }) => !denied.has(name)),
+					...Array.from(denied, (name) => ({ name, mode: "deny" as const })),
+				],
+			};
+		}
+	}
+	return Object.keys(override).length > 0 ? override : undefined;
 }
 
 export async function runSandboxCommand(
@@ -268,7 +306,7 @@ export async function runSandboxCommand(
 		const wrapped = await sandbox.wrapWithSandbox(
 			withCommandEnv(command, confinement),
 			HELPER_SHELL,
-			undefined,
+			commandConfig(signal),
 			signal,
 			{
 				commandId,
@@ -338,17 +376,14 @@ export function wrapExec(exec: Exec, shellPath: () => string | undefined): Exec 
 			throw new Error(`The sandbox is on but cannot run: ${reason}`);
 		}
 		const commandId = randomUUID();
-		const wrapped = await sandbox.wrapWithSandbox(
-			withCommandEnv(command, confinement),
-			shellPath(),
-			undefined,
-			options.signal,
-			{
-				commandId,
-				commandText: command,
-			},
-		);
 		try {
+			const wrapped = await sandbox.wrapWithSandbox(
+				withCommandEnv(command, confinement),
+				shellPath(),
+				commandConfig(options.signal, options.env ?? process.env),
+				options.signal,
+				{ commandId, commandText: command },
+			);
 			return await reapingExec(wrapped, cwd, options);
 		} finally {
 			const blocked = sandbox.annotateStderrWithSandboxFailures(commandId, "").trim();

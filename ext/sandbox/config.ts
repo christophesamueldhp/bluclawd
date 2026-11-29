@@ -21,6 +21,7 @@ export interface SandboxSettings {
 	denyWrite: string[];
 	denyUnixSockets: string[];
 	credentialFiles: unknown[];
+	defaultSecrets?: boolean;
 	written: Record<string, unknown>;
 }
 
@@ -108,6 +109,9 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	if (!isPlainObject(network)) return { kind: "invalid", reason: "sandbox.network is not an object" };
 	if (!isPlainObject(filesystem)) return { kind: "invalid", reason: "sandbox.filesystem is not an object" };
 	if (!isPlainObject(credentials)) return { kind: "invalid", reason: "sandbox.credentials is not an object" };
+	if (value.defaultSecrets !== undefined && typeof value.defaultSecrets !== "boolean") {
+		return { kind: "invalid", reason: "sandbox.defaultSecrets is not true or false" };
+	}
 	const credentialFiles = credentials.files === undefined ? [] : credentials.files;
 	if (!Array.isArray(credentialFiles)) return { kind: "invalid", reason: "sandbox.credentials.files is not a list" };
 	const lists = {
@@ -120,7 +124,7 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	for (const list of Object.values(lists)) {
 		if (typeof list === "string") return { kind: "invalid", reason: list };
 	}
-	const { enabled, profile: _profile, custom: _custom, ...written } = value;
+	const { enabled, profile: _profile, custom: _custom, defaultSecrets, ...written } = value;
 	return enabled === true
 		? {
 				kind: "on",
@@ -128,6 +132,7 @@ export function parseSandbox(value: unknown): SandboxSetting {
 					...(lists as Omit<SandboxSettings, "profile" | "credentialFiles" | "written">),
 					...(value.profile === undefined ? {} : { profile }),
 					credentialFiles,
+					...(defaultSecrets !== undefined && { defaultSecrets }),
 					written,
 				},
 			}
