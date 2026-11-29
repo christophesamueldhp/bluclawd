@@ -38,7 +38,7 @@ What bluclawd adds before it hands the config to `srt`:
 | `filesystem.denyRead` | Plus every `Read(<path>)` deny rule |
 | `filesystem.denyWrite` | Plus every `Edit(<path>)` and `Write(<path>)` deny rule, protected project paths, and pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) by every spelling through its symlinks. `allowWrite` cannot reopen the agent directory. On Linux a symlink on the way that lies in a writable path can still be swapped |
 | `filesystem.allowWrite` | Extra writable paths in the `workspace` profile |
-| `filesystem.releaseMandatoryWriteDenies` | Derived from exact global `allowWrite` entries |
+| `filesystem.releaseMandatoryWriteDenies` | Derived from protected path releases and exact global `allowWrite` entries |
 | Everything else | Sent as written |
 
 `network.allowedDomains`, `network.denyUnixSockets` and the three `filesystem` lists take strings
@@ -57,7 +57,7 @@ relative path against pi's own working directory.
 - `/sandbox profile read-only|workspace|custom` saves `sandbox.profile` globally after the agent is idle.
   If the sandbox is on, the new profile applies to subsequent tool calls. `/sandbox on` uses the last
   profile you chose and defaults to `workspace`.
-- `/sandbox status`: show the current runtime state and any startup failure, without writing settings.
+- `/sandbox status`: show the runtime state, startup failures, and releases in effect.
 
 Configure domains, filesystem rules and credentials in `settings.json`. The sandbox applies the built-in
 protections even with empty lists. Unreadable
@@ -110,6 +110,22 @@ orchestrator's write policy. In `read-only` the run's changes wait for a later I
 does not know, such as `credential` instead of `credentials`, leaves the sandbox
 unavailable. Pi names the key and refuses the model's shell and file tools. It also refuses these
 tools if the settings or deny lists needed to build the policy cannot be read.
+
+### Releases
+
+Use `/sandbox allow <path>` in the terminal to release one protected project path or one default
+secret path. Use the path named by the refusal. For example, `/sandbox allow ~/.config/gh` opens
+the GitHub CLI configuration directory. Use `/sandbox allow env GH_TOKEN` to pass that variable
+to sandboxed commands. Pi's saved credentials, bluclawd's saved accounts, and `EXA_API_KEY` stay
+blocked. Network rules, explicit denies, and the profile's read and write limits still apply.
+
+The release lasts for the current session by default. Add `--folder` to save it in the global
+`sandbox.releases` settings under the current folder's real path. That scope covers the folder
+and its subfolders. Project settings cannot grant releases.
+
+Use `/sandbox revoke <path>` or `/sandbox revoke env GH_TOKEN` to remove a session release.
+Add `--folder` to remove the nearest matching folder release. Changes apply when the agent is
+idle, starting with the next command. Existing background jobs keep the policy they started with.
 
 ## Network
 
@@ -196,14 +212,15 @@ File deny rules in `permissions.deny` follow the [permissions syntax](../README.
 
 bluclawd protects `.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`, `.idea/`,
 `.claude/` and `.mcp.json` in the working directory before those paths exist. A run's shell
-uses its worktree as the working directory. Name a protected path exactly in the global
-`allowWrite` list to release it for shells and the main session's `write` and `edit` tools. An entry
+uses its worktree as the working directory. Use `/sandbox allow .vscode` to release that path
+for the shell and file tools. You can also name a protected path exactly in the global
+`allowWrite` list to release it. An entry
 for `.` or a file within a protected directory leaves that protection in place. Use `.claude`
 to release the whole directory, including settings, commands and agents. Entries for
 `.claude/commands` or `.claude/agents` alone leave the parent directory protected.
 
 Remove the old `allowGitConfig` key from existing settings. To release `.git/config`,
-add it to `allowWrite`. The private runtime's
+run `/sandbox allow .git/config` or add it to `allowWrite`. The private runtime's
 `releaseMandatoryWriteDenies` list is derived by bluclawd and also applies to matching names
 below the working directory. The profile's writable directories, explicit write denies and the
 run shell's Git protections still apply. The runtime always denies writes to shell startup files

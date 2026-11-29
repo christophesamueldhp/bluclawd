@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
@@ -142,7 +142,11 @@ describe("the extension", () => {
 
 	type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
 
-	function load(settings: Record<string, unknown>, registerTool?: (tool: RegisteredTool) => void) {
+	function load(
+		settings: Record<string, unknown>,
+		registerTool?: (tool: RegisteredTool) => void,
+		mode: ExtensionToolContext["mode"] = "tui",
+	) {
 		writeFileSync(join(getAgentDir(), "settings.json"), JSON.stringify(settings));
 		const handlers: Record<string, (event: any, ctx: any) => Promise<any>> = {};
 		const notes: string[] = [];
@@ -161,6 +165,7 @@ describe("the extension", () => {
 		const ctx = {
 			cwd: dir,
 			hasUI: true,
+			mode,
 			isProjectTrusted: () => true,
 			waitForIdle: vi.fn(async () => {}),
 			ui: {
@@ -208,6 +213,108 @@ describe("the extension", () => {
 			},
 		};
 	}
+
+	it("releases a default secret for the session and protects it again in a new session", async () => {
+		const path = join(home, ".config", "gh", "hosts.yml");
+		mkdirSync(join(home, ".config", "gh"), { recursive: true });
+		writeFileSync(path, "github fixture");
+		const { start, command, execute } = loadFileTools({ sandbox: { enabled: true } });
+		await start();
+		const read = () => execute("read", { path });
+		await expect(read()).rejects.toThrow("default secret");
+		await command("allow ~/.config/gh");
+		await expect(read()).resolves.toMatchObject({ content: [{ type: "text", text: "github fixture" }] });
+		await start("new");
+		await expect(read()).rejects.toThrow("/sandbox allow ~/.config/gh");
+	});
+
+	it("inherits a folder release through the real project path and revokes either scope", async () => {
+		const settings = { sandbox: { enabled: true } };
+		const ssh = join(home, ".ssh");
+		const secret = join(ssh, "id_ed25519");
+		const subfolder = join(dir, "subfolder");
+		const alias = join(home, "project link");
+		mkdirSync(ssh);
+		mkdirSync(subfolder);
+		symlinkSync(dir, alias);
+		writeFileSync(secret, "ssh fixture");
+		writeFileSync(join(subfolder, ".env"), "project fixture");
+		const first = loadFileTools(settings);
+		first.ctx.cwd = alias;
+		await first.start();
+		await first.command("allow ~/.ssh");
+		await first.command("allow ~/.ssh --folder");
+		await first.command("allow subfolder/.env --folder");
+		await first.command("status");
+		expect(first.notes.at(-1)).toContain("~/.ssh (session)");
+		expect(first.notes.at(-1)).toContain(`~/.ssh (folder: ${realpathSync(dir)})`);
+		await first.command("revoke ~/.ssh");
+		await first.command("status");
+		expect(first.notes.at(-1)).not.toContain("~/.ssh (session)");
+
+		const saved = JSON.parse(readFileSync(join(getAgentDir(), "settings.json"), "utf8"));
+		expect(saved.sandbox.releases).toEqual({
+			[realpathSync(dir)]: [
+				{ kind: "home-secret", name: ".ssh" },
+				{ kind: "project-secret", path: "subfolder/.env" },
+			],
+		});
+		const nested = loadFileTools(saved);
+		nested.ctx.cwd = subfolder;
+		await nested.start();
+		await expect(nested.execute("read", { path: secret })).resolves.toMatchObject({
+			content: [{ type: "text", text: "ssh fixture" }],
+		});
+		await expect(nested.execute("read", { path: ".env" })).resolves.toMatchObject({
+			content: [{ type: "text", text: "project fixture" }],
+		});
+		await nested.command("revoke ~/.ssh --folder");
+		await expect(nested.execute("read", { path: secret })).rejects.toThrow("/sandbox allow ~/.ssh");
+		await nested.command("status");
+		expect(nested.notes.at(-1)).not.toContain("~/.ssh");
+
+		const other = loadFileTools(saved);
+		other.ctx.cwd = home;
+		await other.start();
+		await expect(other.execute("read", { path: secret })).rejects.toThrow("/sandbox allow ~/.ssh");
+	});
+
+	it("ignores project releases and refuses invalid paths and commands without a terminal UI", async () => {
+		const settingsPath = join(dir, ".pi", "settings.json");
+		mkdirSync(join(dir, ".pi"));
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				sandbox: { releases: { [realpathSync(dir)]: [{ kind: "project-secret", path: ".env" }] } },
+			}),
+		);
+		writeFileSync(join(dir, ".env"), "project fixture");
+		const { start, command, ctx, execute, notes } = loadFileTools({ sandbox: { enabled: true } });
+		await start();
+		await command("allow /etc");
+		expect(notes.at(-1)).toContain("sandbox.filesystem.allowWrite or sandbox.filesystem.denyRead");
+		for (const path of [".claude/commands", ".claude/agents"]) {
+			await command(`allow ${path}`);
+			expect(notes.at(-1)).toContain(".claude is released as one unit");
+		}
+		await command("allow env EXA_API_KEY");
+		expect(notes.at(-1)).toContain("EXA_API_KEY is always withheld");
+		ctx.mode = "rpc";
+		await command("allow .env");
+		expect(notes.at(-1)).toContain("only be changed in the terminal");
+		await expect(execute("read", { path: ".env" })).rejects.toThrow("/sandbox allow .env");
+	});
+
+	it("fails closed when a global release cannot be parsed", async () => {
+		const { start, call, execute } = loadFileTools({
+			sandbox: { enabled: true, releases: { [realpathSync(dir)]: ["/etc"] } },
+		});
+		await start();
+		await expect(execute("ls", {})).rejects.toThrow(
+			"sandbox.releases must map real folder paths to lists of valid releases",
+		);
+		expect(await call("bash")).toMatchObject({ block: true });
+	});
 
 	it("saves a profile at idle and uses it after restart when the sandbox is turned on", async () => {
 		const settingsPath = join(getAgentDir(), "settings.json");
@@ -425,7 +532,7 @@ describe("the extension", () => {
 	it("rejects unknown actions and completes known subcommands", async () => {
 		const { command, commands, notes, ctx } = load({});
 		await command("oops");
-		expect(notes).toEqual(["Usage: /sandbox [on|off|status] or /sandbox profile <read-only|workspace|custom>"]);
+		expect(notes).toEqual([expect.stringContaining("/sandbox <allow|revoke> <path|env NAME> [--folder]")]);
 		expect(ctx.waitForIdle).not.toHaveBeenCalled();
 		expect(commands.sandbox.getArgumentCompletions("o")).toEqual([
 			{ value: "on", label: "on" },

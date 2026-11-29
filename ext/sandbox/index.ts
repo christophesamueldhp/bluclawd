@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	CONFIG_DIR_NAME,
@@ -29,7 +29,17 @@ import {
 	saveSandboxSettings,
 } from "./config.ts";
 import { createConfinement } from "./confinement.ts";
+import { releasedProjectPaths } from "./confinement-config.ts";
 import { prepareReaper } from "./reaper.ts";
+import {
+	parseFolderReleases,
+	parseRelease,
+	parseReleaseCommand,
+	releaseTarget,
+	type SandboxRelease,
+	saveFolderRelease,
+	scopedFolderReleases,
+} from "./releases.ts";
 import {
 	type AskNetwork,
 	forgetAllowedHosts,
@@ -46,9 +56,11 @@ import {
 const runtimeTools = new Set(["bash", "monitor", "write", "edit", "grep"]);
 const policyOnlyTools = new Set(["read", "ls", "find"]);
 const filesystemDisabledNotice = "Filesystem protection is off for all tools (sandbox.filesystem.disabled).";
-const sandboxUsage = "Usage: /sandbox [on|off|status] or /sandbox profile <read-only|workspace|custom>";
+const sandboxUsage =
+	"Usage: /sandbox [on|off|status], /sandbox profile <read-only|workspace|custom>, or /sandbox <allow|revoke> <path|env NAME> [--folder]";
 type FilePolicy = ReturnType<typeof createConfinement>;
 const sessionTemp = sharedRef<string | undefined>("sandbox-session-temp", undefined);
+const sessionReleases = sharedRef<readonly SandboxRelease[]>("sandbox-session-releases", []);
 
 function restrictedTemp(): string {
 	const existing = sessionTemp.get();
@@ -116,6 +128,8 @@ function factory(pi: ExtensionAPI): void {
 	let globalSettingsUnreadable = false;
 	let registered = false;
 	let filePolicy: FilePolicy | undefined;
+	let folderReleases: ReturnType<typeof scopedFolderReleases> = [];
+	let globalWriteReleases: string[] = [];
 	const asker = networkAsker(() => ctx);
 
 	function registerFileTools(cwd: string) {
@@ -173,6 +187,8 @@ function factory(pi: ExtensionAPI): void {
 	async function applySettings(startCtx: ExtensionContext, startEvent?: SessionStartEvent): Promise<void> {
 		ctx = startCtx;
 		filePolicy = undefined;
+		folderReleases = [];
+		globalWriteReleases = [];
 		asker.forget();
 		try {
 			const { settings: sm, errors } = startEvent ? startupSettings(startEvent, startCtx) : readSettings(startCtx);
@@ -182,11 +198,18 @@ function factory(pi: ExtensionAPI): void {
 				throw new Error(`${globalError.path ?? "global settings"} could not be read or parsed`);
 			}
 			const setting = globalSandboxSetting(sm);
+			if (setting.kind === "invalid") throw new Error(setting.reason);
+			const globalSettings = sm.getGlobalSettings();
+			const globalSandbox = "sandbox" in globalSettings ? globalSettings.sandbox : undefined;
+			const folderSettings =
+				globalSandbox && typeof globalSandbox === "object" && "releases" in globalSandbox
+					? globalSandbox.releases
+					: undefined;
+			folderReleases = scopedFolderReleases(parseFolderReleases(folderSettings), startCtx.cwd);
 			if (setting.kind === "off") {
 				await stopSandbox();
 				return;
 			}
-			if (setting.kind === "invalid") throw new Error(setting.reason);
 			const projectError = errors.find(({ scope }) => scope === "project");
 			if (projectError) {
 				throw new Error(`${projectError.path ?? "project settings"} could not be read or parsed`);
@@ -199,6 +222,7 @@ function factory(pi: ExtensionAPI): void {
 			const confinement = createConfinement({
 				settings: setting.settings,
 				denyRules: denyRules(sm),
+				releases: [...sessionReleases.get(), ...folderReleases.map(({ release }) => release)],
 				workspace: {
 					cwd: startCtx.cwd,
 					tmp:
@@ -209,6 +233,7 @@ function factory(pi: ExtensionAPI): void {
 			});
 			const status = await startConfinement(confinement, asker.ask);
 			if (status.kind !== "unavailable" || !status.policyInvalid) filePolicy = confinement;
+			globalWriteReleases = [...releasedProjectPaths(startCtx.cwd, homedir(), setting.settings.allowWrite)];
 			registerFileTools(startCtx.cwd);
 			notifyUnavailable(startCtx, status, filePolicy);
 			const problem = status.kind === "ready" ? await prepareReaper() : undefined;
@@ -224,12 +249,15 @@ function factory(pi: ExtensionAPI): void {
 		}
 	}
 
-	pi.on("session_start", async (event, startCtx) => applySettings(startCtx, event));
+	pi.on("session_start", async (event, startCtx) => {
+		if (event.reason !== "reload") sessionReleases.set([]);
+		await applySettings(startCtx, event);
+	});
 
 	pi.registerCommand("sandbox", {
 		description: sandboxUsage,
 		getArgumentCompletions: (prefix) =>
-			["on", "off", "status", ...SANDBOX_PROFILES.map((name) => `profile ${name}`)]
+			["on", "off", "status", "allow", "revoke", ...SANDBOX_PROFILES.map((name) => `profile ${name}`)]
 				.filter((value) => value.startsWith(prefix))
 				.map((value) => ({ value, label: value })),
 		handler: async (args, commandCtx) => {
@@ -241,6 +269,54 @@ function factory(pi: ExtensionAPI): void {
 				action = choice === "Turn on" ? "on" : choice === "Turn off" ? "off" : "status";
 			}
 			if (!action) action = "status";
+			const releaseCommand = parseReleaseCommand(action);
+			if (releaseCommand) {
+				if (commandCtx.mode !== "tui") {
+					commandCtx.ui.notify("Sandbox releases can only be changed in the terminal.", "warning");
+					return;
+				}
+				try {
+					const { allow, folderScope } = releaseCommand;
+					const release = parseRelease(releaseCommand.target, commandCtx.cwd, homedir());
+					const target = releaseTarget(release);
+					await commandCtx.waitForIdle();
+					if (folderScope) {
+						const folder = realPathOfExistingPrefix(commandCtx.cwd);
+						const inherited = allow
+							? undefined
+							: folderReleases
+									.filter((entry) => releaseTarget(entry.release) === target)
+									.sort((a, b) => b.folder.length - a.folder.length)[0];
+						if (!allow && !inherited) {
+							commandCtx.ui.notify(`No folder release for ${target}.`, "info");
+							return;
+						}
+						saveFolderRelease({
+							folder: inherited?.folder ?? folder,
+							release: inherited?.stored ?? release,
+							allow,
+						});
+					} else {
+						const previous = sessionReleases.get();
+						const remaining = previous.filter((entry) => releaseTarget(entry) !== target);
+						if (!allow && remaining.length === previous.length) {
+							commandCtx.ui.notify(`No session release for ${target}.`, "info");
+							return;
+						}
+						sessionReleases.set(allow ? [...remaining, release] : remaining);
+					}
+					await applySettings(commandCtx);
+					if (sandboxStatus().kind !== "unavailable") {
+						commandCtx.ui.notify(
+							`${allow ? "Released" : "Revoked"} ${target} ${folderScope ? "for the folder" : "for this session"}.`,
+							"info",
+						);
+					}
+				} catch (error) {
+					commandCtx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+				}
+				return;
+			}
 			const profile = action.startsWith("profile ") ? action.slice("profile ".length).trim() : undefined;
 			const update = isSandboxProfileName(profile)
 				? { profile }
@@ -265,13 +341,22 @@ function factory(pi: ExtensionAPI): void {
 				await applySettings(commandCtx);
 			}
 			const status = sandboxStatus();
+			const releases = [
+				...sessionReleases.get().map((release) => `${releaseTarget(release)} (session)`),
+				...folderReleases.map(({ folder, release }) => `${releaseTarget(release)} (folder: ${folder})`),
+				...globalWriteReleases.map((name) => `${name} (global allowWrite)`),
+			];
+			const releaseStatus = releases.length ? ` Releases: ${releases.join(", ")}.` : "";
 			if (status.kind === "unavailable") {
-				if (action === "status") notifyUnavailable(commandCtx, status, filePolicy);
+				if (action === "status") {
+					notifyUnavailable(commandCtx, status, filePolicy);
+					if (releaseStatus) commandCtx.ui.notify(releaseStatus.trim(), "info");
+				}
 				return;
 			}
 			const profileName = status.kind === "ready" ? filePolicy?.profile : profile;
 			commandCtx.ui.notify(
-				`Sandbox: ${status.kind === "ready" ? "on" : "off"}.${profileName ? ` Profile: ${profileName}.` : ""}${status.kind === "ready" && status.filesystemDisabled ? ` ${filesystemDisabledNotice}` : ""}${status.kind === "ready" && !sandboxWraps() ? " Enable bluclawd's background-bash extension; bash is blocked without it." : ""}${update ? " Saved globally. Restart existing background jobs; they do not change sandbox mode." : ""}`,
+				`Sandbox: ${status.kind === "ready" ? "on" : "off"}.${profileName ? ` Profile: ${profileName}.` : ""}${status.kind === "ready" && status.filesystemDisabled ? ` ${filesystemDisabledNotice}` : ""}${status.kind === "ready" && !sandboxWraps() ? " Enable bluclawd's background-bash extension; bash is blocked without it." : ""}${update ? " Saved globally. Restart existing background jobs; they do not change sandbox mode." : ""}${releaseStatus}`,
 				status.kind === "ready" && status.filesystemDisabled ? "warning" : "info",
 			);
 		},
@@ -279,6 +364,7 @@ function factory(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", async (event) => {
 		if (!endsBackgroundShells(event.reason)) return;
+		sessionReleases.set([]);
 		await stopSandbox();
 		const temp = sessionTemp.get();
 		if (temp) rmSync(temp, { recursive: true, force: true });

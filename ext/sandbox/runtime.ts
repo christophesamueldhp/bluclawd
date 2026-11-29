@@ -49,7 +49,7 @@ export type SandboxStatus =
 
 type ActiveConfinement = Pick<
 	ReturnType<typeof createConfinement>,
-	"checkPath" | "profile" | "commandEnv" | "commandFilesystem"
+	"checkPath" | "profile" | "commandEnv" | "commandFilesystem" | "releasedEnv"
 >;
 
 const state = sharedRef<{
@@ -274,7 +274,11 @@ function commandConfig(signal?: AbortSignal, env?: NodeJS.ProcessEnv): Partial<S
 	if (env) {
 		const configured = config.credentials?.envVars ?? [];
 		const maskedNames = configured.filter(({ mode }) => mode === "mask").map(({ name }) => name);
-		const denied = new Set([...Object.keys(env), ...maskedNames].filter(namesCredential));
+		const denied = new Set(
+			[...Object.keys(env), ...maskedNames].filter(
+				(name) => namesCredential(name) && !confinement?.releasedEnv.has(name),
+			),
+		);
 		if (denied.size > 0) {
 			override.credentials = {
 				...config.credentials,

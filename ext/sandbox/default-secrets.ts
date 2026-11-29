@@ -1,28 +1,36 @@
-import { readdirSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { globToRegex } from "@anthropic-ai/sandbox-runtime/dist/sandbox/glob-pattern.js";
 import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import { realPathOfExistingPrefix } from "./config.ts";
+import type { SandboxRelease } from "./releases.ts";
 
 const projectPatterns = [".env*", "*.pem", "*.key"];
 const envTemplates = [".env.example", ".env.sample", ".env.template"];
-const homeSecrets = [".ssh", ".aws", ".config/gh", ".npmrc"];
+export const HOME_SECRETS = [".ssh", ".aws", ".config/gh", ".npmrc"] as const;
 const projectMatchers = projectPatterns.map((pattern) => new RegExp(globToRegex(pattern), "s"));
+
+export function projectSecretName(name: string): boolean {
+	return !envTemplates.includes(name) && projectMatchers.some((matcher) => matcher.test(name));
+}
 
 type Filesystem = SandboxRuntimeConfig["filesystem"];
 const literal = (path: string): { path: string; literal: true } => ({ path, literal: true });
 
-export function defaultSecrets(cwd: string, home: string, enabled: boolean) {
+export function defaultSecrets(cwd: string, home: string, enabled: boolean, releases: readonly SandboxRelease[]) {
 	const root = realPathOfExistingPrefix(resolve(cwd));
 	const foldCase = workingDirectoryFoldsCase(cwd);
 	const normalize = (name: string) => (foldCase ? name.toLowerCase() : name);
-	const projectSecret = (name: string) => {
-		const spelling = normalize(name);
-		return !envTemplates.includes(spelling) && projectMatchers.some((matcher) => matcher.test(spelling));
-	};
+	const projectSecret = (name: string) => projectSecretName(normalize(name));
 	const projectRoots = [...new Set([normalize(resolve(cwd)), normalize(root)])];
-	const fixedPaths = homeSecrets.map((name) => join(home, name));
+	const fixedPaths = HOME_SECRETS.filter(
+		(name) => !releases.some((release) => release.kind === "home-secret" && release.name === name),
+	).map((name) => ({ path: join(home, name), target: `~/${name}` }));
+	const releasedFiles = new Set(
+		releases.flatMap((release) => (release.kind === "project-secret" ? [release.path] : [])),
+	);
+	const releasedNames = new Set([...releasedFiles].map(normalize));
 	const projectGlob = (pattern: string) => join(root, "**", pattern);
 	const caseGlob = (pattern: string) =>
 		foldCase ? pattern.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`) : pattern;
@@ -31,26 +39,61 @@ export function defaultSecrets(cwd: string, home: string, enabled: boolean) {
 	const macAllow = envPrefixes.flatMap((prefix) =>
 		envTemplates.map((name) => projectGlob(prefix + caseGlob(name.slice(".env".length)))),
 	);
-	const fixedSpellings = fixedPaths.flatMap((path) => [normalize(path), normalize(realPathOfExistingPrefix(path))]);
-	const matches = (path: string) => {
-		if (!enabled) return false;
+	const fixedSpellings = fixedPaths.flatMap(({ path, target }) =>
+		[normalize(path), normalize(realPathOfExistingPrefix(path))].map((name) => ({ name, target })),
+	);
+	const targetFor = (path: string): string | undefined => {
+		if (!enabled) return undefined;
 		const spelling = normalize(path);
-		if (fixedSpellings.some((root) => spelling === root || spelling.startsWith(`${root}${sep}`))) return true;
-		return projectRoots.some((root) => {
+		const fixed = fixedSpellings.find(({ name }) => spelling === name || spelling.startsWith(`${name}${sep}`));
+		if (fixed) return fixed.target;
+		for (const root of projectRoots) {
 			const child = relative(root, spelling);
-			return child !== ".." && !child.startsWith(`..${sep}`) && child.split(sep).some(projectSecret);
-		});
+			if (child === ".." || child.startsWith(`..${sep}`)) continue;
+			const components = child.split(sep);
+			const index = components.findIndex(projectSecret);
+			if (index === -1) continue;
+			const parts = path.split(sep).slice(-components.length);
+			const target = parts.slice(0, index + 1).join(sep);
+			if (parts.length === index + 1 && releasedNames.has(child)) {
+				const info = lstatSync(path, { throwIfNoEntry: false });
+				if (!info || info.isFile()) continue;
+			}
+			return /\s|^"/.test(target) ? JSON.stringify(target) : target;
+		}
+		return undefined;
 	};
 
-	function commandFilesystem(filesystem: Filesystem, platform: NodeJS.Platform, signal?: AbortSignal): Filesystem {
+	function commandFilesystem(
+		filesystem: Filesystem,
+		platform: NodeJS.Platform,
+		canRead: (path: string) => boolean,
+		signal?: AbortSignal,
+	): Filesystem {
 		if (!enabled || filesystem.disabled) return filesystem;
-		const paths = fixedPaths.map(literal);
+		const paths = fixedPaths.map(({ path }) => literal(path));
 		signal?.throwIfAborted();
 		if (platform === "darwin") {
+			const released = [...releasedFiles]
+				.map((file) => join(root, file))
+				.filter((path) => {
+					const info = lstatSync(path, { throwIfNoEntry: false });
+					return (
+						(!info || info.isFile()) &&
+						normalize(realPathOfExistingPrefix(path)) === normalize(path) &&
+						canRead(path)
+					);
+				});
 			return {
 				...filesystem,
-				denyRead: [...filesystem.denyRead, ...paths, ...macDeny],
-				allowRead: [...(filesystem.allowRead ?? []), ...macAllow],
+				denyRead: [
+					...filesystem.denyRead,
+					...paths,
+					...macDeny,
+					// Seatbelt's literal allow matches descendants if a released file becomes a directory.
+					...released.map((path) => `${path.replace(/[?*[]/g, (char) => `[${char}]`)}/?*`),
+				],
+				allowRead: [...(filesystem.allowRead ?? []), ...macAllow, ...released.map(literal)],
 			};
 		}
 		const directories = [root];
@@ -58,8 +101,9 @@ export function defaultSecrets(cwd: string, home: string, enabled: boolean) {
 			signal?.throwIfAborted();
 			for (const entry of readdirSync(directory, { withFileTypes: true })) {
 				const path = join(directory, entry.name);
-				if (projectSecret(entry.name)) paths.push(literal(path));
-				else if (entry.isDirectory()) directories.push(path);
+				if (projectSecret(entry.name)) {
+					if (!entry.isFile() || !releasedNames.has(normalize(relative(root, path)))) paths.push(literal(path));
+				} else if (entry.isDirectory()) directories.push(path);
 			}
 		}
 		return {
@@ -68,5 +112,5 @@ export function defaultSecrets(cwd: string, home: string, enabled: boolean) {
 		};
 	}
 
-	return { matches, commandFilesystem };
+	return { targetFor, commandFilesystem };
 }

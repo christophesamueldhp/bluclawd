@@ -55,7 +55,12 @@ function strings(value: unknown, name: string): string[] | string {
 		: `${name} is not a list of strings`;
 }
 
-export function saveSandboxSettings(update: { enabled: boolean } | { profile: SandboxProfileName }): void {
+export function saveSandboxSettings(
+	update:
+		| { enabled: boolean }
+		| { profile: SandboxProfileName }
+		| ((sandbox: Record<string, unknown>) => Record<string, unknown>),
+): void {
 	const dir = getAgentDir();
 	const path = join(dir, "settings.json");
 	let settings: unknown;
@@ -71,7 +76,8 @@ export function saveSandboxSettings(update: { enabled: boolean } | { profile: Sa
 	if (settings.sandbox !== undefined && !isPlainObject(settings.sandbox)) {
 		throw new Error("sandbox is not an object; fix global settings first");
 	}
-	settings.sandbox = { ...settings.sandbox, ...update };
+	settings.sandbox =
+		typeof update === "function" ? update(settings.sandbox ?? {}) : { ...settings.sandbox, ...update };
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 }
@@ -124,7 +130,7 @@ export function parseSandbox(value: unknown): SandboxSetting {
 	for (const list of Object.values(lists)) {
 		if (typeof list === "string") return { kind: "invalid", reason: list };
 	}
-	const { enabled, profile: _profile, custom: _custom, defaultSecrets, ...written } = value;
+	const { enabled, profile: _profile, custom: _custom, defaultSecrets, releases: _releases, ...written } = value;
 	return enabled === true
 		? {
 				kind: "on",
