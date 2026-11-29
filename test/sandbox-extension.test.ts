@@ -203,7 +203,8 @@ describe("the extension", () => {
 			async execute(name: string, input: Parameters<RegisteredTool["execute"]>[1]) {
 				const tool = tools.get(name);
 				if (!tool) throw new Error(`Expected a registered ${name} tool`);
-				return tool.execute(name, input, undefined, undefined, session.ctx as ExtensionToolContext);
+				const context = { cwd: session.ctx.cwd } as ExtensionToolContext;
+				return tool.execute(name, input, undefined, undefined, context);
 			},
 		};
 	}
