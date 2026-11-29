@@ -295,10 +295,14 @@ describe.skipIf(!supported)("sandbox profile access, for real", () => {
 			expect(cat.stdout.toString()).toBe(directory);
 		}
 		const outside = join(root, "outside", "existing.txt");
-		await expect(tools.read.execute("read", { path: outside }, undefined, undefined, context)).rejects.toThrow(
-			"outside the custom profile's readable area",
-		);
-		expect((await shell('cat "$1"', outside)).exitCode).not.toBe(0);
+		const alias = join(cwd, "alias.txt");
+		symlinkSync(outside, alias);
+		for (const path of [outside, alias]) {
+			await expect(tools.read.execute("read", { path }, undefined, undefined, context)).rejects.toThrow(
+				"outside the custom profile's readable area",
+			);
+			expect((await shell('cat "$1"', path)).exitCode).not.toBe(0);
+		}
 		for (const directory of ["project", "readonly"]) {
 			const path = join(root, directory, "blocked.txt");
 			await expect(

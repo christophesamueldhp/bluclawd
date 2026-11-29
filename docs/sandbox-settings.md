@@ -83,7 +83,8 @@ For example, choose `custom` and add these keys to the global `sandbox` object.
 ```
 
 Custom paths are directories. Relative paths start at the working directory, and `~/` starts at
-your home directory. Use `custom.read` for directories that should stay read-only. Add `.` to
+your home directory. List the real path for a directory reached through a symlink. Use `custom.read`
+for directories that should stay read-only. Add `.` to
 `custom.write` to make the project writable. The custom read list replaces `filesystem.allowRead`
 in this profile. Custom keeps system toolchain paths readable on macOS and Linux. Add a toolchain
 installed elsewhere to `custom.read`. If Git's global config is outside the profile, Git skips it.

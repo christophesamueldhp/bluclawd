@@ -108,7 +108,7 @@ export function createFilePolicy({
 	});
 	const denyWrite = config.filesystem.denyWrite.map(matcher);
 	const allowWrite = config.filesystem.allowWrite.map((path) => {
-		const root = realPathOfExistingPrefix(path);
+		const root = profile === "custom" ? normalizePathForSandbox(path) : realPathOfExistingPrefix(path);
 		return (candidate: string) => contains(root, candidate);
 	});
 	const protectedWrites = protectedPaths.map((path) => ({ path, matches: matcher({ path, literal: true }) }));
