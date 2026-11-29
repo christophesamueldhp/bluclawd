@@ -195,6 +195,19 @@ describe("the extension", () => {
 		};
 	}
 
+	function loadFileTools(settings: Record<string, unknown>) {
+		const tools = new Map<string, RegisteredTool>();
+		const session = load(settings, (tool) => tools.set(tool.name, tool));
+		return {
+			...session,
+			async execute(name: string, input: Parameters<RegisteredTool["execute"]>[1]) {
+				const tool = tools.get(name);
+				if (!tool) throw new Error(`Expected a registered ${name} tool`);
+				return tool.execute(name, input, undefined, undefined, session.ctx as ExtensionToolContext);
+			},
+		};
+	}
+
 	it("reports unsupported filesystem globs in /sandbox and refuses bash and monitor", async () => {
 		engine.getLinuxGlobPatternWarnings = () => [join(dir, "**/.env*")];
 		const { start, command, notes, call } = load({
@@ -320,6 +333,33 @@ describe("the extension", () => {
 		await expect(writeFile("refused")).rejects.toThrow("runtime missing");
 		await expect(editFile("stock", "refused")).rejects.toThrow("runtime missing");
 		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("stock");
+	});
+
+	it("keeps policy-checked reads available when the runtime cannot start", async () => {
+		engine.checkDependencies = () => ({ errors: ["runtime missing"], warnings: [] });
+		writeFileSync(join(dir, "visible.txt"), "visible content");
+		mkdirSync(join(dir, "private"));
+		writeFileSync(join(dir, "private", "hidden.txt"), "hidden content");
+		const { start, execute, call, command, notes } = loadFileTools({
+			sandbox: { enabled: true, filesystem: { denyRead: ["private"] } },
+		});
+		await start();
+
+		expect((await execute("read", { path: "visible.txt" })).content).toEqual([
+			{ type: "text", text: "visible content" },
+		]);
+		for (const name of ["ls", "find"]) {
+			const result = await execute(name, { pattern: "*.txt" });
+			expect(result.content).toEqual([{ type: "text", text: "visible.txt" }]);
+			await expect(execute(name, { path: "private", pattern: "*.txt" })).rejects.toThrow("filesystem.denyRead");
+		}
+		await expect(execute("read", { path: "private/hidden.txt" })).rejects.toThrow("filesystem.denyRead");
+		await expect(execute("grep", { pattern: "visible" })).rejects.toThrow("runtime missing");
+		for (const name of ["bash", "monitor"]) {
+			expect(await call(name)).toMatchObject({ block: true, reason: expect.stringContaining("runtime missing") });
+		}
+		await command("status");
+		expect(notes.at(-1)).toContain("read, ls and find still use the sandbox policy");
 	});
 
 	it("shows status without writing or waiting, including without a UI", async () => {
@@ -457,20 +497,24 @@ describe("the extension", () => {
 		expect(notes[0]).toContain("boom");
 	});
 
-	it("refuses bash and monitor when pi cannot parse the global settings", async () => {
-		const { start, call } = load({});
+	it("refuses shells and every file tool when pi cannot parse the global settings", async () => {
+		const { start, call, execute } = loadFileTools({ sandbox: { enabled: true } });
 		const path = join(getAgentDir(), "settings.json");
-		writeFileSync(path, "{ not json");
 		const exec = vi.fn(async () => ({ exitCode: 0 }));
 		const wrapped = wrapExec(exec, () => undefined);
 		await start();
+		writeFileSync(path, "{ not json");
+		await start("reload");
 		const bash = await call("bash");
 		if (!bash?.block) await wrapped("printf ticket-9", dir, { onData: () => {} });
 		expect(exec).not.toHaveBeenCalled();
 		for (const result of [bash, await call("monitor")]) {
 			expect(result).toMatchObject({ block: true, reason: expect.stringContaining(path) });
 		}
-		expect(await call("read")).toBeUndefined();
+		for (const name of ["read", "ls", "find", "grep", "write", "edit"]) {
+			expect(await call(name)).toMatchObject({ block: true, reason: expect.stringContaining(path) });
+			await expect(execute(name, {})).rejects.toThrow(path);
+		}
 		expect(await call("powershell")).toBeUndefined();
 	});
 
@@ -479,7 +523,7 @@ describe("the extension", () => {
 		["project", { invalid: true }],
 		["global", "Write(notes.txt)"],
 		["project", ["Write(notes.txt)", false]],
-	])("refuses bash and monitor with the sandbox on and a bad %s deny list (%j)", async (scope, deny) => {
+	])("refuses shells and file tools with the sandbox on and a bad %s deny list (%j)", async (scope, deny) => {
 		const { start, call } = load({ sandbox: { enabled: true } });
 		const settings = { sandbox: { enabled: true }, permissions: { deny } };
 		mkdirSync(join(dir, ".pi"));
@@ -490,12 +534,11 @@ describe("the extension", () => {
 			() => undefined,
 		);
 		await start();
-		for (const tool of ["bash", "monitor"]) {
+		for (const tool of ["bash", "monitor", "read", "ls", "find", "grep", "write", "edit"]) {
 			const result = await call(tool);
 			expect(result).toMatchObject({ block: true, reason: expect.stringContaining(path) });
 			expect(result.reason).toContain("permissions.deny is not a list of rules");
 		}
-		expect(await call("read")).toBeUndefined();
 	});
 
 	it("refuses bash and monitor with the sandbox on when trusted project settings cannot be parsed", async () => {
@@ -544,12 +587,40 @@ describe("the extension", () => {
 		},
 	);
 
-	it("reports disabled filesystem protection in /sandbox status while the sandbox is on", async () => {
-		const { start, command, notes } = load({ sandbox: { enabled: true, filesystem: { disabled: true } } });
+	it("allows protected paths with filesystem protection off and reports the opt-out for all tools", async () => {
+		const { start, command, execute, notes } = loadFileTools({
+			sandbox: { enabled: true, filesystem: { disabled: true }, network: { allowedDomains: ["github.com"] } },
+		});
+		const credential = join(getAgentDir(), "auth.json");
+		writeFileSync(credential, "test credential");
 		await start();
+
+		await execute("write", { path: ".pi/x", content: "unconfined" });
+		expect(readFileSync(join(dir, ".pi", "x"), "utf8")).toBe("unconfined");
+		expect((await execute("read", { path: credential })).content).toEqual([
+			{ type: "text", text: "test credential" },
+		]);
 		await command("status");
-		expect(notes.at(-1)).toContain("Filesystem protection is off");
+		expect(notes.at(-1)).toContain("Filesystem protection is off for all tools");
 		expect(engine.configs[0]?.filesystem.disabled).toBe(true);
+		expect(engine.configs[0]?.network.allowedDomains).toEqual(["github.com"]);
+	});
+
+	it("keeps the filesystem opt-out for reads if the runtime cannot start", async () => {
+		engine.checkDependencies = () => ({ errors: ["runtime missing"], warnings: [] });
+		const { start, command, execute, notes } = loadFileTools({
+			sandbox: { enabled: true, filesystem: { disabled: true } },
+		});
+		const credential = join(getAgentDir(), "auth.json");
+		writeFileSync(credential, "test credential");
+		await start();
+
+		expect((await execute("read", { path: credential })).content).toEqual([
+			{ type: "text", text: "test credential" },
+		]);
+		await expect(execute("write", { path: ".pi/x", content: "refused" })).rejects.toThrow("runtime missing");
+		await command("status");
+		expect(notes.at(-1)).toContain("Filesystem protection is off for all tools");
 	});
 
 	it("restores bash and monitor on reload after fixing global settings", async () => {
@@ -589,7 +660,7 @@ describe("the extension", () => {
 		await missing.start();
 		expect(missing.notes).toHaveLength(1);
 		expect(missing.notes[0]).toContain("Sandbox cannot run: socat not installed");
-		expect(missing.notes[0]).toContain("The model's shell and file tools are refused.");
+		expect(missing.notes[0]).toContain("read, ls and find still use the sandbox policy");
 
 		await stopSandbox();
 		const wrong = load({ sandbox: { enabled: "yes" } });
@@ -620,11 +691,14 @@ describe("the extension", () => {
 	});
 
 	it("cannot run with a key srt does not know, so a misspelled protection never goes missing", async () => {
-		const { start, call, notes } = load({ sandbox: { enabled: true, credential: { envVars: [] } } });
+		const { start, call, execute, notes } = loadFileTools({
+			sandbox: { enabled: true, credential: { envVars: [] } },
+		});
 		await start();
-		expect(sandboxStatus()).toEqual({
-			kind: "unavailable",
-			reason: "sandbox.credential is not a sandbox setting",
+		await expect(execute("ls", {})).rejects.toThrow("sandbox.credential is not a sandbox setting");
+		expect(await call("read")).toMatchObject({
+			block: true,
+			reason: expect.stringContaining("sandbox.credential is not a sandbox setting"),
 		});
 		expect(notes[0]).toContain("sandbox.credential is not a sandbox setting");
 		expect(engine.configs).toEqual([]);
