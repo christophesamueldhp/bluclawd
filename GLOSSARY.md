@@ -109,12 +109,20 @@ A rule that blocks a tool call whose text matches it, whether the sandbox is on 
 _Avoid_: permission, policy (for the sandbox's)
 
 **Sandbox profile**:
-How far the sandbox lets the model write: nowhere (read-only), the project and temp (workspace), or the directories the user lists (custom).
+How far the sandbox lets the model write: only its temp directory (read-only), the project and temp (workspace), or the directories the user lists (custom).
 _Avoid_: mode, permission mode
 
 **Protected path**:
-A path in the project that configures an agent or Git, such as `.pi/` or `.git/hooks`, which nothing the model runs may write unless the user allows it.
+A path in the project that configures an agent or Git, such as `.pi/` or `.git/hooks`, which nothing the model runs may write unless the user releases it.
 _Avoid_: secret (the files the model may not read)
+
+**Default secret**:
+A file or environment variable that holds credentials, such as `.env`, `~/.ssh` or `GH_TOKEN`, which the sandbox keeps from the model unless the user releases it.
+_Avoid_: protected path (the paths the model may not write)
+
+**Release**:
+The user's exception that lets the model reach one protected path or default secret, for a session or for a project folder. Only the user grants one; a run gets its orchestrator's.
+_Avoid_: allow rule, permission, grant
 
 ### Tasks
 
