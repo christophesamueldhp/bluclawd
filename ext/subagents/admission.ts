@@ -42,6 +42,7 @@ import {
 	rpcRunTools,
 	WORKTREE_TOOLS,
 } from "./rpc-runs.ts";
+import { admitRunSandboxInputs, narrowRunSandboxInputs, rebaseRunSandboxInputs } from "./run-sandbox-inputs.ts";
 import { captureWorkspaceSnapshot, resolveRunWorkspace, within } from "./run-workspace.ts";
 import {
 	captureRunBaseline,
@@ -396,6 +397,8 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		]);
 		if (!read.ok) return refuse(read.error);
 		const { deny } = read;
+		const sandbox = admitRunSandboxInputs(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), ctx.cwd);
+		if (!sandbox.ok) return refuse(sandbox.error);
 
 		const role =
 			entry.kind === "resume"
@@ -541,6 +544,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const model = { provider: childModel.model.provider, modelId: childModel.model.id, thinkingLevel };
 				const held: RunDefinition = {
 					...narrowRunDefinition(admitted, grantable, deny),
+					sandbox: narrowRunSandboxInputs(
+						admitted.sandbox,
+						rebaseRunSandboxInputs(sandbox.inputs, ctx.cwd, admitted.workspace?.baseline.source ?? cwd),
+					),
 					projectTrusted: admitted.projectTrusted && workspace.trusted(cwd),
 					admitted: model,
 				};
@@ -632,6 +639,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				cwd: runCwd,
 				projectTrusted: childTrusted,
 				admitted,
+				sandbox: rebaseRunSandboxInputs(sandbox.inputs, ctx.cwd, isolated?.baseline.source ?? cwd),
 				...(isolated ? { workspace: isolated } : {}),
 				...(tools.includes("bash") ? { shell: { runId, runDir: storageBeforeListing.runDir } } : {}),
 			};

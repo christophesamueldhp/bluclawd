@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -105,6 +106,22 @@ const chainIds = (request: FauxRequest) =>
 
 function scriptProtectedRun(real: RealPi, editorDir = ".idea") {
 	repository(real.cwd, { "notes.txt": "original\n" });
+	const settings = join(real.agentDir, "settings.json");
+	writeFileSync(
+		settings,
+		JSON.stringify({
+			...JSON.parse(readFileSync(settings, "utf8")),
+			sandbox: {
+				enabled: false,
+				releases: {
+					[realpathSync(real.cwd)]: [
+						{ kind: "protected", name: ".pi" },
+						{ kind: "protected", name: ".idea" },
+					],
+				},
+			},
+		}),
+	);
 	real.script("w", [
 		{ tool: "write", args: { path: ".pi/notes.txt", content: "project notes\n" } },
 		{ tool: "write", args: { path: `${editorDir}/notes.txt`, content: "editor notes\n" } },

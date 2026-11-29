@@ -1,24 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { join, relative } from "node:path";
 import { type BashOperations, createLocalBashOperations } from "@earendil-works/pi-coding-agent";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { namesCredential } from "../_shared/credential-env.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { pathRule } from "../permissions/rules.ts";
-import {
-	checkRuntimeConfig,
-	linuxGlobRefusal,
-	type SandboxSetting,
-	sandboxPath,
-	sandboxWriteDenies,
-	type UncheckedRuntimeConfig,
-} from "../sandbox/config.ts";
-import { mandatoryWriteDenyReleases } from "../sandbox/confinement-config.ts";
-import { endRunProcesses, prepareRunContainment, type RunContainment } from "../sandbox/run-containment.ts";
-import type { AskNetwork } from "../sandbox/runtime.ts";
+import { agentCredentialPaths, checkRuntimeConfig, linuxGlobRefusal, type SandboxSetting } from "../sandbox/config.ts";
+import { createConfinement } from "../sandbox/confinement.ts";
+import { releasedProjectPaths } from "../sandbox/confinement-config.ts";
+import type { SandboxRelease } from "../sandbox/releases.ts";
+import { endRunProcesses, prepareRunContainment } from "../sandbox/run-containment.ts";
+import { type AskNetwork, type runSandboxCommand, spawnSandboxCommand } from "../sandbox/runtime.ts";
 import type { RpcDenyRules } from "./rpc-child.ts";
+import { within } from "./run-workspace.ts";
 
 export interface RunShellScope {
 	runId: string;
@@ -30,158 +26,217 @@ export interface RunShellScope {
 export const runShellTmp = (agentDir: string, runId: string): string =>
 	join(realpathSync(agentDir), "bluclawd", "run-tmp", runId);
 
-/** Paths the sandbox runtime keeps writable for every sandbox, shared between them, so closed to a run's. */
 const SHARED_WRITABLE = ["/tmp/claude", "/private/tmp/claude", "~/.npm/_logs", "~/.claude/debug"];
+const PANE_ONLY_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
+export const RUN_SANDBOX_RUNTIME_TOOLS = new Set(["bash", "write", "edit", "grep"]);
 
-function withCopy(path: string, workspace: RunShellScope["workspace"]): string[] {
-	const rel = relative(workspace.source, path);
-	const inside = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep);
-	return inside ? [path, join(workspace.root, rel)] : [path];
-}
-
-export function runShellConfig(
-	scope: RunShellScope,
-	user: SandboxSetting,
-	agentDir: string,
-	home = homedir(),
-): { config: UncheckedRuntimeConfig; hiddenEnv: string[] } {
-	const { workspace } = scope;
-	const ruled = (verbs: string[]) =>
-		scope.deny.flatMap(({ cwd, rules }) =>
-			rules.flatMap((rule) => {
-				const parsed = pathRule(rule);
-				return parsed && verbs.includes(parsed.verb)
-					? withCopy(resolveDenyRulePath(parsed.path, cwd, home), workspace)
-					: [];
-			}),
-		);
-	const on = user.kind === "on" ? user.settings : undefined;
-	const written = (on?.written ?? {}) as {
-		network?: { deniedDomains?: unknown; strictAllowlist?: unknown };
-		credentials?: { envVars?: { name?: unknown }[]; files?: { path?: unknown }[] };
-	};
-	const strings = (list: unknown[] | undefined) =>
-		(list ?? []).filter((item): item is string => typeof item === "string");
-	const userPaths = (list: string[]) => list.map((path) => sandboxPath(path, workspace.root, home));
-	const unique = (list: string[]) => [...new Set(list)];
-	const deniedDomains = written.network?.deniedDomains;
-	const dotGit = join(workspace.root, ".git");
-	const globalAllowWrite = on?.allowWrite ?? [];
-	const writeDenies = sandboxWriteDenies(workspace.root, home, globalAllowWrite).filter(
-		({ path }) => !path.startsWith(dotGit + sep),
+function pathRules(deny: RpcDenyRules[], workspace: RunShellScope["workspace"] | undefined, home: string): string[] {
+	return deny.flatMap(({ cwd, rules }) =>
+		rules.flatMap((rule) => {
+			const parsed = pathRule(rule);
+			if (!parsed) return [];
+			const path = resolveDenyRulePath(parsed.path, cwd, home);
+			const absolute = (file: string) => `${parsed.verb}(/${file})`;
+			return workspace && within(workspace.source, path)
+				? [absolute(path), absolute(join(workspace.root, relative(workspace.source, path)))]
+				: [absolute(path)];
+		}),
 	);
-	return {
-		config: {
-			network: {
-				allowedDomains: [...(on?.allowedDomains ?? [])],
-				deniedDomains: Array.isArray(deniedDomains) ? strings(deniedDomains) : [],
-				...(written.network?.strictAllowlist === true ? { strictAllowlist: true } : {}),
-				allowMachLookup: [runMachMarker(scope.runId)],
-			},
-			filesystem: {
-				releaseMandatoryWriteDenies: mandatoryWriteDenyReleases(workspace.root, home, globalAllowWrite),
-				denyRead: unique([
-					realpathSync(agentDir),
-					...ruled(["Read"]),
-					...userPaths(on?.denyRead ?? []),
-					...userPaths(strings(written.credentials?.files?.map((file) => file.path))),
-				]),
-				allowRead: [workspace.root, runShellTmp(agentDir, scope.runId)],
-				allowWrite: [workspace.root, runShellTmp(agentDir, scope.runId)],
-				denyWrite: [
-					...unique([
-						dotGit,
-						workspace.gitDir,
-						scope.runDir,
-						...userPaths(SHARED_WRITABLE),
-						...ruled(["Edit", "Write"]),
-						...userPaths(on?.denyWrite ?? []),
-					]),
-					...writeDenies,
-				],
-			},
-		},
-		hiddenEnv: strings(written.credentials?.envVars?.map((entry) => entry.name)),
-	};
 }
 
+type Scope = Omit<RunShellScope, "workspace"> & { workspace?: RunShellScope["workspace"]; cwd?: string };
 type Exec = BashOperations["exec"];
 
-const PANE_ONLY_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
-const commandEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
-	Object.fromEntries(
-		Object.entries(env).filter(
-			([name]) => !name.startsWith("BLUCLAWD_") && !PANE_ONLY_ENV.includes(name) && !namesCredential(name),
-		),
-	);
-
 export function createRunShell(
-	scope: RunShellScope,
-	options: { user: () => SandboxSetting; agentDir: string; ask: AskNetwork },
-): { exec: Exec; uncontained(): string | undefined } {
-	let ready: Promise<{ contained: RunContainment; hiddenEnv: string[] } | string> | undefined;
-	let uncontained: string | undefined;
+	scope: Scope,
+	{
+		user,
+		agentDir,
+		ask,
+		defaultSecrets = true,
+		releases,
+	}: {
+		user: () => SandboxSetting;
+		agentDir: string;
+		ask: AskNetwork;
+		defaultSecrets?: boolean;
+		releases?: readonly SandboxRelease[];
+	},
+) {
+	const { workspace } = scope;
+	const cwd = workspace?.root ?? scope.cwd ?? process.cwd();
+	const tmp = runShellTmp(agentDir, scope.runId);
+	const home = homedir();
+	const setting = user();
+	const on = setting.kind === "on" ? setting.settings : undefined;
+	const network = on?.written.network;
+	const networkLimits = network && typeof network === "object" ? network : {};
+	const credentials = on?.written.credentials;
+	const deniedFiles = (on?.credentialFiles ?? []).flatMap((entry) =>
+		entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string" ? [entry.path] : [],
+	);
+	const envVars =
+		credentials && typeof credentials === "object" && "envVars" in credentials ? credentials.envVars : [];
+	const hiddenEnv = new Set(
+		Array.isArray(envVars)
+			? envVars.flatMap((entry: unknown) =>
+					entry && typeof entry === "object" && "name" in entry && typeof entry.name === "string"
+						? [entry.name]
+						: [],
+				)
+			: [],
+	);
+	const marker = runMachMarker(scope.runId);
+	const confinement = createConfinement({
+		workspace: { cwd, tmp },
+		home,
+		ownAgentDirs: [],
+		releases:
+			releases ??
+			Array.from(releasedProjectPaths(cwd, home, on?.allowWrite ?? []), (name) => ({
+				kind: "protected",
+				name,
+			})),
+		denyRules: pathRules(scope.deny, workspace, home),
+		settings: {
+			profile: { kind: workspace ? "workspace" : "read-only" },
+			allowWrite: [],
+			defaultSecrets,
+			allowedDomains: on?.allowedDomains ?? [],
+			denyUnixSockets: [],
+			denyRead: [realpathSync(agentDir), ...(on?.denyRead ?? []), ...deniedFiles],
+			denyWrite: [
+				scope.runDir,
+				...SHARED_WRITABLE,
+				...(workspace ? [join(workspace.root, ".git"), workspace.gitDir] : []),
+				...(on?.denyWrite ?? []),
+			],
+			credentialFiles: agentCredentialPaths(agentDir).map((path) => ({ path, mode: "deny" })),
+			written: {
+				filesystem: { allowRead: [cwd, tmp] },
+				network: {
+					deniedDomains: "deniedDomains" in networkLimits ? networkLimits.deniedDomains : [],
+					...("strictAllowlist" in networkLimits && { strictAllowlist: networkLimits.strictAllowlist }),
+					allowMachLookup: [marker],
+				},
+			},
+		},
+		runCommand: runHelper,
+	});
+
+	let checked: ReturnType<typeof checkRuntimeConfig> | undefined;
+	const check = () => {
+		checked ??=
+			setting.kind === "invalid"
+				? Promise.resolve(`the user's sandbox setting is malformed: ${setting.reason}`)
+				: checkRuntimeConfig(confinement.config).catch((error: unknown) => String(error));
+		return checked;
+	};
 	const prepare = async () => {
+		const config = await check();
+		if (typeof config === "string") return `its sandbox cannot be set up: ${config}`;
 		const containment = await prepareRunContainment();
 		if (!containment.ok) return `this run's commands cannot be contained: ${containment.reason}`;
-		const user = options.user();
-		if (user.kind === "invalid")
-			return `the user's sandbox setting, which holds for runs too, is malformed: ${user.reason}`;
-		const { config, hiddenEnv } = runShellConfig(scope, user, options.agentDir);
-		const checked = await checkRuntimeConfig(config);
-		if (typeof checked === "string") return `its sandbox cannot be set up: ${checked}`;
 		const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
 		if (!SandboxManager.isSupportedPlatform()) return `the sandbox does not support ${process.platform}`;
 		const { errors } = SandboxManager.checkDependencies();
 		if (errors.length > 0) return `the sandbox cannot run: ${errors.join("; ")}`;
-		mkdirSync(runShellTmp(options.agentDir, scope.runId), { recursive: true, mode: 0o700 });
+		mkdirSync(tmp, { recursive: true, mode: 0o700 });
 		// The runtime gives commands this as their TMPDIR, instead of a temp directory every sandbox shares.
-		process.env.CLAUDE_CODE_TMPDIR = runShellTmp(options.agentDir, scope.runId);
-		await SandboxManager.initialize(checked, options.ask, false);
+		process.env.CLAUDE_CODE_TMPDIR = tmp;
+		await SandboxManager.initialize(config, ask, false);
 		const globRefusal = linuxGlobRefusal(SandboxManager.getLinuxGlobPatternWarnings());
 		if (globRefusal) {
 			await SandboxManager.reset();
 			return globRefusal;
 		}
-		return { contained: { helper: containment.helper, marker: runMachMarker(scope.runId) }, hiddenEnv };
+		return { manager: SandboxManager, config, contained: { helper: containment.helper, marker } };
 	};
-	const exec: Exec = async (command, cwd, execOptions) => {
-		if (uncontained) throw new Error(uncontained);
-		ready ??= prepare().then((result) => {
-			if (typeof result === "string") ready = undefined;
-			return result;
+
+	let ready: ReturnType<typeof prepare> | undefined;
+	let uncontained: string | undefined;
+	let queue = Promise.resolve();
+	async function execute<T>(
+		signal: AbortSignal | undefined,
+		run: (
+			wrap: (command: string, commandId: string) => Promise<string>,
+			annotate: (id: string, stderr: string) => string,
+		) => Promise<T>,
+	): Promise<T> {
+		const task = queue.then(async () => {
+			if (uncontained) throw new Error(uncontained);
+			signal?.throwIfAborted();
+			ready ??= prepare().then((result) => {
+				if (typeof result === "string") ready = undefined;
+				return result;
+			});
+			const shell = await ready;
+			if (typeof shell === "string") throw new Error(`Refused: ${shell}.`);
+			const { manager, config, contained } = shell;
+			const filesystem = confinement.commandFilesystem(config.filesystem, process.platform, signal);
+			const result = await run(
+				(command, commandId) =>
+					manager.wrapWithSandbox(command, "/bin/bash", { filesystem }, signal, {
+						commandId,
+						commandText: command,
+					}),
+				(id, stderr) => manager.annotateStderrWithSandboxFailures(id, stderr),
+			).then(
+				(value) => ({ ok: true as const, value }),
+				(error: unknown) => ({ ok: false as const, error }),
+			);
+			manager.cleanupAfterCommand();
+			if (!(await endRunProcesses(contained))) {
+				uncontained =
+					"Refused: processes a shell command of this run started could not all be ended, so it runs nothing more.";
+				throw new Error(uncontained);
+			}
+			if (!result.ok) throw result.error;
+			return result.value;
 		});
-		const shell = await ready;
-		if (typeof shell === "string") throw new Error(`Refused: ${shell}.`);
-		const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-		const env = commandEnv({
-			...(execOptions.env ?? process.env),
-			TMPDIR: runShellTmp(options.agentDir, scope.runId),
+		queue = task.then(
+			() => undefined,
+			() => undefined,
+		);
+		return task;
+	}
+
+	function runHelper(...[argv, commandCwd, input, options = {}]: Parameters<typeof runSandboxCommand>) {
+		const { HOME, PATH } = process.env;
+		return execute(options.signal, (wrap, annotate) =>
+			spawnSandboxCommand(argv, commandCwd, input, options, {
+				env: { HOME, PATH, TMPDIR: tmp, LC_ALL: "C" },
+				wrap,
+				annotate,
+			}),
+		);
+	}
+
+	const exec: Exec = (command, commandCwd, options) =>
+		execute(options.signal, async (wrap) => {
+			const env = Object.fromEntries(
+				Object.entries(options.env ?? process.env).filter(
+					([name]) =>
+						!name.startsWith("BLUCLAWD_") &&
+						!PANE_ONLY_ENV.includes(name) &&
+						name !== "EXA_API_KEY" &&
+						!hiddenEnv.has(name) &&
+						(!namesCredential(name) || confinement.releasedEnv.has(name)),
+				),
+			);
+			const wrapped = await wrap(command, randomUUID());
+			return createLocalBashOperations({ shellPath: "/bin/bash" }).exec(wrapped, commandCwd, {
+				...options,
+				env: { ...env, TMPDIR: tmp },
+			});
 		});
-		for (const name of shell.hiddenEnv) delete env[name];
-		const wrapped = await SandboxManager.wrapWithSandbox(command, "/bin/bash", undefined, execOptions.signal, {
-			commandId: randomUUID(),
-			commandText: command,
-		});
-		let ran: { exited: Awaited<ReturnType<Exec>> } | { failed: unknown };
-		try {
-			ran = {
-				exited: await createLocalBashOperations({ shellPath: "/bin/bash" }).exec(wrapped, cwd, {
-					...execOptions,
-					env,
-				}),
-			};
-		} catch (error) {
-			ran = { failed: error };
-		}
-		SandboxManager.cleanupAfterCommand();
-		if (!(await endRunProcesses(shell.contained))) {
-			uncontained =
-				"Refused: processes a shell command of this run started could not all be ended, so it runs nothing more.";
-			throw new Error(uncontained);
-		}
-		if ("failed" in ran) throw ran.failed;
-		return ran.exited;
+	return {
+		exec,
+		fileTools: confinement.fileTools,
+		policyError: async () => {
+			const result = await check();
+			return typeof result === "string" ? result : undefined;
+		},
+		uncontained: () => uncontained,
 	};
-	return { exec, uncontained: () => uncontained };
 }

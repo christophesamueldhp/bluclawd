@@ -32,13 +32,13 @@ import { createConfinement } from "./confinement.ts";
 import { releasedProjectPaths } from "./confinement-config.ts";
 import { prepareReaper } from "./reaper.ts";
 import {
-	parseFolderReleases,
+	globalFolderReleases,
 	parseRelease,
 	parseReleaseCommand,
 	releaseTarget,
-	type SandboxRelease,
 	saveFolderRelease,
-	scopedFolderReleases,
+	type scopedFolderReleases,
+	sessionReleases,
 } from "./releases.ts";
 import {
 	type AskNetwork,
@@ -60,7 +60,6 @@ const sandboxUsage =
 	"Usage: /sandbox [on|off|status], /sandbox profile <read-only|workspace|custom>, or /sandbox <allow|revoke> <path|env NAME> [--folder]";
 type FilePolicy = ReturnType<typeof createConfinement>;
 const sessionTemp = sharedRef<string | undefined>("sandbox-session-temp", undefined);
-const sessionReleases = sharedRef<readonly SandboxRelease[]>("sandbox-session-releases", []);
 
 function restrictedTemp(): string {
 	const existing = sessionTemp.get();
@@ -201,11 +200,7 @@ function factory(pi: ExtensionAPI): void {
 			if (setting.kind === "invalid") throw new Error(setting.reason);
 			const globalSettings = sm.getGlobalSettings();
 			const globalSandbox = "sandbox" in globalSettings ? globalSettings.sandbox : undefined;
-			const folderSettings =
-				globalSandbox && typeof globalSandbox === "object" && "releases" in globalSandbox
-					? globalSandbox.releases
-					: undefined;
-			folderReleases = scopedFolderReleases(parseFolderReleases(folderSettings), startCtx.cwd);
+			folderReleases = globalFolderReleases(globalSandbox, startCtx.cwd);
 			if (setting.kind === "off") {
 				await stopSandbox();
 				return;

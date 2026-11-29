@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
@@ -169,6 +169,144 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		expect(catted).toBe("fine\n");
 		expect(read).toBe("fine\n");
 		expect(JSON.stringify(gp)).not.toContain("TRACKED-SECRET");
+	});
+
+	it("confines write and edit in a run without bash", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		mkdirSync(join(real.cwd, ".vscode"));
+		writeFileSync(join(real.cwd, ".vscode/settings.json"), "original\n");
+		git(real.cwd, "add", ".");
+		git(real.cwd, "commit", "-qm", "editor settings");
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: {
+					agent: {
+						name: "writer",
+						description: "Writes files",
+						instructions: "Edit files",
+						tools: ["write", "edit"],
+					},
+					name: "writer",
+					task: "Edit files.",
+				},
+			},
+			{ text: "Done." },
+		]);
+		real.script("writer", [
+			{ tool: "write", args: { path: ".vscode/settings.json", content: "changed\n" } },
+			{ tool: "write", args: { path: ".pi/x", content: "changed\n" } },
+			{ tool: "edit", args: { path: ".vscode/settings.json", edits: [{ oldText: "original", newText: "edited" }] } },
+			{ tool: "write", args: { path: "source.txt", content: "fine\n" } },
+			{ text: "Done." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		const requests = real.requests("writer");
+		expect(requests).toHaveLength(5);
+		expect(toolNames(requests[0])).not.toContain("bash");
+		const [editor, agent, edit, written] = toolResults(requests[4]);
+		expect(editor).toContain("protected path .vscode");
+		expect(agent).toContain("protected path .pi");
+		expect(edit).toContain("protected path .vscode");
+		expect(written).toContain("Successfully wrote");
+		const worktree = worktreeOf(real, "writer");
+		expect(readFileSync(join(worktree, ".vscode/settings.json"), "utf8")).toBe("original\n");
+		expect(existsSync(join(worktree, ".pi/x"))).toBe(false);
+		expect(readFileSync(join(worktree, "source.txt"), "utf8")).toBe("fine\n");
+		expect(existsSync(join(real.agentDir, "bluclawd", "run-tmp", recordOf(real, "writer").runId))).toBe(false);
+	});
+
+	it("searches the run's files when pi's private tool directory is unreadable", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		mkdirSync(join(real.agentDir, "bin"));
+		writeFileSync(join(real.agentDir, "bin/rg"), "#!/bin/sh\nexit 127\n", { mode: 0o700 });
+		const agent = { name: "searcher", description: "Search files", instructions: "Search files", tools: ["grep"] };
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), defaultTools: ["+grep"] }));
+		real.script("main", [
+			{ tool: "subagent", args: { agent, name: "searcher", task: "Find the word one." } },
+			{ text: "Done." },
+		]);
+		real.script("searcher", [{ tool: "grep", args: { pattern: "^one$" } }, { text: "Done." }]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(toolResults(real.requests("searcher")[1])).toEqual(["a.txt:1: one"]);
+	});
+
+	it("carries a terminal session release into the next run's file tools and shell", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const home = process.env.HOME ?? "";
+		mkdirSync(join(home, ".config/gh"), { recursive: true });
+		writeFileSync(join(home, ".config/gh/hosts.yml"), "gh-fixture\n");
+		writeFileSync(join(real.cwd, ".env"), "project-fixture\n");
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "add", ".env");
+		git(real.cwd, "commit", "-qm", "fixture");
+		const launch = (name: string) => ({ tool: "subagent", args: { agent: "general-purpose", name, task: "Read." } });
+		real.script("main", [
+			launch("first"),
+			{ text: "First finished." },
+			launch("second"),
+			{ text: "Second finished." },
+		]);
+		for (const run of ["first", "second"]) {
+			real.script(run, [
+				{ tool: "read", args: { path: ".env" } },
+				{ tool: "read", args: { path: "~/.config/gh/hosts.yml" } },
+				{ tool: "bash", args: { command: 'cat "$HOME/.config/gh/hosts.yml"' } },
+				{ text: "Done." },
+			]);
+		}
+		const pane = real.start(["--", "delegate"]);
+		const screen = () => real.tmux.capture(pane, 80).join("\n");
+		await real.waitForRequests("main", 2);
+		const [beforeProject, beforeHome, beforeBash] = toolResults(real.requests("first")[3]);
+		expect(beforeProject).toContain("default secret");
+		expect(beforeHome).toContain("/sandbox allow ~/.config/gh");
+		expect(beforeBash).not.toContain("gh-fixture");
+		await waitFor(() => expect(screen()).toContain("First finished."));
+		real.tmux.sendKeys(pane, ["/sandbox allow ~/.config/gh", "Enter"]);
+		await waitFor(() => expect(screen()).toMatch(/Released|Allowed/i));
+		real.tmux.sendKeys(pane, ["Delegate again", "Enter"]);
+		await real.waitForRequests("main", 4);
+		const [afterProject, afterHome, afterBash] = toolResults(real.requests("second")[3]);
+		expect(afterProject).toContain("default secret");
+		expect(afterHome).toBe("gh-fixture\n");
+		expect(afterBash).toBe("gh-fixture\n");
+	});
+
+	it("honors the default-secret switch with the orchestrator's sandbox off", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({ ...readJson(settings), sandbox: { enabled: false, defaultSecrets: false } }),
+		);
+		writeFileSync(join(real.cwd, ".env"), "project-fixture\n");
+		git(real.cwd, "add", ".env");
+		git(real.cwd, "commit", "-qm", "fixture");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "general-purpose", name: "reader", task: "Read." } },
+			{ text: "Done." },
+		]);
+		real.script("reader", [
+			{ tool: "read", args: { path: ".env" } },
+			{ tool: "read", args: { path: join(real.agentDir, "auth.json") } },
+			{ tool: "bash", args: { command: "cat .env" } },
+			{ text: "Done." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		const [optional, mandatory, bash] = toolResults(real.requests("reader")[3]);
+		expect(optional).toBe("project-fixture\n");
+		expect(mandatory).toMatch(/refused|blocked/i);
+		expect(bash).toBe("project-fixture\n");
 	});
 
 	it(
