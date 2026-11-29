@@ -1,7 +1,9 @@
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	CONFIG_DIR_NAME,
+	createEditToolDefinition,
+	createWriteToolDefinition,
 	type ExtensionAPI,
 	type ExtensionContext,
 	getAgentDir,
@@ -14,13 +16,12 @@ import { denyRules, invalidDenyScopes } from "../_shared/settings.ts";
 import { readSettings, startupSettings } from "../_shared/startup-settings.ts";
 import { timed } from "../_shared/timing.ts";
 import {
-	agentDirs,
 	globalSandboxSetting,
-	ownAndDefaultServerDirs,
-	runtimeConfig,
+	SANDBOX_FILE_WRITES_CONFINED,
 	SANDBOX_SETTINGS_CHANGED,
 	saveSandboxEnabled,
 } from "./config.ts";
+import { createConfinement } from "./confinement.ts";
 import { prepareReaper } from "./reaper.ts";
 import {
 	type AskNetwork,
@@ -83,7 +84,33 @@ function factory(pi: ExtensionAPI): void {
 	resetBashWrapOnLoad();
 	let ctx: ExtensionContext | undefined;
 	let globalSettingsUnreadable = false;
+	let registered = false;
+	let confined: ReturnType<typeof createConfinement>["fileTools"] | undefined;
 	const asker = networkAsker(() => ctx);
+
+	function registerFileTools(cwd: string) {
+		if (registered || !pi.registerTool) return;
+		const stock = { write: createWriteToolDefinition(cwd), edit: createEditToolDefinition(cwd) };
+		function activeTools() {
+			const status = sandboxStatus();
+			if (status.kind === "off" || (status.kind === "ready" && status.filesystemDisabled)) return stock;
+			if (status.kind === "unavailable") throw new Error(`Sandbox cannot run: ${status.reason}.`);
+			if (!confined) throw new Error("Sandbox file tools are not ready.");
+			return confined;
+		}
+		pi.registerTool({
+			...stock.write,
+			defaultActive: false,
+			execute: async (...args) => activeTools().write.execute(...args),
+		});
+		pi.registerTool({
+			...stock.edit,
+			defaultActive: false,
+			execute: async (...args) => activeTools().edit.execute(...args),
+		});
+		registered = true;
+		pi.events.emit(SANDBOX_FILE_WRITES_CONFINED, undefined);
+	}
 
 	async function applySettings(startCtx: ExtensionContext, startEvent?: SessionStartEvent): Promise<void> {
 		ctx = startCtx;
@@ -98,6 +125,7 @@ function factory(pi: ExtensionAPI): void {
 			const setting = globalSandboxSetting(sm);
 			if (setting.kind === "off") {
 				await stopSandbox();
+				confined = undefined;
 				return;
 			}
 			if (setting.kind === "invalid") throw new Error(setting.reason);
@@ -110,18 +138,14 @@ function factory(pi: ExtensionAPI): void {
 				const dir = invalidDenyScope === "global" ? getAgentDir() : join(startCtx.cwd, CONFIG_DIR_NAME);
 				throw new Error(`${join(dir, "settings.json")}: permissions.deny is not a list of rules`);
 			}
-			const status = await startSandbox(
-				runtimeConfig(
-					setting.settings,
-					denyRules(sm),
-					startCtx.cwd,
-					homedir(),
-					tmpdir(),
-					ownAndDefaultServerDirs(),
-					agentDirs(),
-				),
-				asker.ask,
-			);
+			const { config, fileTools } = createConfinement({
+				settings: setting.settings,
+				denyRules: denyRules(sm),
+				workspace: { cwd: startCtx.cwd, tmp: tmpdir() },
+			});
+			confined = fileTools;
+			registerFileTools(startCtx.cwd);
+			const status = await startSandbox(config, asker.ask);
 			notifyUnavailable(startCtx, status);
 			const problem = status.kind === "ready" ? await prepareReaper() : undefined;
 			if (problem)
@@ -131,13 +155,14 @@ function factory(pi: ExtensionAPI): void {
 				);
 		} catch (error) {
 			notifyUnavailable(startCtx, markSandboxUnavailable(error instanceof Error ? error.message : String(error)));
+			registerFileTools(startCtx.cwd);
 		}
 	}
 
 	pi.on("session_start", async (event, startCtx) => applySettings(startCtx, event));
 
 	pi.registerCommand("sandbox", {
-		description: "Manage the global shell sandbox (/sandbox [on|off|status])",
+		description: "Manage the global sandbox (/sandbox [on|off|status])",
 		getArgumentCompletions: (prefix) =>
 			["on", "off", "status"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
 		handler: async (args, commandCtx) => {

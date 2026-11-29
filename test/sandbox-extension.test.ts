@@ -2,7 +2,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
-import { createEventBus, type EventBus, getAgentDir, type SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import {
+	createEventBus,
+	type EventBus,
+	type ExtensionAPI,
+	type ExtensionToolContext,
+	getAgentDir,
+	type SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import permissions from "../ext/permissions/index.ts";
 import sandbox, { networkAsker } from "../ext/sandbox/index.ts";
@@ -133,13 +140,16 @@ describe("the extension", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	function load(settings: Record<string, unknown>) {
+	type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
+
+	function load(settings: Record<string, unknown>, registerTool?: (tool: RegisteredTool) => void) {
 		writeFileSync(join(getAgentDir(), "settings.json"), JSON.stringify(settings));
 		const handlers: Record<string, (event: any, ctx: any) => Promise<any>> = {};
 		const notes: string[] = [];
 		const commands: Record<string, any> = {};
 		const events = createEventBus();
 		sandbox({
+			registerTool,
 			registerCommand: (name: string, command: any) => {
 				commands[name] = command;
 			},
@@ -245,6 +255,51 @@ describe("the extension", () => {
 		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
 		expect(await permission.call("read", credential)).toBeUndefined();
 		expect(await permission.call("write", "notes.txt")).toMatchObject({ block: true });
+	});
+
+	it("uses confined write and edit when on and pi's operations when off", async () => {
+		const registerTool = vi.fn<(tool: RegisteredTool) => void>();
+		const wrapped = vi.fn(async (command: string) => command);
+		engine.wrapWithSandbox = wrapped;
+		const { ctx, start, command, events } = load({ permissions: { deny: ["Write(notes.txt)"] } }, registerTool);
+		const permission = loadPermissions(ctx, events);
+		await permission.start({ type: "session_start", reason: "startup" });
+		await start();
+		expect(registerTool).not.toHaveBeenCalled();
+
+		await command("on");
+		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
+		expect(await permission.call("write", "notes.txt")).toMatchObject({ block: true });
+		const write = registerTool.mock.calls.find(([tool]) => tool.name === "write")?.[0];
+		const edit = registerTool.mock.calls.find(([tool]) => tool.name === "edit")?.[0];
+		if (!write || !edit) throw new Error("Expected both file tools");
+		const context = { cwd: dir } as ExtensionToolContext;
+		const writeFile = (content: string) =>
+			write.execute("write", { path: "file.txt", content }, undefined, undefined, context);
+		const editFile = (from: string, to: string) =>
+			edit.execute(
+				"edit",
+				{ path: "file.txt", edits: [{ oldText: from, newText: to }] },
+				undefined,
+				undefined,
+				context,
+			);
+		await writeFile("on");
+		await editFile("on", "confined");
+		expect(wrapped).toHaveBeenCalledTimes(2);
+		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("confined");
+
+		await command("off");
+		await writeFile("off");
+		await editFile("off", "stock");
+		expect(wrapped).toHaveBeenCalledTimes(2);
+		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("stock");
+
+		engine.checkDependencies = () => ({ errors: ["runtime missing"], warnings: [] });
+		await command("on");
+		await expect(writeFile("refused")).rejects.toThrow("runtime missing");
+		await expect(editFile("stock", "refused")).rejects.toThrow("runtime missing");
+		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("stock");
 	});
 
 	it("shows status without writing or waiting, including without a UI", async () => {

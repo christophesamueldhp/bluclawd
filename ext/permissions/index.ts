@@ -17,6 +17,7 @@ import {
 	agentCredentialPaths,
 	globalSandboxSetting,
 	protectedProjectWritePaths,
+	SANDBOX_FILE_WRITES_CONFINED,
 	SANDBOX_SETTINGS_CHANGED,
 } from "../sandbox/config.ts";
 import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "./policy.ts";
@@ -58,12 +59,12 @@ export async function setProjectTrust(
 	pi.events.emit(TRUST_CHANGED, trust);
 }
 
-function builtInFileDenyRules(cwd: string, sm: SettingsManager): string[] {
+function builtInFileDenyRules(cwd: string, sm: SettingsManager, confinedWrites: boolean): string[] {
 	const sandbox = globalSandboxSetting(sm);
 	if (sandbox.kind !== "on") return [];
 	const absoluteRulePath = (path: string) => `/${path.replaceAll("*", "\\*")}`;
 	return [
-		...protectedProjectWritePaths(cwd, homedir(), sandbox.settings.allowWrite).map(
+		...(confinedWrites ? [] : protectedProjectWritePaths(cwd, homedir(), sandbox.settings.allowWrite)).map(
 			(path) => `Edit(${absoluteRulePath(path)}/**)`,
 		),
 		...agentCredentialPaths().map((path) => `Read(${absoluteRulePath(path)})`),
@@ -74,6 +75,7 @@ function factory(pi: ExtensionAPI): void {
 	let deny: string[] = [];
 	let builtInFileDeny: string[] = [];
 	let cwd: string | undefined;
+	let confinedWrites = false;
 
 	function loadDeny(ctx: ExtensionContext, { settings: sm, errors }: StartupSettings): void {
 		deny = forkSettings.denyRules(sm);
@@ -99,14 +101,20 @@ function factory(pi: ExtensionAPI): void {
 		cwd = ctx.cwd;
 		const read = startupSettings(event, ctx);
 		loadDeny(ctx, read);
-		builtInFileDeny = builtInFileDenyRules(cwd, read.settings);
+		builtInFileDeny = builtInFileDenyRules(cwd, read.settings, confinedWrites);
 		refreshBadge(ctx, read.settings.getDefaultProjectTrust());
 	});
 
-	pi.events.on(SANDBOX_SETTINGS_CHANGED, () => {
+	function refreshBuiltInDeny() {
 		if (cwd === undefined) return;
 		const sm = SettingsManager.create(cwd, undefined, { projectTrusted: false });
-		builtInFileDeny = builtInFileDenyRules(cwd, sm);
+		builtInFileDeny = builtInFileDenyRules(cwd, sm, confinedWrites);
+	}
+
+	pi.events.on(SANDBOX_SETTINGS_CHANGED, refreshBuiltInDeny);
+	pi.events.on(SANDBOX_FILE_WRITES_CONFINED, () => {
+		confinedWrites = true;
+		refreshBuiltInDeny();
 	});
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {

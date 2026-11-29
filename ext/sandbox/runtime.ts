@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { sharedRef } from "../_shared/global-state.ts";
@@ -215,6 +216,52 @@ export function stopSandbox(): Promise<void> {
 		state.set({ ...state.get(), status: { kind: "off" }, initialized: false });
 		if (initialized && sandbox) await sandbox.reset();
 	});
+}
+
+const HELPER_SHELL = "/bin/sh";
+const quoteArgument = (argument: string) => `'${argument.replaceAll("'", "'\\''")}'`;
+
+export async function runSandboxCommand(
+	argv: readonly [string, ...string[]],
+	cwd: string,
+	input?: string,
+): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
+	const { status, engine: sandbox } = state.get();
+	if (status.kind !== "ready" || !sandbox) {
+		const reason = status.kind === "unavailable" ? status.reason : "it has not started";
+		throw new Error(`Sandbox cannot run: ${reason}.`);
+	}
+	const command = `exec ${argv.map(quoteArgument).join(" ")}`;
+	const commandId = randomUUID();
+	try {
+		const wrapped = await sandbox.wrapWithSandbox(command, HELPER_SHELL, undefined, undefined, {
+			commandId,
+			commandText: command,
+		});
+		return await new Promise((resolve, reject) => {
+			const { HOME, PATH, TMPDIR } = process.env;
+			const child = execFile(
+				HELPER_SHELL,
+				["-c", wrapped],
+				{ cwd, env: { HOME, PATH, TMPDIR, LC_ALL: "C" }, encoding: "buffer" },
+				(error, stdout, stderr) => {
+					if (error && typeof error.code !== "number") {
+						reject(error);
+						return;
+					}
+					resolve({
+						exitCode: typeof error?.code === "number" ? error.code : 0,
+						stdout,
+						stderr: sandbox.annotateStderrWithSandboxFailures(commandId, stderr.toString("utf8")).trim(),
+					});
+				},
+			);
+			child.stdin?.on("error", () => {});
+			child.stdin?.end(input);
+		});
+	} finally {
+		sandbox.cleanupAfterCommand();
+	}
 }
 
 /**
