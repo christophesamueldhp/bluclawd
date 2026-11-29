@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { sharedRef } from "../_shared/global-state.ts";
 import type { BackgroundExec } from "../background-bash/background-bash.ts";
@@ -41,7 +43,7 @@ export interface SandboxEngine {
 export type SandboxStatus =
 	| { kind: "off" }
 	| { kind: "ready"; filesystemDisabled?: true }
-	| { kind: "unavailable"; reason: string };
+	| { kind: "unavailable"; reason: string; policyInvalid?: true };
 
 const state = sharedRef<{
 	status: SandboxStatus;
@@ -161,12 +163,14 @@ async function start(
 ): Promise<SandboxStatus> {
 	// `srt` keeps the callback it gets at initialize, so it gets one that follows the latest session's.
 	state.set({ ...state.get(), ask });
-	if (platform === "win32") {
-		return markSandboxUnavailable("the sandbox needs macOS, Linux or WSL2; on Windows run pi in WSL2");
-	}
 	try {
-		const checked = await checkRuntimeConfig(config);
-		if (typeof checked === "string") return markSandboxUnavailable(checked);
+		const checked = await checkRuntimeConfig(config).catch((error: unknown) =>
+			error instanceof Error ? error.message : String(error),
+		);
+		if (typeof checked === "string") return setStatus({ kind: "unavailable", reason: checked, policyInvalid: true });
+		if (platform === "win32") {
+			return markSandboxUnavailable("the sandbox needs macOS, Linux or WSL2; on Windows run pi in WSL2");
+		}
 		checked.credentials = {
 			...checked.credentials,
 			envVars: [
@@ -215,6 +219,77 @@ export function stopSandbox(): Promise<void> {
 		state.set({ ...state.get(), status: { kind: "off" }, initialized: false });
 		if (initialized && sandbox) await sandbox.reset();
 	});
+}
+
+const HELPER_SHELL = "/bin/sh";
+const quoteArgument = (argument: string) => `'${argument.replaceAll("'", "'\\''")}'`;
+
+export async function runSandboxCommand(
+	argv: readonly [string, ...string[]],
+	cwd: string,
+	input?: string,
+	{ signal, onLine }: { signal?: AbortSignal; onLine?: (line: string) => boolean } = {},
+): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
+	const { status, engine: sandbox } = state.get();
+	if (status.kind !== "ready" || !sandbox) {
+		const reason = status.kind === "unavailable" ? status.reason : "it has not started";
+		throw new Error(`Sandbox cannot run: ${reason}.`);
+	}
+	const command = `exec ${argv.map(quoteArgument).join(" ")}`;
+	const commandId = randomUUID();
+	try {
+		signal?.throwIfAborted();
+		const wrapped = await sandbox.wrapWithSandbox(command, HELPER_SHELL, undefined, signal, {
+			commandId,
+			commandText: command,
+		});
+		return await new Promise((resolve, reject) => {
+			const { HOME, PATH, TMPDIR } = process.env;
+			const child = spawn(HELPER_SHELL, ["-c", wrapped], { cwd, env: { HOME, PATH, TMPDIR, LC_ALL: "C" }, signal });
+			const stdout: Buffer[] = [];
+			const stderr: Buffer[] = [];
+			let stopped = false;
+			let failure: Error | undefined;
+			const lines = onLine && createInterface({ input: child.stdout, crlfDelay: Infinity });
+			if (lines && onLine) {
+				lines.on("line", (line) => {
+					if (!stopped && !onLine(line)) {
+						stopped = true;
+						child.kill();
+					}
+				});
+			} else {
+				child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+			}
+			child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+			child.on("error", (error) => {
+				failure = error;
+			});
+			child.on("close", (code, killedBy) => {
+				if (lines) lines.close();
+				if (failure || signal?.aborted || (code === null && !stopped)) {
+					reject(
+						failure ??
+							(signal?.aborted
+								? new Error("Operation aborted")
+								: new Error(`Sandbox command ended by ${killedBy}`)),
+					);
+					return;
+				}
+				resolve({
+					exitCode: stopped ? 0 : (code ?? 1),
+					stdout: Buffer.concat(stdout),
+					stderr: sandbox
+						.annotateStderrWithSandboxFailures(commandId, Buffer.concat(stderr).toString("utf8"))
+						.trim(),
+				});
+			});
+			child.stdin.on("error", () => {});
+			child.stdin.end(input);
+		});
+	} finally {
+		sandbox.cleanupAfterCommand();
+	}
 }
 
 /**

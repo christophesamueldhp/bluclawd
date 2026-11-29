@@ -2,7 +2,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
-import { createEventBus, type EventBus, getAgentDir, type SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import {
+	createEventBus,
+	type EventBus,
+	type ExtensionAPI,
+	type ExtensionToolContext,
+	getAgentDir,
+	type SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import permissions from "../ext/permissions/index.ts";
 import sandbox, { networkAsker } from "../ext/sandbox/index.ts";
@@ -133,13 +140,16 @@ describe("the extension", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	function load(settings: Record<string, unknown>) {
+	type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
+
+	function load(settings: Record<string, unknown>, registerTool?: (tool: RegisteredTool) => void) {
 		writeFileSync(join(getAgentDir(), "settings.json"), JSON.stringify(settings));
 		const handlers: Record<string, (event: any, ctx: any) => Promise<any>> = {};
 		const notes: string[] = [];
 		const commands: Record<string, any> = {};
 		const events = createEventBus();
 		sandbox({
+			registerTool,
 			registerCommand: (name: string, command: any) => {
 				commands[name] = command;
 			},
@@ -182,6 +192,20 @@ describe("the extension", () => {
 		return {
 			start: (event: SessionStartEvent) => handlers.session_start(event, permissionsCtx),
 			call: (toolName: string, path: string) => handlers.tool_call({ toolName, input: { path } }, permissionsCtx),
+		};
+	}
+
+	function loadFileTools(settings: Record<string, unknown>) {
+		const tools = new Map<string, RegisteredTool>();
+		const session = load(settings, (tool) => tools.set(tool.name, tool));
+		return {
+			...session,
+			async execute(name: string, input: Parameters<RegisteredTool["execute"]>[1]) {
+				const tool = tools.get(name);
+				if (!tool) throw new Error(`Expected a registered ${name} tool`);
+				const context = { cwd: session.ctx.cwd } as ExtensionToolContext;
+				return tool.execute(name, input, undefined, undefined, context);
+			},
 		};
 	}
 
@@ -228,23 +252,115 @@ describe("the extension", () => {
 		});
 	});
 
-	it("adds and removes built-in file tool rules when /sandbox changes", async () => {
-		const { handlers, ctx, events, command } = load({ permissions: { deny: ["Write(notes.txt)"] } });
+	it("keeps user file-tool rules while the sandbox handles its own credential protection", async () => {
+		const registerTool = vi.fn<(tool: RegisteredTool) => void>();
+		const { handlers, ctx, events, command } = load(
+			{ permissions: { deny: ["Read(notes.txt)", "Edit(notes.txt)"] } },
+			registerTool,
+		);
 		const permission = loadPermissions(ctx, events);
 		const event: SessionStartEvent = { type: "session_start", reason: "startup" };
 		await permission.start(event);
 		await handlers.session_start(event, ctx);
 		const credential = join(getAgentDir(), "auth.json");
+		writeFileSync(credential, "test credential");
 
-		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
+		expect(registerTool).not.toHaveBeenCalled();
 		expect(await permission.call("read", credential)).toBeUndefined();
+		expect(await permission.call("read", "notes.txt")).toMatchObject({ block: true });
+		expect(await permission.call("edit", "notes.txt")).toMatchObject({ block: true });
 		await command("on");
-		expect(await permission.call("write", ".pi/settings.json")).toMatchObject({ block: true });
-		expect(await permission.call("read", credential)).toMatchObject({ block: true });
-		await command("off");
 		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
 		expect(await permission.call("read", credential)).toBeUndefined();
+		expect(await permission.call("read", "notes.txt")).toMatchObject({ block: true });
+		expect(await permission.call("edit", "notes.txt")).toMatchObject({ block: true });
+		expect(registerTool.mock.calls.map(([tool]) => tool.name).sort()).toEqual([
+			"edit",
+			"find",
+			"grep",
+			"ls",
+			"read",
+			"write",
+		]);
+		const read = registerTool.mock.calls.find(([tool]) => tool.name === "read")?.[0];
+		if (!read) throw new Error("Expected a registered read tool");
+		const context = { cwd: dir } as ExtensionToolContext;
+		const readCredential = () => read.execute("read", { path: credential }, undefined, undefined, context);
+		await expect(readCredential()).rejects.toThrow("credential file");
+		await command("off");
+		expect(await readCredential()).toMatchObject({ content: [{ type: "text", text: "test credential" }] });
+	});
+
+	it("uses confined write and edit when on and pi's operations when off", async () => {
+		const registerTool = vi.fn<(tool: RegisteredTool) => void>();
+		const wrapped = vi.fn(async (command: string) => command);
+		engine.wrapWithSandbox = wrapped;
+		const { ctx, start, command, events } = load({ permissions: { deny: ["Write(notes.txt)"] } }, registerTool);
+		const permission = loadPermissions(ctx, events);
+		await permission.start({ type: "session_start", reason: "startup" });
+		await start();
+		expect(registerTool).not.toHaveBeenCalled();
+
+		await command("on");
+		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();
 		expect(await permission.call("write", "notes.txt")).toMatchObject({ block: true });
+		const write = registerTool.mock.calls.find(([tool]) => tool.name === "write")?.[0];
+		const edit = registerTool.mock.calls.find(([tool]) => tool.name === "edit")?.[0];
+		if (!write || !edit) throw new Error("Expected both file tools");
+		const context = { cwd: dir } as ExtensionToolContext;
+		const writeFile = (content: string) =>
+			write.execute("write", { path: "file.txt", content }, undefined, undefined, context);
+		const editFile = (from: string, to: string) =>
+			edit.execute(
+				"edit",
+				{ path: "file.txt", edits: [{ oldText: from, newText: to }] },
+				undefined,
+				undefined,
+				context,
+			);
+		await writeFile("on");
+		await editFile("on", "confined");
+		expect(wrapped).toHaveBeenCalledTimes(2);
+		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("confined");
+
+		await command("off");
+		await writeFile("off");
+		await editFile("off", "stock");
+		expect(wrapped).toHaveBeenCalledTimes(2);
+		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("stock");
+
+		engine.checkDependencies = () => ({ errors: ["runtime missing"], warnings: [] });
+		await command("on");
+		await expect(writeFile("refused")).rejects.toThrow("runtime missing");
+		await expect(editFile("stock", "refused")).rejects.toThrow("runtime missing");
+		expect(readFileSync(join(dir, "file.txt"), "utf8")).toBe("stock");
+	});
+
+	it("keeps policy-checked reads available when the runtime cannot start", async () => {
+		engine.checkDependencies = () => ({ errors: ["runtime missing"], warnings: [] });
+		writeFileSync(join(dir, "visible.txt"), "visible content");
+		mkdirSync(join(dir, "private"));
+		writeFileSync(join(dir, "private", "hidden.txt"), "hidden content");
+		const { start, execute, call, command, notes } = loadFileTools({
+			sandbox: { enabled: true, filesystem: { denyRead: ["private"] } },
+		});
+		await start();
+
+		expect((await execute("read", { path: "visible.txt" })).content).toEqual([
+			{ type: "text", text: "visible content" },
+		]);
+		for (const name of ["ls", "find"]) {
+			const result = await execute(name, { pattern: "*.txt" });
+			expect(result.content).toEqual([{ type: "text", text: "visible.txt" }]);
+			await expect(execute(name, { path: "private", pattern: "*.txt" })).rejects.toThrow("filesystem.denyRead");
+		}
+		await expect(execute("read", { path: "private/hidden.txt" })).rejects.toThrow("filesystem.denyRead");
+		await expect(execute("grep", { pattern: "visible" })).rejects.toThrow("runtime missing");
+		for (const name of ["bash", "monitor"]) {
+			expect(await call(name)).toMatchObject({ block: true, reason: expect.stringContaining("runtime missing") });
+		}
+		await command("status");
+		expect(notes.at(-1)).toContain("read, ls and find still use the sandbox policy");
 	});
 
 	it("shows status without writing or waiting, including without a UI", async () => {
@@ -382,20 +498,24 @@ describe("the extension", () => {
 		expect(notes[0]).toContain("boom");
 	});
 
-	it("refuses bash and monitor when pi cannot parse the global settings", async () => {
-		const { start, call } = load({});
+	it("refuses shells and every file tool when pi cannot parse the global settings", async () => {
+		const { start, call, execute } = loadFileTools({ sandbox: { enabled: true } });
 		const path = join(getAgentDir(), "settings.json");
-		writeFileSync(path, "{ not json");
 		const exec = vi.fn(async () => ({ exitCode: 0 }));
 		const wrapped = wrapExec(exec, () => undefined);
 		await start();
+		writeFileSync(path, "{ not json");
+		await start("reload");
 		const bash = await call("bash");
 		if (!bash?.block) await wrapped("printf ticket-9", dir, { onData: () => {} });
 		expect(exec).not.toHaveBeenCalled();
 		for (const result of [bash, await call("monitor")]) {
 			expect(result).toMatchObject({ block: true, reason: expect.stringContaining(path) });
 		}
-		expect(await call("read")).toBeUndefined();
+		for (const name of ["read", "ls", "find", "grep", "write", "edit"]) {
+			expect(await call(name)).toMatchObject({ block: true, reason: expect.stringContaining(path) });
+			await expect(execute(name, {})).rejects.toThrow(path);
+		}
 		expect(await call("powershell")).toBeUndefined();
 	});
 
@@ -404,7 +524,7 @@ describe("the extension", () => {
 		["project", { invalid: true }],
 		["global", "Write(notes.txt)"],
 		["project", ["Write(notes.txt)", false]],
-	])("refuses bash and monitor with the sandbox on and a bad %s deny list (%j)", async (scope, deny) => {
+	])("refuses shells and file tools with the sandbox on and a bad %s deny list (%j)", async (scope, deny) => {
 		const { start, call } = load({ sandbox: { enabled: true } });
 		const settings = { sandbox: { enabled: true }, permissions: { deny } };
 		mkdirSync(join(dir, ".pi"));
@@ -415,12 +535,11 @@ describe("the extension", () => {
 			() => undefined,
 		);
 		await start();
-		for (const tool of ["bash", "monitor"]) {
+		for (const tool of ["bash", "monitor", "read", "ls", "find", "grep", "write", "edit"]) {
 			const result = await call(tool);
 			expect(result).toMatchObject({ block: true, reason: expect.stringContaining(path) });
 			expect(result.reason).toContain("permissions.deny is not a list of rules");
 		}
-		expect(await call("read")).toBeUndefined();
 	});
 
 	it("refuses bash and monitor with the sandbox on when trusted project settings cannot be parsed", async () => {
@@ -469,12 +588,40 @@ describe("the extension", () => {
 		},
 	);
 
-	it("reports disabled filesystem protection in /sandbox status while the sandbox is on", async () => {
-		const { start, command, notes } = load({ sandbox: { enabled: true, filesystem: { disabled: true } } });
+	it("allows protected paths with filesystem protection off and reports the opt-out for all tools", async () => {
+		const { start, command, execute, notes } = loadFileTools({
+			sandbox: { enabled: true, filesystem: { disabled: true }, network: { allowedDomains: ["github.com"] } },
+		});
+		const credential = join(getAgentDir(), "auth.json");
+		writeFileSync(credential, "test credential");
 		await start();
+
+		await execute("write", { path: ".pi/x", content: "unconfined" });
+		expect(readFileSync(join(dir, ".pi", "x"), "utf8")).toBe("unconfined");
+		expect((await execute("read", { path: credential })).content).toEqual([
+			{ type: "text", text: "test credential" },
+		]);
 		await command("status");
-		expect(notes.at(-1)).toContain("Filesystem protection is off");
+		expect(notes.at(-1)).toContain("Filesystem protection is off for all tools");
 		expect(engine.configs[0]?.filesystem.disabled).toBe(true);
+		expect(engine.configs[0]?.network.allowedDomains).toEqual(["github.com"]);
+	});
+
+	it("keeps the filesystem opt-out for reads if the runtime cannot start", async () => {
+		engine.checkDependencies = () => ({ errors: ["runtime missing"], warnings: [] });
+		const { start, command, execute, notes } = loadFileTools({
+			sandbox: { enabled: true, filesystem: { disabled: true } },
+		});
+		const credential = join(getAgentDir(), "auth.json");
+		writeFileSync(credential, "test credential");
+		await start();
+
+		expect((await execute("read", { path: credential })).content).toEqual([
+			{ type: "text", text: "test credential" },
+		]);
+		await expect(execute("write", { path: ".pi/x", content: "refused" })).rejects.toThrow("runtime missing");
+		await command("status");
+		expect(notes.at(-1)).toContain("Filesystem protection is off for all tools");
 	});
 
 	it("restores bash and monitor on reload after fixing global settings", async () => {
@@ -504,7 +651,7 @@ describe("the extension", () => {
 		const path = join(getAgentDir(), "settings.json");
 		expect(notes).toEqual([
 			`${path} could not be read: its deny rules are not in effect`,
-			`Sandbox cannot run: ${path} could not be read or parsed. The model's bash and monitor are refused.`,
+			`Sandbox cannot run: ${path} could not be read or parsed. The model's shell and file tools are refused.`,
 		]);
 	});
 
@@ -514,7 +661,7 @@ describe("the extension", () => {
 		await missing.start();
 		expect(missing.notes).toHaveLength(1);
 		expect(missing.notes[0]).toContain("Sandbox cannot run: socat not installed");
-		expect(missing.notes[0]).toContain("The model's bash and monitor are refused.");
+		expect(missing.notes[0]).toContain("read, ls and find still use the sandbox policy");
 
 		await stopSandbox();
 		const wrong = load({ sandbox: { enabled: "yes" } });
@@ -545,11 +692,14 @@ describe("the extension", () => {
 	});
 
 	it("cannot run with a key srt does not know, so a misspelled protection never goes missing", async () => {
-		const { start, call, notes } = load({ sandbox: { enabled: true, credential: { envVars: [] } } });
+		const { start, call, execute, notes } = loadFileTools({
+			sandbox: { enabled: true, credential: { envVars: [] } },
+		});
 		await start();
-		expect(sandboxStatus()).toEqual({
-			kind: "unavailable",
-			reason: "sandbox.credential is not a sandbox setting",
+		await expect(execute("ls", {})).rejects.toThrow("sandbox.credential is not a sandbox setting");
+		expect(await call("read")).toMatchObject({
+			block: true,
+			reason: expect.stringContaining("sandbox.credential is not a sandbox setting"),
 		});
 		expect(notes[0]).toContain("sandbox.credential is not a sandbox setting");
 		expect(engine.configs).toEqual([]);

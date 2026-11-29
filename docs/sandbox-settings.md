@@ -55,8 +55,11 @@ relative path against pi's own working directory.
 
 The command changes only `enabled`; configure domains, filesystem rules and credentials in
 `settings.json`. The sandbox applies the built-in protections even with empty lists. Unreadable
-or malformed global settings are not overwritten. If activation fails, the setting stays on
-and the model's shell commands remain blocked until the configuration is fixed or the sandbox is disabled.
+or malformed global settings are not overwritten. If activation fails, the setting stays on.
+With a valid policy and an unavailable runtime, pi refuses `bash`, `monitor`, `grep`, `write`,
+and `edit` and reports the reason. `read`, `ls`, and `find` can still run because they check
+resolved paths, including symlink targets, in pi's own process.
+`ls` and `find` omit unreadable entries. Pi may still learn that a path exists while resolving it.
 
 ### When a change applies
 
@@ -72,8 +75,8 @@ and the model's shell commands remain blocked until the configuration is fixed o
 
 `srt`'s schema checks the whole config at every session start. A value it refuses, or a key it
 does not know, such as `credential` instead of `credentials`, leaves the sandbox
-unavailable. pi says why and names the key, and the model's `bash` and `monitor` are refused until
-it is fixed. A misspelled protection never just goes missing.
+unavailable. Pi names the key and refuses the model's shell and file tools. It also refuses these
+tools if the settings or deny lists needed to build the policy cannot be read.
 
 ## Network
 
@@ -111,9 +114,10 @@ could list it, read it and connect to both sockets. So on Linux the sandbox does
 directory that exists when it starts; one made, or removed and made again, while it runs stays
 readable to it.
 
-`filesystem.disabled: true` turns off the shell sandbox's read and write protections, including
+`filesystem.disabled: true` turns off filesystem protection for shells and file tools, including
 those for the server directories, credential files, protected project paths, and background job
-output. `/sandbox status` reports when filesystem protection is off. The socket deny still holds on
+output. Pi uses its own file tools in this mode and user permission rules still apply.
+`/sandbox status` warns that filesystem protection is off for all tools. The socket deny still holds on
 macOS, where it is a network rule, and on Linux, where every Unix socket is refused.
 
 Sockets bluclawd does not own, such as your tmux or Docker, follow these keys as written. ADR-0012 records why.

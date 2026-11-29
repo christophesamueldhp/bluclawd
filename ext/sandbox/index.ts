@@ -1,7 +1,13 @@
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	CONFIG_DIR_NAME,
+	createEditToolDefinition,
+	createFindToolDefinition,
+	createGrepToolDefinition,
+	createLsToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	type ExtensionAPI,
 	type ExtensionContext,
 	getAgentDir,
@@ -13,14 +19,8 @@ import {
 import { denyRules, invalidDenyScopes } from "../_shared/settings.ts";
 import { readSettings, startupSettings } from "../_shared/startup-settings.ts";
 import { timed } from "../_shared/timing.ts";
-import {
-	agentDirs,
-	globalSandboxSetting,
-	ownAndDefaultServerDirs,
-	runtimeConfig,
-	SANDBOX_SETTINGS_CHANGED,
-	saveSandboxEnabled,
-} from "./config.ts";
+import { globalSandboxSetting, saveSandboxEnabled } from "./config.ts";
+import { createConfinement } from "./confinement.ts";
 import { prepareReaper } from "./reaper.ts";
 import {
 	type AskNetwork,
@@ -34,6 +34,11 @@ import {
 	startSandbox,
 	stopSandbox,
 } from "./runtime.ts";
+
+const runtimeTools = new Set(["bash", "monitor", "write", "edit", "grep"]);
+const policyOnlyTools = new Set(["read", "ls", "find"]);
+const filesystemDisabledNotice = "Filesystem protection is off for all tools (sandbox.filesystem.disabled).";
+type FilePolicy = ReturnType<typeof createConfinement>;
 
 export function networkAsker(context: () => ExtensionContext | undefined): { ask: AskNetwork; forget(): void } {
 	const answers = new Map<string, Promise<boolean>>();
@@ -70,9 +75,17 @@ export function networkAsker(context: () => ExtensionContext | undefined): { ask
 	};
 }
 
-function notifyUnavailable(ctx: ExtensionContext, status: SandboxStatus): void {
+function notifyUnavailable(ctx: ExtensionContext, status: SandboxStatus, filePolicy: FilePolicy | undefined): void {
 	if (status.kind !== "unavailable") return;
-	ctx.ui.notify(`Sandbox cannot run: ${status.reason}. The model's bash and monitor are refused.`, "warning");
+	let tools = "The model's shell and file tools are refused.";
+	if (filePolicy) {
+		const reads =
+			filePolicy.config.filesystem.disabled === true
+				? `read, ls and find can still run. ${filesystemDisabledNotice}`
+				: "read, ls and find still use the sandbox policy.";
+		tools = `bash, monitor, write, edit and grep are refused. ${reads}`;
+	}
+	ctx.ui.notify(`Sandbox cannot run: ${status.reason}. ${tools}`, "warning");
 }
 
 function endsBackgroundShells(reason: SessionShutdownEvent["reason"]): boolean {
@@ -83,10 +96,65 @@ function factory(pi: ExtensionAPI): void {
 	resetBashWrapOnLoad();
 	let ctx: ExtensionContext | undefined;
 	let globalSettingsUnreadable = false;
+	let registered = false;
+	let filePolicy: FilePolicy | undefined;
 	const asker = networkAsker(() => ctx);
+
+	function registerFileTools(cwd: string) {
+		if (registered || !pi.registerTool) return;
+		const stock = {
+			read: createReadToolDefinition(cwd),
+			ls: createLsToolDefinition(cwd),
+			find: createFindToolDefinition(cwd),
+			grep: createGrepToolDefinition(cwd),
+			write: createWriteToolDefinition(cwd),
+			edit: createEditToolDefinition(cwd),
+		};
+		function activeTools(runtimeRequired: boolean) {
+			const status = sandboxStatus();
+			if (status.kind === "off") return stock;
+			if (status.kind === "unavailable" && (runtimeRequired || !filePolicy)) {
+				throw new Error(`Sandbox cannot run: ${status.reason}.`);
+			}
+			if (!filePolicy) throw new Error("Sandbox file tools are not ready.");
+			return filePolicy.config.filesystem.disabled === true ? stock : filePolicy.fileTools;
+		}
+		pi.registerTool({
+			...stock.read,
+			defaultActive: false,
+			execute: async (...args) => activeTools(false).read.execute(...args),
+		});
+		pi.registerTool({
+			...stock.ls,
+			defaultActive: false,
+			execute: async (...args) => activeTools(false).ls.execute(...args),
+		});
+		pi.registerTool({
+			...stock.find,
+			defaultActive: false,
+			execute: async (...args) => activeTools(false).find.execute(...args),
+		});
+		pi.registerTool({
+			...stock.grep,
+			defaultActive: false,
+			execute: async (...args) => activeTools(true).grep.execute(...args),
+		});
+		pi.registerTool({
+			...stock.write,
+			defaultActive: false,
+			execute: async (...args) => activeTools(true).write.execute(...args),
+		});
+		pi.registerTool({
+			...stock.edit,
+			defaultActive: false,
+			execute: async (...args) => activeTools(true).edit.execute(...args),
+		});
+		registered = true;
+	}
 
 	async function applySettings(startCtx: ExtensionContext, startEvent?: SessionStartEvent): Promise<void> {
 		ctx = startCtx;
+		filePolicy = undefined;
 		asker.forget();
 		try {
 			const { settings: sm, errors } = startEvent ? startupSettings(startEvent, startCtx) : readSettings(startCtx);
@@ -110,19 +178,15 @@ function factory(pi: ExtensionAPI): void {
 				const dir = invalidDenyScope === "global" ? getAgentDir() : join(startCtx.cwd, CONFIG_DIR_NAME);
 				throw new Error(`${join(dir, "settings.json")}: permissions.deny is not a list of rules`);
 			}
-			const status = await startSandbox(
-				runtimeConfig(
-					setting.settings,
-					denyRules(sm),
-					startCtx.cwd,
-					homedir(),
-					tmpdir(),
-					ownAndDefaultServerDirs(),
-					agentDirs(),
-				),
-				asker.ask,
-			);
-			notifyUnavailable(startCtx, status);
+			const confinement = createConfinement({
+				settings: setting.settings,
+				denyRules: denyRules(sm),
+				workspace: { cwd: startCtx.cwd, tmp: tmpdir() },
+			});
+			const status = await startSandbox(confinement.config, asker.ask);
+			if (status.kind !== "unavailable" || !status.policyInvalid) filePolicy = confinement;
+			registerFileTools(startCtx.cwd);
+			notifyUnavailable(startCtx, status, filePolicy);
 			const problem = status.kind === "ready" ? await prepareReaper() : undefined;
 			if (problem)
 				startCtx.ui.notify(
@@ -130,14 +194,16 @@ function factory(pi: ExtensionAPI): void {
 					"warning",
 				);
 		} catch (error) {
-			notifyUnavailable(startCtx, markSandboxUnavailable(error instanceof Error ? error.message : String(error)));
+			const status = markSandboxUnavailable(error instanceof Error ? error.message : String(error));
+			notifyUnavailable(startCtx, status, filePolicy);
+			registerFileTools(startCtx.cwd);
 		}
 	}
 
 	pi.on("session_start", async (event, startCtx) => applySettings(startCtx, event));
 
 	pi.registerCommand("sandbox", {
-		description: "Manage the global shell sandbox (/sandbox [on|off|status])",
+		description: "Manage the global sandbox (/sandbox [on|off|status])",
 		getArgumentCompletions: (prefix) =>
 			["on", "off", "status"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
 		handler: async (args, commandCtx) => {
@@ -164,16 +230,15 @@ function factory(pi: ExtensionAPI): void {
 					);
 					return;
 				}
-				pi.events.emit(SANDBOX_SETTINGS_CHANGED, undefined);
 				await applySettings(commandCtx);
 			}
 			const status = sandboxStatus();
 			if (status.kind === "unavailable") {
-				if (action === "status") notifyUnavailable(commandCtx, status);
+				if (action === "status") notifyUnavailable(commandCtx, status, filePolicy);
 				return;
 			}
 			commandCtx.ui.notify(
-				`Sandbox: ${status.kind === "ready" ? "on" : "off"}.${status.kind === "ready" && status.filesystemDisabled ? " Filesystem protection is off (sandbox.filesystem.disabled)." : ""}${status.kind === "ready" && !sandboxWraps() ? " Enable bluclawd's background-bash extension; bash is blocked without it." : ""}${action !== "status" ? " Saved globally. Restart existing background jobs; they do not change sandbox mode." : ""}`,
+				`Sandbox: ${status.kind === "ready" ? "on" : "off"}.${status.kind === "ready" && status.filesystemDisabled ? ` ${filesystemDisabledNotice}` : ""}${status.kind === "ready" && !sandboxWraps() ? " Enable bluclawd's background-bash extension; bash is blocked without it." : ""}${action !== "status" ? " Saved globally. Restart existing background jobs; they do not change sandbox mode." : ""}`,
 				status.kind === "ready" && status.filesystemDisabled ? "warning" : "info",
 			);
 		},
@@ -186,7 +251,10 @@ function factory(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event): Promise<ToolCallEventResult | undefined> => {
 		const status = sandboxStatus();
 		if (status.kind === "off") return undefined;
-		if (status.kind === "unavailable" && (event.toolName === "bash" || event.toolName === "monitor")) {
+		if (
+			status.kind === "unavailable" &&
+			(runtimeTools.has(event.toolName) || (!filePolicy && policyOnlyTools.has(event.toolName)))
+		) {
 			return { block: true, reason: `Sandbox cannot run: ${status.reason}.` };
 		}
 		if (event.toolName === "powershell" && !globalSettingsUnreadable) {

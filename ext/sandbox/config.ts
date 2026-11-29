@@ -1,13 +1,17 @@
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { FilesystemPathEntry, SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { defaultServerDir, getServerDir } from "../../daemon/paths.ts";
-import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
-import { taskOutputRoot } from "../background-bash/output-path.ts";
-import { pathRule } from "../permissions/rules.ts";
 
-export const SANDBOX_SETTINGS_CHANGED = "bluclawd:sandbox-settings-changed";
+export {
+	agentCredentialPaths,
+	PROTECTED_PROJECT_PATHS,
+	protectedProjectWritePaths,
+	runtimeConfig,
+	sandboxPath,
+	sandboxWriteDenies,
+} from "./confinement-config.ts";
 
 export interface SandboxSettings {
 	allowedDomains: string[];
@@ -100,51 +104,9 @@ export function parseSandbox(value: unknown): SandboxSetting {
 		: { kind: "off" };
 }
 
-/**
- * A settings path as the sandbox takes it, absolute because `srt` on Linux skips a
- * pattern whose first component is a wildcard.
- */
-export function sandboxPath(written: string, cwd: string, home: string): string {
-	// `srt` refuses a deny glob ending in a separator, since as a pattern it can match no path.
-	const path = written.replace(/(.)\/+$/, "$1");
-	if (path.startsWith("//")) return path.slice(1);
-	if (path === "~") return home;
-	if (path.startsWith("~/")) return join(home, path.slice(2));
-	return isAbsolute(path) ? path : join(cwd, path);
-}
-
-export const PROTECTED_PROJECT_PATHS = [
-	".pi",
-	".agents",
-	".git/hooks",
-	".git/config",
-	".vscode",
-	".idea",
-	".claude",
-	".mcp.json",
-] as const;
-
-export function protectedProjectWritePaths(cwd: string, home: string, globalAllowWrite: readonly string[]): string[] {
-	const released = new Set(globalAllowWrite.map((path) => resolve(sandboxPath(path, cwd, home))));
-	return PROTECTED_PROJECT_PATHS.flatMap((entry) => {
-		const path = resolve(cwd, entry);
-		if (!released.has(path)) return [path];
-		if (entry === ".pi" || entry === ".agents") return [];
-		if (entry === ".claude") return [join(path, "commands"), join(path, "agents")];
-		return [path];
-	});
-}
-
-export function sandboxWriteDenies(cwd: string, home: string, globalAllowWrite: readonly string[]) {
-	return [...protectedProjectWritePaths(cwd, home, globalAllowWrite), taskOutputRoot(home)].map((path) => ({
-		path,
-		literal: true as const,
-	}));
-}
-
 const MAX_LINKS = 40;
 
-function realPathOfExistingPrefix(path: string): string {
+export function realPathOfExistingPrefix(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch {
@@ -198,10 +160,6 @@ export function agentDirs(): string[] {
 	return linkSpellings(resolve(getAgentDir()));
 }
 
-export function agentCredentialPaths(agentDir = getAgentDir()): string[] {
-	return [resolve(agentDir, "auth.json"), resolve(agentDir, "bluclawd", "accounts.json")];
-}
-
 /**
  * The symlinks on the way to `spellings` that lie where a command may write. srt on Linux binds a deny path by its real
  * path, so a command there could swap such a link for a directory of its own.
@@ -212,51 +170,6 @@ export function swappableLinks(spellings: string[], allowWrite: string[]): strin
 		writable.some((dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep));
 	const links = new Set(spellings.map(firstLink).filter((link) => link !== undefined));
 	return [...links].filter((link) => isWritable(realPathOfExistingPrefix(dirname(link))));
-}
-
-export function runtimeConfig(
-	settings: SandboxSettings,
-	denyRules: string[],
-	cwd: string,
-	home: string,
-	tmp: string,
-	ownServerDirs: string[],
-	ownAgentDirs: string[],
-): UncheckedRuntimeConfig {
-	const ruled = (verbs: string[]) =>
-		denyRules.flatMap((rule) => {
-			const parsed = pathRule(rule);
-			return parsed && verbs.includes(parsed.verb) ? [resolveDenyRulePath(parsed.path, cwd, home)] : [];
-		});
-	const paths = (list: string[], rulePaths: string[] = []) => [
-		...new Set([...rulePaths, ...list.map((path) => sandboxPath(path, cwd, home))]),
-	];
-	const { network, filesystem, credentials, ...rest } = settings.written;
-	const credentialDenies = new Set([...ownServerDirs, ...ownAgentDirs.flatMap(agentCredentialPaths)]);
-	return {
-		...rest,
-		// Credential denies take precedence over `allowRead`.
-		credentials: {
-			...(credentials as object),
-			files: [...settings.credentialFiles, ...Array.from(credentialDenies, (path) => ({ path, mode: "deny" }))],
-		},
-		network: {
-			deniedDomains: [],
-			...(network as object),
-			allowedDomains: [...settings.allowedDomains],
-			// After the user's own entries, so no setting drops it; srt denies these over every Unix-socket allow (macOS).
-			denyUnixSockets: [...new Set([...settings.denyUnixSockets, ...ownServerDirs])],
-		},
-		filesystem: {
-			...(filesystem as object),
-			denyRead: paths(settings.denyRead, ruled(["Read"])),
-			allowWrite: paths([cwd, tmp, ...settings.allowWrite]),
-			denyWrite: [
-				...paths([...settings.denyWrite, ...ownAgentDirs], ruled(["Edit", "Write"])),
-				...sandboxWriteDenies(cwd, home, settings.allowWrite),
-			],
-		},
-	};
 }
 
 function droppedKeys(given: unknown, kept: unknown, path: string): string[] {

@@ -58,7 +58,7 @@ bluclawd has 18 extensions. Pi's own packages are peers; the vendored sandbox ru
 |---|---|
 | `tmux-launch` | outside tmux, `pi` starts its session as an agent-view pane and attaches to it |
 | `permissions` | deny-rule gate on every tool call; Alt+M |
-| `sandbox` | `/sandbox`; the model's `bash` and `monitor` run in the sandbox runtime when it is on |
+| `sandbox` | `/sandbox` confines the model's `bash`, `monitor`, `write` and `edit` writes |
 | `checkpoints` | `/rewind` |
 | `background-bash` | `/tasks`; the `bash`, `monitor` (off by default), `schedule_wakeup` (off by default) and `task_stop` tools |
 | `subagents` | model-only `subagent` tool (`general-purpose`, `explorer`, `reviewer`, plus trusted `.pi/agents/*.md` and `~/.pi/agent/agents/*.md`) |
@@ -698,6 +698,7 @@ Deny rules match the text of a call, so `grep -r KEY .` or a script that opens `
 still reads it. Turn on the sandbox to have the operating system stop that. The model's
 `bash` and `monitor` commands, and everything they start, then run inside Anthropic's
 [sandbox runtime](https://github.com/anthropics/sandbox-runtime), the one bluclawd uses.
+The orchestrator's `write` and `edit` tools send file writes through the same runtime.
 Run `/sandbox` for a menu, `/sandbox on` to enable, `/sandbox off` to disable, or
 `/sandbox status` to inspect the current runtime. The on or off state is saved globally and applies
 as soon as the agent is idle. Restart existing background jobs to apply it to them.
@@ -718,7 +719,7 @@ It is read when a session starts, so `/reload` after editing:
 ```
 
 - Read denies come from `Read` rules and `filesystem.denyRead`.
-- With filesystem protection enabled, sandboxed shells cannot read `auth.json` or
+- With filesystem protection enabled, sandboxed shells and file tools cannot read `auth.json` or
   `bluclawd/accounts.json` in pi's agent directory.
 - Writes: the working directory and the temp directory, plus `filesystem.allowWrite`; never
   what an `Edit` or `Write` rule denies. Under the sandbox a `Write` rule blocks `>>` too. On
@@ -733,12 +734,13 @@ It is read when a session starts, so `/reload` after editing:
 - `.git/hooks`, `.git/config`, `.mcp.json`, `.vscode/`, `.idea/`, `.claude/commands/`,
   and `.claude/agents/` stay protected regardless of `allowWrite`. An exact global entry can
   release `.pi/`, `.agents/`, or the rest of `.claude/`, subject to other deny rules.
-- While the sandbox is on, built-in deny rules also block pi's `write` and `edit` on the protected
-  project paths and follow the same releases as the shell. The built-in rules also block `read`,
-  `grep`, `find`, and `ls` calls that target either credential file. Pi reports the rule when it blocks a call.
-- `sandbox.filesystem.disabled: true` turns off shell filesystem protection. Shells can then
-  access the protected project paths, credential files, and background job output. `/sandbox status`
-  reports when filesystem protection is off.
+- The runtime enforces the orchestrator's `write` and `edit` limits and runs `grep` inside the sandbox.
+  `read`, `ls`, and `find` check resolved paths against the sandbox policy, including symlink targets.
+  User permission rules still apply in both sandbox modes. Confined `find` skips `.git` and `node_modules`
+  and currently searches other ignored files.
+- `sandbox.filesystem.disabled: true` turns off filesystem protection for shells and file tools.
+  Network restrictions and user permission rules still apply. `/sandbox status` warns that
+  filesystem protection is off for all tools.
 - No write reaches pi's agent directory, whatever `filesystem.allowWrite` says: a command cannot
   turn the sandbox off in its `settings.json`, add an extension or a skill there, or `pi install`.
   On Linux the sandbox does not start when a symlink on the way to it lies where commands may write
@@ -763,17 +765,17 @@ It is read when a session starts, so `/reload` after editing:
   started, so the sandbox does not start with `network.allowAllUnixSockets` there. On macOS,
   another pi install's private server sockets follow the configured Unix-socket rules. See
   [docs/sandbox-settings.md](docs/sandbox-settings.md#bluclawds-own-sockets).
-- When the sandbox cannot run, or its `sandbox` setting is malformed, the model's `bash` and
-  `monitor` are refused and pi says why. There is no unsandboxed fallback. `bash` is also
+- When the sandbox policy is valid but the runtime cannot start, pi refuses `bash`, `monitor`,
+  `write`, `edit`, and `grep` and reports the reason. `read`, `ls`, and `find` still follow the
+  configured filesystem policy. `bash` is also
   refused when bluclawd's background-bash extension is disabled, since pi's own `bash` does
   not run inside the sandbox. pi's `powershell` tool is blocked while it is on.
-- If pi cannot read or parse global settings, bluclawd refuses `bash` and `monitor` and names
-  the file. With the sandbox on, unreadable or unparseable settings in a trusted project or a
-  malformed `permissions.deny` in either scope also stop both tools. Settings in an untrusted
-  project are ignored. With the sandbox off, a malformed deny list only warns. Fix the file and
-  run `/reload` to restore the tools.
-- Outside the sandbox: commands you type with `!`, pi's own tools (`read`, `grep`, `edit`,
-  …, which the deny rules govern), MCP servers and other extensions; `monitor`'s `ws` source
+- If pi cannot read or parse global settings, bluclawd refuses the model's shell and file tools
+  and names the file. With the sandbox on, malformed sandbox settings, unreadable or unparseable
+  settings in a trusted project, and a malformed `permissions.deny` in either scope also stop
+  these tools. Settings in an untrusted project are ignored. With the sandbox off, a malformed
+  deny list only warns. Fix the file and run `/reload` to restore the tools.
+- Outside the sandbox: commands you type with `!`, MCP servers and other extensions; `monitor`'s `ws` source
   (an in-process WebSocket that reads no files); and background jobs already running when you
   turn the sandbox on, until they are restarted. An app the model
   starts cannot read `.env` either; run it yourself with `!`.
