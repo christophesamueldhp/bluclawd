@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEventBus,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	type EventBus,
 	type ExtensionAPI,
 	type ExtensionToolContext,
@@ -201,7 +203,10 @@ describe("the extension", () => {
 	}
 
 	function loadFileTools(settings: Record<string, unknown>) {
-		const tools = new Map<string, RegisteredTool>();
+		const tools = new Map<string, RegisteredTool>([
+			["read", createReadToolDefinition(dir)],
+			["write", createWriteToolDefinition(dir)],
+		]);
 		const session = load(settings, (tool) => tools.set(tool.name, tool));
 		return {
 			...session,
@@ -467,7 +472,7 @@ describe("the extension", () => {
 		const credential = join(getAgentDir(), "auth.json");
 		writeFileSync(credential, "test credential");
 
-		expect(registerTool).not.toHaveBeenCalled();
+		expect(registerTool.mock.calls.map(([tool]) => tool.name)).toEqual(["find", "grep"]);
 		expect(await permission.call("read", credential)).toBeUndefined();
 		expect(await permission.call("read", "notes.txt")).toMatchObject({ block: true });
 		expect(await permission.call("edit", "notes.txt")).toMatchObject({ block: true });
@@ -501,7 +506,7 @@ describe("the extension", () => {
 		const permission = loadPermissions(ctx, events);
 		await permission.start({ type: "session_start", reason: "startup" });
 		await start();
-		expect(registerTool).not.toHaveBeenCalled();
+		expect(registerTool.mock.calls.map(([tool]) => tool.name)).toEqual(["find", "grep"]);
 
 		await command("on");
 		expect(await permission.call("write", ".pi/settings.json")).toBeUndefined();

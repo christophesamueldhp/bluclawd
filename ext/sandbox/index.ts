@@ -130,6 +130,7 @@ function factory(pi: ExtensionAPI): void {
 	let ctx: ExtensionContext | undefined;
 	let globalSettingsUnreadable = false;
 	let registered = false;
+	let searchRegistered = false;
 	let filePolicy: FilePolicy | undefined;
 	let unconfinedSearch: Pick<FilePolicy["fileTools"], "grep" | "find">;
 	let folderReleases: ReturnType<typeof scopedFolderReleases> = [];
@@ -157,6 +158,22 @@ function factory(pi: ExtensionAPI): void {
 				? { ...stock, ...unconfinedSearch }
 				: filePolicy.fileTools;
 		}
+		if (!searchRegistered) {
+			pi.registerTool({
+				...stock.find,
+				...searchToolText(stock.find),
+				defaultActive: false,
+				execute: async (...args) => activeTools(false).find.execute(...args),
+			});
+			pi.registerTool({
+				...stock.grep,
+				...searchToolText(stock.grep),
+				defaultActive: false,
+				execute: async (...args) => activeTools(true).grep.execute(...args),
+			});
+			searchRegistered = true;
+		}
+		if (sandboxStatus().kind === "off") return;
 		pi.registerTool({
 			...stock.read,
 			defaultActive: false,
@@ -166,18 +183,6 @@ function factory(pi: ExtensionAPI): void {
 			...stock.ls,
 			defaultActive: false,
 			execute: async (...args) => activeTools(false).ls.execute(...args),
-		});
-		pi.registerTool({
-			...stock.find,
-			...searchToolText(stock.find),
-			defaultActive: false,
-			execute: async (...args) => activeTools(false).find.execute(...args),
-		});
-		pi.registerTool({
-			...stock.grep,
-			...searchToolText(stock.grep),
-			defaultActive: false,
-			execute: async (...args) => activeTools(true).grep.execute(...args),
 		});
 		pi.registerTool({
 			...stock.write,
