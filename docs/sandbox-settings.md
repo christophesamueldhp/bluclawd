@@ -1,9 +1,8 @@
 # Sandbox settings
 
-Every key of Anthropic's sandbox runtime (`srt`, `@anthropic-ai/sandbox-runtime` 0.0.81) that a
-JSON file can hold, and how to set it for bluclawd. The README's
-[Sandbox](../README.md#sandbox) section covers what the sandbox is for; `srt`'s own README
-(`node_modules/@anthropic-ai/sandbox-runtime/README.md`) has the full detail of each key.
+bluclawd uses a private build of Anthropic's sandbox runtime (srt), `0.0.81-bluclawd.5`.
+This reference covers the settings you can put in JSON and what bluclawd adds to them.
+For an overview, see [Sandbox](../README.md#sandbox).
 
 ## Where settings go
 
@@ -23,20 +22,21 @@ cannot change them. Runtime keys keep their names under
 }
 ```
 
-What bluclawd adds before it hands the config to `srt`:
+### Runtime configuration
 
 | Key | bluclawd's part |
 |---|---|
 | `enabled` | bluclawd's own switch; not sent to `srt` |
 | `profile`, `custom` | bluclawd's [profile settings](#profiles) |
 | `defaultSecrets` | Enables the [default secret file list](#default-secrets) when omitted or true |
+| `releases` | Stores [folder releases](#releases) by real path |
 | `network.allowedDomains` | Sent as written |
 | `network.deniedDomains` | Empty when unset, because `srt` requires the key |
 | `network.denyUnixSockets` | Plus bluclawd's server directories ([below](#bluclawds-own-sockets)) |
 | `credentials.files` | Plus bluclawd's server directories, pi's `auth.json`, and `bluclawd/accounts.json`, as `deny` |
 | `credentials.envVars` | Denies credential variables by name in sandboxed shells and always denies `EXA_API_KEY` |
 | `filesystem.denyRead` | Plus every `Read(<path>)` deny rule |
-| `filesystem.denyWrite` | Plus every `Edit(<path>)` and `Write(<path>)` deny rule, protected project paths, and pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) by every spelling through its symlinks. `allowWrite` cannot reopen the agent directory. On Linux a symlink on the way that lies in a writable path can still be swapped |
+| `filesystem.denyWrite` | Plus every `Edit(<path>)` and `Write(<path>)` deny rule, protected project paths, and pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) by every spelling through its symlinks. `allowWrite` cannot reopen the agent directory. On Linux the sandbox refuses to start if a symlink to the agent directory can be swapped from a writable path |
 | `filesystem.allowWrite` | Extra writable paths in the `workspace` profile |
 | `filesystem.releaseMandatoryWriteDenies` | Derived from protected path releases and exact global `allowWrite` entries |
 | Everything else | Sent as written |
@@ -59,18 +59,23 @@ relative path against pi's own working directory.
   profile you chose and defaults to `workspace`.
 - `/sandbox status`: show the runtime state, startup failures, and releases in effect.
 
-Configure domains, filesystem rules and credentials in `settings.json`. The sandbox applies the built-in
-protections even with empty lists. Unreadable
-or malformed global settings are not overwritten. If activation fails, the setting stays on.
-With a valid policy and an unavailable runtime, pi refuses `bash`, `monitor`, `grep`, `write`,
-and `edit` and reports the reason. `read`, `ls`, and `find` can still run because they check
-resolved paths, including symlink targets, in pi's own process.
-`ls` and `find` omit unreadable entries. Pi may still learn that a path exists while resolving it.
+## What the sandbox covers
+
+With filesystem protection on, `write` and `edit` write through a helper in the sandbox
+runtime, and `grep` runs ripgrep inside it. `read`, `ls`, and `find` check resolved paths,
+including symlink targets, in pi's process. Pi's path probes can reveal that a file exists
+outside the policy. Reading its contents requires access under the policy. See
+[Default secrets](#default-secrets) for which names can appear in a listing.
+
+With the orchestrator's sandbox off, only your deny rules apply to its tools, by matching the
+text of a call. Sandbox defaults apply when you turn the sandbox on, even with empty settings
+lists.
 
 Subagent runs always use their own sandbox. The run's definition records the orchestrator's
-default-secret switch and effective releases at admission. The run's write limits remain its
-worktree and private temp directory. A run has no `/sandbox` command and cannot change its definition.
-Run `grep` uses `rg` from `PATH` because the run cannot read pi's private tool directory.
+default-secret switch, effective releases, and search setting at admission. The run can write
+to its private temp directory and, if it has an isolated worktree, to that worktree. Its
+worktree's `.git` and the shared Git directory stay protected. The run has no `/sandbox`
+command. Run `grep` uses `rg` from `PATH`. See [Subagents](../README.md#subagents).
 
 ### File search
 
@@ -113,7 +118,9 @@ in this profile. Custom keeps system toolchain paths readable on macOS and Linux
 installed elsewhere to `custom.read`. If Git's global config is outside the profile, Git skips it.
 
 Filesystem denies still apply. With filesystem protection enabled, Integration follows the
-orchestrator's write policy. In `read-only` the run's changes wait for a later Integration.
+orchestrator's write policy. In `read-only` you can preview the changes and apply them later.
+If the profile or a deny blocks a selected path, Integration reports the path and keeps the
+run's changes available.
 
 ### When a change applies
 
@@ -125,24 +132,31 @@ orchestrator's write policy. In `read-only` the run's changes wait for a later I
   `requireHostMatch` and `ambiguousRequestTarget`. bluclawd keeps the sandbox running across
   `/new`, `/resume`, `/fork` and `/reload`. If in doubt, quit and restart.
 
-### A wrong setting
+### When the sandbox cannot start
 
-`srt`'s schema checks the whole config at every session start. A value it refuses, or a key it
-does not know, such as `credential` instead of `credentials`, leaves the sandbox
-unavailable. Pi names the key and refuses the model's shell and file tools. It also refuses these
-tools if the settings or deny lists needed to build the policy cannot be read.
+With the sandbox on, unreadable or invalid policy inputs stop all its shell and file tools.
+These inputs include global and trusted project settings, deny lists, custom profile lists,
+and releases. The runtime also validates the config at session start. An unknown key such as
+`credential` leaves the policy unavailable. Fix the reported setting or file and run `/reload`.
+
+If the policy is valid and the runtime cannot start, `bash`, `monitor`, `write`, `edit`, and
+`grep` report the runtime failure. `read`, `ls`, and `find` can still run under the policy.
+An activation failure leaves the sandbox enabled in settings. Unreadable or malformed global
+settings also stop these tools with the sandbox off.
 
 ### Releases
 
 Use `/sandbox allow <path>` in the terminal to release one protected project path or one default
-secret path. Use the path named by the refusal. For example, `/sandbox allow ~/.config/gh` opens
-the GitHub CLI configuration directory. Use `/sandbox allow env GH_TOKEN` to pass that variable
-to sandboxed commands. Pi's saved credentials, bluclawd's saved accounts, and `EXA_API_KEY` stay
-blocked. Network rules, explicit denies, and the profile's read and write limits still apply.
+secret path. File tool refusals for these paths can show the matching command. For example,
+`/sandbox allow ~/.config/gh` releases the GitHub CLI configuration directory. Use
+`/sandbox allow env GH_TOKEN` to pass that variable to sandboxed commands. Network rules,
+explicit denies, and the profile's read and write limits still apply. See
+[Default secrets](#default-secrets) for the credential protections that remain.
 
 The release lasts for the current session by default. Add `--folder` to save it in the global
-`sandbox.releases` settings under the current folder's real path. That scope covers the folder
-and its subfolders. Project settings cannot grant releases.
+`sandbox.releases` settings under the current folder's real path. That scope covers the folder,
+its subfolders, and the runs admitted there. Only you can grant releases from the terminal.
+Use `/sandbox status` to see the releases in effect.
 
 Use `/sandbox revoke <path>` or `/sandbox revoke env GH_TOKEN` to remove a session release.
 Add `--folder` to remove the nearest matching folder release. Changes apply when the agent is
@@ -184,12 +198,6 @@ could list it, read it and connect to both sockets. So on Linux the sandbox does
 directory that exists when it starts; one made, or removed and made again, while it runs stays
 readable to it.
 
-`filesystem.disabled: true` turns off filesystem protection for shells and file tools, including
-those for the server directories, credential files, protected project paths, and background job
-output. Pi uses its own file tools in this mode and user permission rules still apply.
-`/sandbox status` warns that filesystem protection is off for all tools. The socket deny still holds on
-macOS, where it is a network rule, and on Linux, where every Unix socket is refused.
-
 Sockets bluclawd does not own, such as your tmux or Docker, follow these keys as written. ADR-0012 records why.
 
 ### TLS termination (experimental)
@@ -217,39 +225,48 @@ code, not JSON, so these keys do nothing from settings. They are `allowPlaintext
 
 | Key | Value | What it does |
 |---|---|---|
+| `disabled` | boolean | Turns off the orchestrator's filesystem protection for shells, all six file tools, and Integration |
 | `denyRead` | paths | Not readable (plus `Read` deny rules). On Linux a denied file is not writable either |
 | `allowRead` | paths | Readable again inside a `denyRead` area. For example, deny `private` and allow `private/README.md` |
 | `allowWrite` | paths | Extra writable paths in the `workspace` profile |
-| `denyWrite` | paths | Not writable even inside `allowWrite`; wins over `allowWrite` |
+| `denyWrite` | paths | Blocks writes, including within an `allowWrite` path |
+
+With `sandbox.filesystem.disabled: true`, the orchestrator's file tools run without sandbox path
+checks. User deny rules and the search setting still apply to them. The runtime still handles
+shell commands and enforces network rules. The Unix socket deny still applies on macOS, where it
+is a network rule, and on Linux, where the runtime refuses every Unix socket. `/sandbox status`
+warns that filesystem protection is off for all tools. Runs keep their own filesystem policy.
 
 Paths take globs: `*`, `**`, `?`, `[abc]`. On Linux, `allowWrite` and `denyWrite` take literal
 paths and accept a trailing `/**` for a directory and its contents. A read glob needs a literal
 directory below the filesystem root, so `/**/*.pem` is unsupported. If the runtime reports an
-unsupported pattern, `/sandbox status` names it and bluclawd refuses `bash` and `monitor`.
-Run shells also refuse to start. Replace the pattern with a literal path and run `/reload`.
+unsupported pattern, `/sandbox status` names it and tools that need the runtime are refused.
+Replace the pattern with a literal path and run `/reload`.
 
 A leading `/` in `allowWrite`, `denyRead`, or `denyWrite` names an absolute path.
 File deny rules in `permissions.deny` follow the [permissions syntax](../README.md#permissions).
 
-bluclawd protects `.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`, `.idea/`,
-`.claude/` and `.mcp.json` in the working directory before those paths exist. A run's shell
-uses its worktree as the working directory. Use `/sandbox allow .vscode` to release that path
-for the shell and file tools. You can also name a protected path exactly in the global
-`allowWrite` list to release it. An entry
-for `.` or a file within a protected directory leaves that protection in place. Use `.claude`
-to release the whole directory, including settings, commands and agents. Entries for
-`.claude/commands` or `.claude/agents` alone leave the parent directory protected.
+With filesystem protection on, bluclawd protects `.pi/`, `.agents/`, `.git/hooks`,
+`.git/config`, `.vscode/`, `.idea/`, `.claude/`, and `.mcp.json` from writes, even before
+those paths exist. Use `/sandbox allow .vscode` to release that path for the shell and file
+tools. A matching entry in the global `filesystem.allowWrite` list also releases the path.
+The entry must name the protected path itself. Use `.claude` to release the whole directory,
+including settings, commands, and agents. The command refuses `.claude/commands` or
+`.claude/agents` on its own.
 
 Remove the old `allowGitConfig` key from existing settings. To release `.git/config`,
-run `/sandbox allow .git/config` or add it to `allowWrite`. The private runtime's
-`releaseMandatoryWriteDenies` list is derived by bluclawd and also applies to matching names
-below the working directory. The profile's writable directories, explicit write denies and the
-run shell's Git protections still apply. The runtime always denies writes to shell startup files
-such as `.bashrc`, `.zshrc` and `.profile`, as well as `.gitconfig`, `.gitmodules` and `.ripgreprc`.
+run `/sandbox allow .git/config` or add it to `allowWrite`. bluclawd sets the private runtime's
+`releaseMandatoryWriteDenies` list from the releases in effect. The runtime applies those
+releases to its own matching names below the working directory too. Profile limits, explicit
+write denies, and the run's extra Git protections still apply.
+
+The runtime's mandatory write denies for `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`,
+`.profile`, `.gitconfig`, `.gitmodules`, and `.ripgreprc` have no release. See
+[ADR-0002](adr/0002-private-srt-build.md).
 
 ## Credentials
 
-Keep secrets out of what the model's commands can see. Only the entries listed are affected.
+Add file or environment entries to the protections in [Default secrets](#default-secrets).
 
 ```json
 "credentials": {
@@ -288,10 +305,11 @@ Other keys of `credentials`:
 
 ### Default secrets
 
-With filesystem protection on, the orchestrator's shell and file tools hide `.env*`, `*.pem`
-and `*.key` in the project, plus `~/.ssh`, `~/.aws`, `~/.config/gh` and `~/.npmrc`.
-`.env.example`, `.env.sample` and `.env.template` are exempt. `ls` and `find` can show
-secret filenames. `write` and `edit` refuse those paths on both platforms.
+With filesystem protection on, the shell and file tools deny reads of `.env*`, `*.pem`,
+and `*.key` across the project tree, plus the fixed paths `~/.ssh`, `~/.aws`, `~/.config/gh`,
+and `~/.npmrc`. The patterns exempt `.env.example`, `.env.sample`, and `.env.template`.
+`ls` and `find` can show secret filenames and omit denied directories such as `~/.ssh`.
+On both platforms `write` and `edit` refuse default-secret paths, even before the files exist.
 
 On macOS the shell gets read denies for default secrets, and writes follow the sandbox's other
 filesystem rules. On Linux the runtime also prevents writing files protected by a read deny.
@@ -299,8 +317,10 @@ The project list is expanded when each Linux command starts. A matching file cre
 command is protected starting with the next command.
 
 Set global `sandbox.defaultSecrets: false` to turn off the optional file list. Pi's `auth.json`
-and `bluclawd/accounts.json` stay denied while filesystem protection is on. A sandboxed shell
-also drops credential variables such as `GH_TOKEN`, `NPM_TOKEN` and `PGPASSWORD`.
+and `bluclawd/accounts.json` stay unreadable while filesystem protection is on. A sandboxed
+shell also drops credential variables such as `GH_TOKEN`, `NPM_TOKEN`, and `PGPASSWORD` even
+when you turn off the file list. You can release a single matching variable. The sandbox always
+withholds `EXA_API_KEY` from model shell commands.
 
 ## Other
 

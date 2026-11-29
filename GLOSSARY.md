@@ -101,7 +101,7 @@ _Avoid_: idle, stopped, done (while runs are working)
 ### Confinement
 
 **Sandbox**:
-The boundary around the model's commands and file tools. A run always uses its own sandbox and takes the orchestrator's default-secret setting and releases at admission.
+The boundary around the model's commands and file tools. The orchestrator's sandbox is opt-in. A run always uses its own sandbox and takes the orchestrator's default-secret setting and releases at Admission.
 _Avoid_: permissions, deny rules (they match text and hold with the sandbox off)
 
 **Deny rule**:
@@ -113,15 +113,15 @@ The model's filesystem access while the sandbox is on. Read-only confines writes
 _Avoid_: mode, permission mode
 
 **Protected path**:
-A path in the project that configures an agent or Git, such as `.pi/` or `.git/hooks`, which nothing the model runs may write unless the user releases it.
+A project configuration path, such as `.pi/` or `.git/hooks`, that the filesystem sandbox protects from writes by default.
 _Avoid_: secret (the files the model may not read)
 
 **Default secret**:
-A file or environment variable that holds credentials, such as `.env`, `~/.ssh` or `GH_TOKEN`, which the sandbox keeps from the model unless the user releases it.
+A path in the sandbox's optional credential file list, such as `.env` or `~/.ssh`. The list restricts reads. File tools also refuse writes to these paths.
 _Avoid_: protected path (the paths the model may not write)
 
 **Release**:
-The user's exception that lets the model reach one protected path or default secret, for a session or for a project folder. Only the user grants one; a run gets its orchestrator's.
+The user's exception for one protected path, default secret, or credential variable. A release applies to a session or project folder. A run takes its orchestrator's releases at Admission.
 _Avoid_: allow rule, permission, grant
 
 ### Tasks
