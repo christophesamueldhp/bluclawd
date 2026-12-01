@@ -161,7 +161,8 @@ export function createRunShell(
 	const ensureReady = () => {
 		const preparationStarted = Date.now();
 		const prepared = (outcome: Record<string, unknown>) =>
-			diag(agentDir, "sandbox.prepared", { run: scope.runId, ms: Date.now() - preparationStarted, ...outcome });
+			diag(agentDir, "sandbox.prepare", { run: scope.runId, ms: Date.now() - preparationStarted, ...outcome });
+		if (!ready) diag(agentDir, "sandbox.prepare.start", { run: scope.runId });
 		ready ??= prepare().then(
 			(result) => {
 				prepared(typeof result === "string" ? { refused: result } : {});
@@ -191,6 +192,7 @@ export function createRunShell(
 			const shell = await ensureReady();
 			if (typeof shell === "string") throw new Error(`Refused: ${shell}.`);
 			const started = Date.now();
+			diag(agentDir, "sandbox.command.start", { run: scope.runId });
 			const { manager, config, contained } = shell;
 			const filesystem = confinement.commandFilesystem(config.filesystem, process.platform, signal);
 			const result = await run(

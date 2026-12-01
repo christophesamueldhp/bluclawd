@@ -468,6 +468,7 @@ export async function executeRpcRun(
 	const host = prepareRpcHost(launch.runDir, spec);
 	if (launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
 		const testStarted = Date.now();
+		diag(launch.agentDir, "orchestrator.containment.start", { run: record.runId });
 		const ready = await prepareRunContainment();
 		diag(launch.agentDir, "orchestrator.containment", {
 			run: record.runId,
