@@ -163,7 +163,7 @@ describe.skipIf(!hasTmux)("a read-only run on pi's RPC", () => {
 			tools: ["read", "bash"],
 		};
 		real.script("main", [
-			{ tool: "subagent", args: { agent, name: "shelly", task: "Run ls." } },
+			{ tool: "subagent", args: { agent, name: "shelly", task: "Run ls." }, expectError: true },
 			{ text: "refused" },
 		]);
 		real.start(["--", "delegate"]);

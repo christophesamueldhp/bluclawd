@@ -88,7 +88,11 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 				{ agent: "outsider", name: "outside", cwd: "repo/pkg" },
 			];
 			real.script("main", [
-				...launches.map((args) => ({ tool: "subagent", args: { ...args, task: "Say hi." } })),
+				...launches.map((args) => ({
+					tool: "subagent",
+					args: { ...args, task: "Say hi." },
+					...(args.name === "outside" ? { expectError: true as const } : {}),
+				})),
 				{ text: "done" },
 			]);
 			for (const { name } of launches) real.script(name, [{ text: "Hi." }]);
@@ -121,7 +125,11 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 			writeFileSync(join(other, ".pi", "SYSTEM.md"), "Project prompt from other.");
 			const trustBypass = { agentScope: "project", confirmProjectAgents: false };
 			real.script("main", [
-				{ tool: "subagent", args: { agent: "sneaky", name: "refused", cwd: other, task: "Go.", ...trustBypass } },
+				{
+					tool: "subagent",
+					args: { agent: "sneaky", name: "refused", cwd: other, task: "Go.", ...trustBypass },
+					expectError: true,
+				},
 				{ tool: "subagent", args: { agent: "explorer", name: "plain", cwd: other, task: "Go." } },
 				{ text: "first round" },
 			]);
@@ -180,7 +188,7 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 		role(real.cwd, "auditor", "Audit v2.", undefined, ["tools: [read, bash]"]);
 		real.script("main", [
 			...JSON.parse(readFileSync(join(real.agentDir, "faux", "main.json"), "utf8")),
-			{ tool: "subagent", args: { agent: "auditor", name: "second", task: "Audit again." } },
+			{ tool: "subagent", args: { agent: "auditor", name: "second", task: "Audit again." }, expectError: true },
 			{ text: "refused" },
 		]);
 		real.tmux.sendKeys(pane, ["again", "Enter"]);
@@ -210,7 +218,11 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 				{ agent: "composer", name: "compose" },
 			];
 			real.script("main", [
-				...launches.map((args) => ({ tool: "subagent", args: { ...args, task: "Go." } })),
+				...launches.map((args) => ({
+					tool: "subagent",
+					args: { ...args, task: "Go." },
+					...(args.name === "tests" ? { expectError: true as const } : {}),
+				})),
 				{ text: "done" },
 			]);
 			for (const { name } of launches) real.script(name, [{ text: "Done." }]);
@@ -238,8 +250,8 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 			"---\nname: twin\ndescription: Second.\n---\nSecond twin.",
 		);
 		real.script("main", [
-			{ tool: "subagent", args: { agent: "explorer", name: "broken", task: "Go." } },
-			{ tool: "subagent", args: { agent: "twin", name: "either", task: "Go." } },
+			{ tool: "subagent", args: { agent: "explorer", name: "broken", task: "Go." }, expectError: true },
+			{ tool: "subagent", args: { agent: "twin", name: "either", task: "Go." }, expectError: true },
 			{ text: "refused" },
 		]);
 		real.start(["--", "delegate"]);

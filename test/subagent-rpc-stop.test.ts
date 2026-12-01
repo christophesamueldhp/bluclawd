@@ -72,7 +72,10 @@ describe.skipIf(!hasTmux)("stopping an RPC run", () => {
 		const real = await startOrchestrator();
 		pi = real;
 		const gate = join(real.cwd, "back.go");
-		real.script("main", [{ calls: [launch("back"), launch("fore", true)] }, { text: "read back's report" }]);
+		real.script("main", [
+			{ calls: [launch("back"), launch("fore", true)], expectError: true },
+			{ text: "read back's report" },
+		]);
 		real.script("fore", [{ text: "Never.", until: join(real.cwd, "never") }]);
 		real.script("back", [{ text: "Back done.", until: gate }]);
 		const pane = real.start(["--", "delegate"]);
@@ -153,7 +156,7 @@ describe.skipIf(!hasTmux)("stopping an RPC run", () => {
 				{ text: "waiting" },
 				{ tool: "subagent_stop", args: { agent: "work" } },
 				{ text: "stopped it" },
-				{ tool: "subagent_message", args: { to: "work", content: "Carry on." } },
+				{ tool: "subagent_message", args: { to: "work", content: "Carry on." }, expectError: true },
 				{ text: "it takes no message" },
 				{ tool: "subagent_resume", args: { agent: "work", task: "Now finish." } },
 				{ text: "resumed it" },

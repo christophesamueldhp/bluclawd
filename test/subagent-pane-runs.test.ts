@@ -152,7 +152,10 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 				},
 				{ text: "waiting" },
 			]);
-			real.script("look", [{ tool: "read", args: { path: "secret.gated" } }, { text: "It was blocked." }]);
+			real.script("look", [
+				{ tool: "read", args: { path: "secret.gated" }, expectError: true },
+				{ text: "It was blocked." },
+			]);
 			const orchestrator = real.start(["--", "Delegate the look."]);
 			await real.waitForRequests("look", 1);
 			const { runId, dir } = runRecord(real.agentDir, "look");

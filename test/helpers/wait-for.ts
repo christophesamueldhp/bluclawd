@@ -1,17 +1,74 @@
+import { existsSync, readFileSync } from "node:fs";
 import { vi } from "vitest";
+import { type UnexpectedToolError, unexpectedToolErrorsPath } from "../fixtures/real-pi/faux.ts";
 import { readinessMs } from "./heartbeats.ts";
+import { runStages } from "./run-files.ts";
+
+const reportedToolErrors = new Map<string, number>();
+let realPiAgentDir: string | undefined;
+
+/** Makes every wait fail at once on a tool error this real pi did not expect, and say where its runs stand. */
+export function watchRealPi(agentDir: string | undefined): void {
+	realPiAgentDir = agentDir;
+}
+
+/** The tool errors a real pi's faux scripts did not expect, and no test has been told of yet. */
+export function unreportedToolErrors(agentDir = realPiAgentDir): Error | undefined {
+	if (!agentDir || !existsSync(unexpectedToolErrorsPath(agentDir))) return undefined;
+	const failures = readFileSync(unexpectedToolErrorsPath(agentDir), "utf8")
+		.split("\n")
+		.slice(0, -1)
+		.map((line) => JSON.parse(line) as UnexpectedToolError);
+	const reported = reportedToolErrors.get(agentDir) ?? 0;
+	if (failures.length <= reported) return undefined;
+	reportedToolErrors.set(agentDir, failures.length);
+	return new Error(
+		failures
+			.slice(reported)
+			.map(
+				({ session, step, tool, text }) =>
+					`${session}'s ${tool} failed, which its script did not expect (step ${step}): ${text}`,
+			)
+			.join("\n"),
+	);
+}
+
+type Waited<T> = { toolFailed: Error } | { result: T };
 
 export function waitFor<T>(check: () => T): Promise<Exclude<T, false>> {
 	const stillFalseWithCallerStack = new Error(`condition still false after ${readinessMs}ms`);
 	// biome-ignore lint/plugin: the one place that sizes vi.waitFor's deadline.
-	return vi.waitFor(
-		() => {
-			const result = check();
-			if (result === false) throw stillFalseWithCallerStack;
-			return result as Exclude<T, false>;
-		},
-		{ timeout: readinessMs },
-	);
+	return vi
+		.waitFor(
+			(): Waited<Exclude<T, false>> | Promise<Waited<Exclude<T, false>>> => {
+				let checked: { result: T } | { error: unknown };
+				try {
+					checked = { result: check() };
+				} catch (error) {
+					checked = { error };
+				}
+				const toolFailed = unreportedToolErrors();
+				// A tool error ends the wait at once, which a throw here would not: vi.waitFor retries it.
+				if (toolFailed) return { toolFailed };
+				if ("error" in checked) throw checked.error;
+				const { result } = checked;
+				if (result instanceof Promise) return result.then((value) => ({ result: value }));
+				if (result === false) throw stillFalseWithCallerStack;
+				return { result: result as Exclude<T, false> };
+			},
+			{ timeout: readinessMs },
+		)
+		.then(
+			(waited) => {
+				if ("toolFailed" in waited) throw waited.toolFailed;
+				return waited.result;
+			},
+			(error: unknown) => {
+				const stage = realPiAgentDir ? runStages(realPiAgentDir) : "";
+				if (stage && error instanceof Error) error.message += `\n${stage}`;
+				throw error;
+			},
+		);
 }
 
 export async function waitWhileProgressing<T>(check: () => T, progress: () => number): Promise<T> {

@@ -216,7 +216,10 @@ describe.skipIf(!hasTmux)("the daemon's queue of RPC runs", () => {
 			]);
 			real.script("first", [{ text: "Looked." }, { text: "Looked again." }]);
 			real.script("hold", [{ text: "Held.", until: gate }]);
-			real.script("later", [{ tool: "read", args: { path: "secret.txt" } }, { text: "Audited." }]);
+			real.script("later", [
+				{ tool: "read", args: { path: "secret.txt" }, expectError: true },
+				{ text: "Audited." },
+			]);
 			real.script("denied", [{ text: "Ran." }]);
 			real.start(["--", "delegate"]);
 			await real.waitForRequests("hold", 1);

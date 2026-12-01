@@ -8,6 +8,7 @@ import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
 import { processGroupAlive } from "../../daemon/processes.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { type RunHostLaunch, runPaneSession, runQueueKey, type SlotClaim } from "../../daemon/run-queue.ts";
+import { diag } from "../_shared/diag.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { ownAndDefaultServerDirs } from "../sandbox/config.ts";
 import {
@@ -466,7 +467,13 @@ export async function executeRpcRun(
 	let contained: RunContainment | undefined;
 	const host = prepareRpcHost(launch.runDir, spec);
 	if (launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
+		const testStarted = Date.now();
 		const ready = await prepareRunContainment();
+		diag(launch.agentDir, "orchestrator.containment", {
+			run: record.runId,
+			ms: Date.now() - testStarted,
+			...(ready.ok ? {} : { refused: ready.reason }),
+		});
 		if (ready.ok) {
 			contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
 		} else if (launch.tools.includes("bash")) {

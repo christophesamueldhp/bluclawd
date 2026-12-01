@@ -6,6 +6,7 @@ import { type BashOperations, createLocalBashOperations } from "@earendil-works/
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { namesCredential } from "../_shared/credential-env.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
+import { diag } from "../_shared/diag.ts";
 import { pathRule } from "../permissions/rules.ts";
 import { agentCredentialPaths, checkRuntimeConfig, linuxGlobRefusal, type SandboxSetting } from "../sandbox/config.ts";
 import { createConfinement } from "../sandbox/confinement.ts";
@@ -158,12 +159,17 @@ export function createRunShell(
 
 	let ready: ReturnType<typeof prepare> | undefined;
 	const ensureReady = () => {
+		const preparationStarted = Date.now();
+		const prepared = (outcome: Record<string, unknown>) =>
+			diag(agentDir, "sandbox.prepared", { run: scope.runId, ms: Date.now() - preparationStarted, ...outcome });
 		ready ??= prepare().then(
 			(result) => {
+				prepared(typeof result === "string" ? { refused: result } : {});
 				if (typeof result === "string") ready = undefined;
 				return result;
 			},
 			(error: unknown) => {
+				prepared({ error: String(error) });
 				ready = undefined;
 				throw error;
 			},
@@ -184,6 +190,7 @@ export function createRunShell(
 			signal?.throwIfAborted();
 			const shell = await ensureReady();
 			if (typeof shell === "string") throw new Error(`Refused: ${shell}.`);
+			const started = Date.now();
 			const { manager, config, contained } = shell;
 			const filesystem = confinement.commandFilesystem(config.filesystem, process.platform, signal);
 			const result = await run(
@@ -198,6 +205,11 @@ export function createRunShell(
 				(error: unknown) => ({ ok: false as const, error }),
 			);
 			manager.cleanupAfterCommand();
+			diag(agentDir, "sandbox.command", {
+				run: scope.runId,
+				ms: Date.now() - started,
+				...(result.ok ? {} : { error: String(result.error) }),
+			});
 			if (!(await endRunProcesses(contained))) {
 				uncontained =
 					"Refused: processes a shell command of this run started could not all be ended, so it runs nothing more.";

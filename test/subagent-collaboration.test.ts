@@ -78,7 +78,7 @@ describe.skipIf(!hasTmux)("collaboration between independent parents", () => {
 			});
 			real.script("alpha", [
 				{ text: "ready" },
-				share("beta", "Before any link."),
+				{ ...share("beta", "Before any link."), expectError: true },
 				{ text: "not linked" },
 				{
 					calls: [
@@ -86,6 +86,7 @@ describe.skipIf(!hasTmux)("collaboration between independent parents", () => {
 						share("gamma", "Hi."),
 						share("zed", "Hi."),
 					],
+					expectError: true,
 				},
 				{ text: "shared" },
 			]);
@@ -150,7 +151,7 @@ describe.skipIf(!hasTmux)("collaboration between independent parents", () => {
 			{ text: "ready" },
 			finding("notes.md says HERNO; it should say HERON."),
 			{ text: "reported" },
-			{ ...finding("Also check the parser."), until: gate("alpha") },
+			{ ...finding("Also check the parser."), until: gate("alpha"), expectError: true },
 			{ text: "noted" },
 		]);
 		real.script("beta", [

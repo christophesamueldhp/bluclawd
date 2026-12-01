@@ -1,10 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
 import type { RunHostLaunch } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
+import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, type HostSeat } from "./generation-state.ts";
 import {
@@ -64,7 +65,7 @@ const HOST_FILE = fileURLToPath(import.meta.url);
 export function prepareRpcHost(runDir: string, spec: RpcHostSpec): RunHostLaunch {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(
-			(entry): entry is [string, string] => entry[1] !== undefined && !entry[0].startsWith("BLUCLAWD_"),
+			(entry): entry is [string, string] => entry[1] !== undefined && keptByRuns(entry[0]),
 		),
 	);
 	return { runDir, env, ...(spec.pane ? { pane: spec.pane.session } : {}) };
@@ -90,7 +91,7 @@ const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
 
 function childEnv(env: NodeJS.ProcessEnv, agentDir: string): NodeJS.ProcessEnv {
 	const kept = Object.fromEntries(
-		Object.entries(env).filter(([key]) => !key.startsWith("BLUCLAWD_") && !ENDPOINT_ENV.includes(key)),
+		Object.entries(env).filter(([key]) => keptByRuns(key) && !ENDPOINT_ENV.includes(key)),
 	);
 	return { ...kept, PI_CODING_AGENT_DIR: agentDir };
 }
@@ -160,6 +161,7 @@ async function host(runDir: string): Promise<void> {
 	const seat = claimGeneration(runDir);
 	if (!seat) return;
 	const { spec } = seat;
+	diag(spec.agentDir, "host.start", { run: basename(runDir), pane: spec.pane !== undefined });
 	if (spec.pane) return paneHost(runDir, seat, spec.pane);
 
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
@@ -176,6 +178,7 @@ async function host(runDir: string): Promise<void> {
 		});
 	});
 	seat.save({ childPid: child.pid });
+	diag(spec.agentDir, "host.spawned", { run: basename(runDir), child: child.pid });
 
 	const approvals = new Map<string, number>();
 	const answerDialog = (id: string, answer: RunApprovalAnswer | undefined) => {
@@ -323,6 +326,7 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 		});
 	});
 	seat.save({ childPid: child.pid });
+	diag(spec.agentDir, "host.spawned", { run: basename(runDir), child: child.pid });
 	let stopped = false;
 	process.on("SIGTERM", () => {
 		stopped = true;
@@ -380,7 +384,7 @@ export function saidSince(runDir: string, from: number): string {
 	}
 }
 
-function stderrTail(runDir: string): string {
+export function stderrTail(runDir: string): string {
 	try {
 		return readFileSync(stderrPath(runDir), "utf8").trim().split("\n").slice(-5).join("\n") || "no output";
 	} catch {

@@ -253,7 +253,7 @@ describe.skipIf(!hasTmux)("the workspace of an RPC run that edits", () => {
 			launch("w"),
 			{ text: "waiting" },
 			{ text: "noted" },
-			{ tool: "subagent_resume", args: { agent: "w", task: "Go on." } },
+			{ tool: "subagent_resume", args: { agent: "w", task: "Go on." }, expectError: true },
 			{ text: "it cannot resume" },
 		]);
 		real.script("w", [

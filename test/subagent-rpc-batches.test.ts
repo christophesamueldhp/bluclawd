@@ -112,6 +112,7 @@ describe.skipIf(!hasTmux)("a tasks batch of RPC runs", () => {
 					subagent({}),
 					subagent({ tasks: [{ agent: "explorer" }] }),
 				],
+				expectError: true,
 			},
 			{ text: "all refused" },
 		]);
@@ -251,6 +252,7 @@ describe.skipIf(!hasTmux)("a tasks batch of RPC runs", () => {
 			{
 				tool: "subagent",
 				args: { tasks: names.map((name) => ({ agent: "explorer", name, task: `Look, ${name}.` })) },
+				expectError: true,
 			},
 		]);
 		for (const name of names) real.script(name, [{ text: "Never.", until: join(real.cwd, "never") }]);

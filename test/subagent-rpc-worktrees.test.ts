@@ -104,7 +104,7 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 		]);
 		real.script("w", [
 			{ tool: "read", args: { path: "../c.txt" } },
-			{ tool: "read", args: { path: "../.env" } },
+			{ tool: "read", args: { path: "../.env" }, expectError: true },
 			{ tool: "write", args: { path: "new.txt", content: "new\n" } },
 			{ tool: "edit", args: { path: "../a.txt", edits: [{ oldText: "one unstaged", newText: "one edited" }] } },
 			{ text: "Edited." },
@@ -195,7 +195,7 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 			'return out.join("\\n");',
 		].join("\n");
 		real.script("w", [
-			...attempts.map(([tool, args]) => ({ tool, args })),
+			...attempts.map(([tool, args]) => ({ tool, args, expectError: true as const })),
 			{ tool: "grep", args: { pattern: "token", path: "." } },
 			{ tool: "codemode", args: { code } },
 			{ text: "Tried." },
@@ -303,8 +303,8 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 			const gate = join(real.cwd, "..", "go");
 			const edited = join(real.cwd, "..", "edited");
 			real.script("main", [
-				{ tool: "subagent", args: { agent: writer, name: "nogit", cwd: plain, task: "Edit." } },
-				{ tool: "subagent", args: { agent: writer, name: "unborn", cwd: empty, task: "Edit." } },
+				{ tool: "subagent", args: { agent: writer, name: "nogit", cwd: plain, task: "Edit." }, expectError: true },
+				{ tool: "subagent", args: { agent: writer, name: "unborn", cwd: empty, task: "Edit." }, expectError: true },
 				{ tool: "subagent", args: { agent: "explorer", name: "look-plain", cwd: plain, task: "Read p.txt." } },
 				{
 					tool: "subagent",

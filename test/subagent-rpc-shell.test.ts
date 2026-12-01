@@ -99,8 +99,8 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 						'printf made > made.txt && cat a.txt && printf "[%s|%s|%s]" "$PI_SERVER_DIR" "$TMUX" "$TMUX_PANE"',
 				},
 			},
-			{ tool: "bash", args: { command: `printf x > ${quote(join(checkout, "escaped.txt"))}` } },
-			{ tool: "bash", args: { command: connect } },
+			{ tool: "bash", args: { command: `printf x > ${quote(join(checkout, "escaped.txt"))}` }, expectError: true },
+			{ tool: "bash", args: { command: connect }, expectError: true },
 			{ tool: "bash", args: { command: leavingBehind(escaping("beats.jsonl", "gp-left"), "beats.jsonl") } },
 			{
 				tool: "bash",
@@ -149,8 +149,8 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		]);
 		real.script("gp", [
 			{ tool: "bash", args: { command: `ln -s ${quote(checkout)} out` } },
-			{ tool: "write", args: { path: "out/x.txt", content: "escaped\n" } },
-			{ tool: "read", args: { path: "secret.txt" } },
+			{ tool: "write", args: { path: "out/x.txt", content: "escaped\n" }, expectError: true },
+			{ tool: "read", args: { path: "secret.txt" }, expectError: true },
 			{ tool: "write", args: { path: "ok.txt", content: "fine\n" } },
 			{ tool: "bash", args: { command: "cat ok.txt" } },
 			{ tool: "read", args: { path: "ok.txt" } },
@@ -196,9 +196,13 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 			{ text: "Done." },
 		]);
 		real.script("writer", [
-			{ tool: "write", args: { path: ".vscode/settings.json", content: "changed\n" } },
-			{ tool: "write", args: { path: ".pi/x", content: "changed\n" } },
-			{ tool: "edit", args: { path: ".vscode/settings.json", edits: [{ oldText: "original", newText: "edited" }] } },
+			{ tool: "write", args: { path: ".vscode/settings.json", content: "changed\n" }, expectError: true },
+			{ tool: "write", args: { path: ".pi/x", content: "changed\n" }, expectError: true },
+			{
+				tool: "edit",
+				args: { path: ".vscode/settings.json", edits: [{ oldText: "original", newText: "edited" }] },
+				expectError: true,
+			},
 			{ tool: "write", args: { path: "source.txt", content: "fine\n" } },
 			{ text: "Done." },
 		]);
@@ -299,10 +303,11 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 			{ text: "Second finished." },
 		]);
 		for (const run of ["first", "second"]) {
+			const refused = run === "first" ? { expectError: true as const } : {};
 			real.script(run, [
-				{ tool: "read", args: { path: ".env" } },
-				{ tool: "read", args: { path: "~/.config/gh/hosts.yml" } },
-				{ tool: "bash", args: { command: 'cat "$HOME/.config/gh/hosts.yml"' } },
+				{ tool: "read", args: { path: ".env" }, expectError: true },
+				{ tool: "read", args: { path: "~/.config/gh/hosts.yml" }, ...refused },
+				{ tool: "bash", args: { command: 'cat "$HOME/.config/gh/hosts.yml"' }, ...refused },
 				{ text: "Done." },
 			]);
 		}
@@ -342,7 +347,7 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		]);
 		real.script("reader", [
 			{ tool: "read", args: { path: ".env" } },
-			{ tool: "read", args: { path: join(real.agentDir, "auth.json") } },
+			{ tool: "read", args: { path: join(real.agentDir, "auth.json") }, expectError: true },
 			{ tool: "bash", args: { command: "cat .env" } },
 			{ text: "Done." },
 		]);
@@ -369,7 +374,7 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 			real.script("gp1", [{ tool: "bash", args: { command: 'echo "[$PFX]"' } }, { text: "Echoed." }]);
 			real.script("gp2", [
 				{ tool: "bash", args: { command: 'echo "[$PFX]"' } },
-				{ tool: "bash", args: { command: "export Y=1" } },
+				{ tool: "bash", args: { command: "export Y=1" }, expectError: true },
 				{ text: "Echoed." },
 			]);
 			real.start(["--", "delegate"]);
@@ -397,11 +402,11 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		const real = await startOrchestrator();
 		pi = real;
 		real.script("main", [
-			{ tool: "subagent", args: { agent: "general-purpose", name: "gp", task: "Run it." } },
+			{ tool: "subagent", args: { agent: "general-purpose", name: "gp", task: "Run it." }, expectError: true },
 			{ text: "stopped" },
 		]);
 		real.script("gp", [
-			{ tool: "bash", args: { command: `${escaping("beats.jsonl", "gp-stop")}; sleep 600` } },
+			{ tool: "bash", args: { command: `${escaping("beats.jsonl", "gp-stop")}; sleep 600` }, expectError: true },
 			{ text: "Never." },
 		]);
 		const pane = real.start(["--", "delegate"]);
@@ -424,7 +429,7 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 			{ text: "seen" },
 		]);
 		real.script("gp", [
-			{ tool: "bash", args: { command: `${escaping("beats.jsonl", "gp-owner")}; sleep 600` } },
+			{ tool: "bash", args: { command: `${escaping("beats.jsonl", "gp-owner")}; sleep 600` }, expectError: true },
 			{ text: "Never." },
 		]);
 		real.start(["--", "delegate"]);

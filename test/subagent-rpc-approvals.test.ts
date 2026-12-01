@@ -125,8 +125,8 @@ describe.skipIf(!hasTmux)("an approval an RPC run needs", () => {
 		real.script("main", [launch("look"), { text: "waiting for look" }, { text: "done" }]);
 		const gate = join(real.cwd, "next.go");
 		real.script("look", [
-			{ tool: "read", args: { path: "denied.gated" } },
-			{ tool: "read", args: { path: "notes.gated" }, until: gate },
+			{ tool: "read", args: { path: "denied.gated" }, expectError: true },
+			{ tool: "read", args: { path: "notes.gated" }, until: gate, expectError: true },
 			{ text: "Could not read either." },
 		]);
 		const orchestrator = real.start(["--", "delegate"]);
@@ -151,7 +151,10 @@ describe.skipIf(!hasTmux)("an approval an RPC run needs", () => {
 		const real = await startOrchestrator();
 		pi = real;
 		real.script("main", [launch("look"), { text: "waiting for look" }]);
-		real.script("look", [{ tool: "read", args: { path: "notes.gated" } }, { text: "Blocked on notes.gated." }]);
+		real.script("look", [
+			{ tool: "read", args: { path: "notes.gated" }, expectError: true },
+			{ text: "Blocked on notes.gated." },
+		]);
 		const orchestrator = real.start(["--", "delegate"]);
 		await waitFor(() => expect(unwrapped(real, orchestrator)).toContain(squeezed("asks for approval")));
 		crash(real, orchestrator);
@@ -181,7 +184,7 @@ describe.skipIf(!hasTmux)("an approval an RPC run needs", () => {
 				{ text: "done" },
 			]);
 			const read = { tool: "read", args: { path: "notes.gated" } };
-			real.script("look", [read, read, { text: "Read it." }]);
+			real.script("look", [{ ...read, expectError: true }, read, { text: "Read it." }]);
 			const orchestrator = real.start(["--", "delegate"]);
 			const screen = () => unwrapped(real, orchestrator);
 			await waitFor(() => expect(screen()).toContain(squeezed("asks for approval")));

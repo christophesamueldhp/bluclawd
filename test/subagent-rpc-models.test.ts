@@ -61,6 +61,7 @@ describe.skipIf(!hasTmux)("an RPC run's model and thinking", () => {
 				...runs.map(({ name, args }) => ({
 					tool: "subagent",
 					args: { ...args, name, task: "Answer.", background: true },
+					...(name === "refused" ? { expectError: true as const } : {}),
 				})),
 				...runs.map(() => ({ text: "noted" })),
 			]);
@@ -135,6 +136,7 @@ describe.skipIf(!hasTmux)("an RPC run's model and thinking", () => {
 			...calls.map((args, at) => ({
 				tool: "subagent",
 				args: { agent: "explorer", name: `refused-${at}`, task: "Answer.", ...args },
+				expectError: true as const,
 			})),
 			{ text: "none ran" },
 		]);
@@ -161,7 +163,7 @@ describe.skipIf(!hasTmux)("an RPC run's model and thinking", () => {
 			{ text: "switched" },
 			{ text: "noted" },
 		]);
-		real.script("steady", [{ tool: "ls", args: {}, until: release }, { text: "steady listed" }]);
+		real.script("steady", [{ tool: "ls", args: {}, until: release, expectError: true }, { text: "steady listed" }]);
 		const pane = real.start(["--model", "faux/faux-2", "--thinking", "medium", "--", "delegate"]);
 		await real.waitForRequests("main", 2);
 		await real.waitForRequests("steady", 1);

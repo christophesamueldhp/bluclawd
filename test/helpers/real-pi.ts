@@ -19,7 +19,7 @@ import { type FauxStep, fauxDir } from "../fixtures/real-pi/faux.ts";
 import { readinessMs } from "./heartbeats.ts";
 import { sigkillIfAlive } from "./leaderless-group.ts";
 import { installedPiHost } from "./pi-host.ts";
-import { waitFor, waitWhileProgressing } from "./wait-for.ts";
+import { unreportedToolErrors, waitFor, waitWhileProgressing, watchRealPi } from "./wait-for.ts";
 
 export type { FauxStep };
 
@@ -41,6 +41,7 @@ export interface FauxMessage {
 	toolsAdded?: Array<{ name: string }>;
 	toolsRemoved?: Array<{ name: string }>;
 	toolName?: string;
+	isError?: boolean;
 	details?: unknown;
 }
 
@@ -129,10 +130,17 @@ export function toolNames(request: FauxRequest): string[] {
 	return [...tools].sort();
 }
 
-export function conversation(request: FauxRequest): Array<{ role: string; text: string; toolName?: string }> {
+export function conversation(
+	request: FauxRequest,
+): Array<{ role: string; text: string; toolName?: string; isError?: true }> {
 	return request.messages
 		.filter((m) => m.role !== "system")
-		.map((m) => ({ role: m.role, text: textOf(m.content), ...(m.toolName ? { toolName: m.toolName } : {}) }));
+		.map((m) => ({
+			role: m.role,
+			text: textOf(m.content),
+			...(m.toolName ? { toolName: m.toolName } : {}),
+			...(m.isError ? { isError: true as const } : {}),
+		}));
 }
 
 export interface RealPi {
@@ -180,6 +188,8 @@ export async function startRealPi(
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 	vi.stubEnv("HOME", home);
 	vi.stubEnv("PI_OFFLINE", "1");
+	vi.stubEnv("BLUCLAWD_DIAG", "1");
+	watchRealPi(agentDir);
 	stubDaemonBuildIdentity();
 	const extensions = (options.extensions ?? DEFAULT_EXTENSIONS).map((name) => join(root, "ext", name, "index.ts"));
 	writeFileSync(
@@ -203,11 +213,14 @@ export async function startRealPi(
 		const pis = killPanePisWithoutHandOff(tmux);
 		spawnSync("tmux", ["-S", tmux.socket, "kill-server"]);
 		spawnSync("tmux", ["-S", terminal, "kill-server"]);
+		const toolFailed = unreportedToolErrors(agentDir);
+		watchRealPi(undefined);
 		try {
 			await endLeftovers(base, pis);
 		} finally {
 			rmSync(base, { recursive: true, force: true, maxRetries: 10 });
 		}
+		if (toolFailed) throw toolFailed;
 	};
 	try {
 		if (!(await client.ensureDaemon())) await waitFor(async () => expect(await client.isRunning()).toBe(true));

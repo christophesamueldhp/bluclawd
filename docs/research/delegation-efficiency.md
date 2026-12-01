@@ -13,7 +13,7 @@ Every arm runs the parent as `pi --mode rpc -ne`, with the same `--model` and `-
 - **example** (live only): pi's example extension `examples/extensions/subagent`. pi ships it as an example; it is not built-in behavior. Its sample roles are installed with their pinned `model:` lines removed, so its children run on the model under evaluation. Its children are unnamed and share one faux script, so it cannot run on the scripted model.
 - **before** and **after**: two bluclawd checkouts, each given on the command line with `--before <dir>` and `--after <dir>`. Each arm loads the four extensions that register tools from its own checkout: `background-bash`, `subagents`, `web` and `memory`, the list `scripts/prompt-footprint.ts` measures. Sandbox and permissions are not loaded, so a failure measured comes from the tools' text, not from policy. Both arms run the same pi and the same prompts, so they differ only by the checkouts. A checkout must have its dependencies installed. The runner refuses one without the four extensions or `node_modules` before any model call.
 
-On the faux model, each arm also loads the faux provider extension (`test/fixtures/real-pi/faux.ts`). It only registers the model.
+On the faux model, each arm also loads the faux provider extension (`test/fixtures/real-pi/faux.ts`). It registers the model, and logs tool errors its script did not expect to its faux directory.
 
 ## Scenarios
 

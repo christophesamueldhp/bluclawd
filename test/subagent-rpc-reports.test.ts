@@ -103,7 +103,7 @@ describe.skipIf(!hasTmux)("an RPC run's Report", () => {
 			]);
 			real.script("gp", [
 				{ tool: "bash", args: { command: "grep -q one a.txt" } },
-				{ tool: "bash", args: { command: "test -f missing.txt" } },
+				{ tool: "bash", args: { command: "test -f missing.txt" }, expectError: true },
 				{ text: "All tests pass." },
 				{ tool: "bash", args: { command: "grep -c one a.txt" } },
 				{ text: "Still passing." },
@@ -175,7 +175,7 @@ describe.skipIf(!hasTmux)("an RPC run's Report", () => {
 
 			real.tmux.sendKeys(pane, ["Escape"]);
 			real.script("main", [
-				{ tool: "subagent", args: { tasks } },
+				{ tool: "subagent", args: { tasks }, expectError: true },
 				{ tool: "read", args: { path: manifest } },
 				{ text: "noted" },
 			]);

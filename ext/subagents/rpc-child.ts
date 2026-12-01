@@ -15,6 +15,7 @@ import {
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
+import { diag } from "../_shared/diag.ts";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions/policy.ts";
@@ -142,6 +143,7 @@ function unwritable(workspace: RunPolicy["workspace"], path: unknown, cwd: strin
 }
 
 export default function rpcChild(pi: ExtensionAPI): void {
+	diag(getAgentDir(), "child.load");
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
 	pi.registerFlag(RUN_DEFINITION_FLAG, { description: "The run's admitted definition", type: "string" });
@@ -217,6 +219,7 @@ export default function rpcChild(pi: ExtensionAPI): void {
 		if (tools.has(grep.name)) pi.registerTool(grep);
 		if (tools.has(write.name)) pi.registerTool(write);
 		if (tools.has(edit.name)) pi.registerTool(edit);
+		diag(agentDir, "child.configured", { run: basename(runDir), tools: admitted.tools });
 	});
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {

@@ -237,6 +237,7 @@ describe.skipIf(!hasTmux)("a chain of RPC runs", () => {
 						],
 					}),
 				],
+				expectError: true,
 			},
 			{ text: "all refused" },
 		]);
@@ -335,7 +336,7 @@ describe.skipIf(!hasTmux)("a chain of RPC runs", () => {
 					},
 				},
 				{ text: "waiting" },
-				{ tool: "subagent_resume", args: { agent: "w", task: "Sneak in an edit." } },
+				{ tool: "subagent_resume", args: { agent: "w", task: "Sneak in an edit." }, expectError: true },
 				{ text: "refused" },
 				{ tool: "subagent_stop", args: { agent: chain } },
 				{ text: "stopped the chain" },
@@ -611,9 +612,9 @@ describe.skipIf(!hasTmux)("a plain Resume of a step of a chain that settled", ()
 				{ text: "stopped the chain" },
 				{ text: "read the chain" },
 				{ tool: "subagent_resume", args: { agent: "b", task: "Write new.txt." } },
-				{ tool: "subagent_integrate", args: { agent: chain, halted: true } },
+				{ tool: "subagent_integrate", args: { agent: chain, halted: true }, expectError: true },
 				{ text: "waiting" },
-				{ tool: "subagent_integrate", args: { agent: chain } },
+				{ tool: "subagent_integrate", args: { agent: chain }, expectError: true },
 				{ tool: "subagent_integrate", args: { agent: chain, halted: true } },
 				{ text: "integrated" },
 			];

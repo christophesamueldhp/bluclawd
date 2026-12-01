@@ -1,4 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { processAlive } from "../../daemon/processes.ts";
+import { diagLogPath } from "../../ext/_shared/diag.ts";
 import {
 	claimGeneration,
 	type GenerationState,
@@ -6,6 +8,7 @@ import {
 	generationState,
 	storeLaunch,
 } from "../../ext/subagents/generation-state.ts";
+import { stderrTail } from "../../ext/subagents/rpc-host.ts";
 import type { RunDefinition } from "../../ext/subagents/rpc-runs.ts";
 import type { SubagentRunRecord } from "../../ext/subagents/runs.ts";
 import {
@@ -96,4 +99,46 @@ export function hostEnded(runDir: string, hostPid: number): void {
 	const seat = claimGeneration(runDir, hostPid);
 	if (!seat) throw new Error(`another host took the run in ${runDir}`);
 	seat.save({ exit: { code: 0, signal: null } });
+}
+
+const DIAG_LINES = 40;
+
+function generationStage(runDir: string, generation: number): string {
+	const state = generationState(runDir, generation);
+	if (!("hostPid" in state)) return `no host (${state.at})`;
+	const exit = state.at === "ended" ? ` (exit ${state.exit.signal ?? `code ${state.exit.code}`})` : "";
+	const child =
+		state.childPid === undefined
+			? "no child"
+			: `child ${state.childPid} ${processAlive(state.childPid) ? "alive" : "gone"}`;
+	return `host ${state.hostPid} ${state.at}${exit}, ${child}`;
+}
+
+/** Where each run stored under the agent dir stands, and the last of its diagnostics: for a wait that timed out. */
+export function runStages(agentDir: string): string {
+	const lines: string[] = [];
+	try {
+		for (const { record, runDir } of storedRuns(agentDir)) {
+			try {
+				lines.push(
+					`run ${record.name} (${record.runId}): ${record.status}, ${generationStage(runDir, record.generation)}`,
+				);
+				lines.push(
+					...stderrTail(runDir)
+						.split("\n")
+						.map((line) => `  stderr: ${line}`),
+				);
+			} catch (error) {
+				lines.push(`run ${record.name} (${record.runId}): its state could not be read (${String(error)})`);
+			}
+		}
+	} catch (error) {
+		lines.push(`the runs could not be listed (${String(error)})`);
+	}
+	if (existsSync(diagLogPath(agentDir))) {
+		const logged = readFileSync(diagLogPath(agentDir), "utf8").trim().split("\n");
+		lines.push(`${diagLogPath(agentDir)}, last ${Math.min(DIAG_LINES, logged.length)} of ${logged.length}:`);
+		lines.push(...logged.slice(-DIAG_LINES));
+	}
+	return lines.join("\n");
 }

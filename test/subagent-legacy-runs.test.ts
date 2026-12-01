@@ -106,8 +106,8 @@ describe.skipIf(!hasTmux)("runs in tmux from before runs ran on pi's RPC", () =>
 				{ text: "ready" },
 				{ tool: "subagent_status", args: {} },
 				{ tool: "subagent_stop", args: { agent: "legacy" } },
-				{ tool: "subagent_resume", args: { agent: "legacy", task: "Go on." } },
-				{ tool: "subagent_message", args: { to: "legacy", content: "Go on." } },
+				{ tool: "subagent_resume", args: { agent: "legacy", task: "Go on." }, expectError: true },
+				{ tool: "subagent_message", args: { to: "legacy", content: "Go on." }, expectError: true },
 				{
 					tool: "subagent",
 					args: { agent: "explorer", name: "fresh", task: `Continue the work of run ${legacy.runId}.` },

@@ -42,6 +42,7 @@ describe.skipIf(!hasTmux)("the user and an RPC run", () => {
 		const real = await startOrchestrator();
 		pi = real;
 		const gate = join(real.cwd, "look.go");
+		writeFileSync(join(real.cwd, "notes.md"), "HERON\n");
 		real.script("main", [launch("look"), { text: "waiting for look" }, { text: "read the report" }]);
 		real.script("look", [{ tool: "read", args: { path: "notes.md" }, until: gate }, { text: "Checked HERON." }]);
 		const orchestrator = real.start(["--", "delegate"]);
@@ -134,7 +135,7 @@ describe.skipIf(!hasTmux)("messages with a working RPC run", () => {
 			{ text: "waiting for look" },
 			{ text: "noted" },
 		]);
-		real.script("look", [{ tool: "ls", args: {}, until: gate("look") }, { text: "Found HERON." }]);
+		real.script("look", [{ tool: "ls", args: {}, until: gate("look"), expectError: true }, { text: "Found HERON." }]);
 		real.start(["--", "delegate"]);
 		await real.waitForRequests("look", 1);
 		writeFileSync(gate("send"), "");
@@ -201,6 +202,7 @@ describe.skipIf(!hasTmux)("messages with a working RPC run", () => {
 		const real = await startOrchestrator();
 		pi = real;
 		const gate = join(real.cwd, "b.go");
+		writeFileSync(join(real.cwd, "notes.md"), "HERON\n");
 		real.script("main", [{ calls: [launch("a"), launch("b")] }, ...Array(4).fill({ text: "waiting" })]);
 		real.script("a", [
 			{
@@ -261,6 +263,7 @@ describe.skipIf(!hasTmux)("messages with a working RPC run", () => {
 					{ tool: "write", args: { path: "notes.md", content: "" } },
 					{ tool: "bash", args: { command: "rm notes.md" } },
 				],
+				expectError: true,
 			},
 			{ text: "b done" },
 		]);

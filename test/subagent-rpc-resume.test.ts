@@ -137,7 +137,7 @@ describe.skipIf(!hasTmux)("resuming an RPC run", () => {
 			pi = real;
 			real.script("main", [
 				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Remember the codeword PELICAN." } },
-				{ tool: "subagent_message", args: { to: "look", content: "Also remember HERON." } },
+				{ tool: "subagent_message", args: { to: "look", content: "Also remember HERON." }, expectError: true },
 				{ tool: "subagent", args: { agent: "explorer", name: "again", task: "Which codeword do you know?" } },
 				{ text: "done" },
 			]);
@@ -181,7 +181,7 @@ describe.skipIf(!hasTmux)("resuming an RPC run", () => {
 				},
 				resume("Two."),
 				{ text: "waiting" },
-				resume("Three.", { model: "faux/faux-1" }),
+				{ ...resume("Three.", { model: "faux/faux-1" }), expectError: true },
 				resume("Four.", { model: "faux/faux-2", thinkingLevel: "high" }),
 				{ text: "waiting" },
 				resume("Five."),
@@ -240,7 +240,7 @@ describe.skipIf(!hasTmux)("resuming an RPC run", () => {
 				{ text: "done" },
 			]);
 			const read = { tool: "read", args: { path: "secret.txt" } };
-			real.script("audit", [read, { text: "Read it." }, read, { text: "Could not." }]);
+			real.script("audit", [read, { text: "Read it." }, { ...read, expectError: true }, { text: "Could not." }]);
 			real.start(["--", "delegate"]);
 			await real.waitForRequests("main", 2);
 			role(real.cwd, "auditor", "Audit v2.", ["tools: [read, grep, ls]", "thinkingLevel: off"]);
@@ -272,7 +272,7 @@ describe.skipIf(!hasTmux)("resuming an RPC run", () => {
 		mkdirSync(pkg);
 		real.script("main", [
 			{ tool: "subagent", args: { agent: "explorer", name: "look", cwd: "pkg", task: "Look." } },
-			{ tool: "subagent_resume", args: { agent: "look", task: "Look again." }, until: release },
+			{ tool: "subagent_resume", args: { agent: "look", task: "Look again." }, until: release, expectError: true },
 			{ text: "refused" },
 		]);
 		real.script("look", [{ text: "Looked." }, { text: "Looked again." }]);
@@ -299,7 +299,7 @@ describe.skipIf(!hasTmux)("resuming an RPC run", () => {
 		const resume = (task: string) => ({ tool: "subagent_resume", args: { agent: "look", task } });
 		real.script("main", [
 			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look." } },
-			{ calls: [resume("First."), resume("Second.")] },
+			{ calls: [resume("First."), resume("Second.")], expectError: true },
 			{ text: "waiting" },
 			{ text: "done" },
 		]);

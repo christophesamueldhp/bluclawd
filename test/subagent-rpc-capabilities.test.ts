@@ -85,10 +85,10 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 		].join("\n");
 		real.script("look", [
 			{ tool: "codemode", args: { code } },
-			{ tool: "mcp__probe__poke", args: {} },
-			{ tool: "write", args: { path: "w.txt", content: "x" } },
-			{ tool: "bash", args: { command: "touch b.txt" } },
-			{ tool: "subagent", args: { agent: "explorer", name: "nested", task: "Nest." } },
+			{ tool: "mcp__probe__poke", args: {}, expectError: true },
+			{ tool: "write", args: { path: "w.txt", content: "x" }, expectError: true },
+			{ tool: "bash", args: { command: "touch b.txt" }, expectError: true },
+			{ tool: "subagent", args: { agent: "explorer", name: "nested", task: "Nest." }, expectError: true },
 			{ text: "Nothing worked." },
 		]);
 		real.start(["--", "delegate"]);
@@ -143,7 +143,11 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 			'return out.join("\\n");',
 		].join("\n");
 		real.script("look", [
-			...reads.map((path) => ({ tool: "read", args: { path } })),
+			...reads.map((path, at) => ({
+				tool: "read",
+				args: { path },
+				...(at > 0 ? { expectError: true as const } : {}),
+			})),
 			{ tool: "grep", args: { pattern: "token", path: "." } },
 			{ tool: "codemode", args: { code } },
 			{ text: "Read what I could." },
@@ -212,9 +216,9 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 					join(dirname(real.cwd), "s", "remote.json"),
 				);
 			real.script("look", [
-				...denied.map((path) => ({ tool: "read", args: { path } })),
+				...denied.map((path) => ({ tool: "read", args: { path }, expectError: true as const })),
 				{ tool: "read", args: { path: join(home, ".gitconfig") } },
-				{ tool: "grep", args: { pattern: "token", path: join(home, ".ssh") } },
+				{ tool: "grep", args: { pattern: "token", path: join(home, ".ssh") }, expectError: true },
 				{ text: "Read what I could." },
 			]);
 			real.start(["--", "delegate"]);
@@ -248,7 +252,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 		};
 		real.script("main", [
 			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Say hi." } },
-			{ tool: "subagent", args: { agent: scripted, name: "scripted", task: "Script." } },
+			{ tool: "subagent", args: { agent: scripted, name: "scripted", task: "Script." }, expectError: true },
 			{ text: "done" },
 		]);
 		real.script("look", [{ text: "Hi." }]);

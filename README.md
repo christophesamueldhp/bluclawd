@@ -286,6 +286,13 @@ Without it nothing is wrapped or written. Summarise the log per extension and ev
 jq -s 'group_by(.ext, .event) | map({ext: .[0].ext, event: .[0].event, calls: length, total_ms: (map(.ms) | add | round), max_ms: (map(.ms) | max | round)}) | sort_by(-.total_ms)[]' -c ~/.pi/agent/bluclawd/timing.jsonl
 ```
 
+To see where a subagent run's start stalls, start pi with `BLUCLAWD_DIAG=1`. Its runs' hosts and pis keep the
+variable (a pane run's host takes it from the daemon, which takes it from the pi that started it), and each start phase is appended to `~/.pi/agent/bluclawd/diag.jsonl` as `{t, pid, phase, ...}`: the
+orchestrator's containment self-test (`orchestrator.containment`), the host's start and its pi's spawn
+(`host.start`, `host.spawned`), the pi's load and its tools (`child.load`, `child.configured`), the sandbox's
+preparation (`sandbox.prepared`) and each confined command (`sandbox.command`, with its error if it failed). The
+real-pi tests turn it on, and a wait that times out prints the end of this log with each run's state.
+
 ## Session switching
 
 Agent view needs [tmux](https://github.com/tmux/tmux) 3.3 or newer. Every session is a full interactive pi of its

@@ -161,9 +161,9 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const integrate = { tool: "subagent_integrate", args: { agent: "w" } };
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
-			integrate,
+			{ ...integrate, expectError: true },
 			{ text: "First attempt finished." },
-			integrate,
+			{ ...integrate, expectError: true },
 			{ text: "Second attempt finished." },
 			integrate,
 			{ text: "Third attempt finished." },
@@ -194,7 +194,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		pi = real;
 		real.script("main", [
 			scriptProtectedRun(real),
-			{ tool: "subagent_integrate", args: { agent: "w" } },
+			{ tool: "subagent_integrate", args: { agent: "w" }, expectError: true },
 			{ text: "done" },
 		]);
 		const pane = real.start(["--", "delegate"]);
@@ -469,7 +469,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const resolved = SEVEN.replace("4\n", "4 user and run\n");
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Edit." } },
-			{ tool: "subagent_integrate", args: { agent: "w" } },
+			{ tool: "subagent_integrate", args: { agent: "w" }, expectError: true },
 			{ tool: "write", args: { path: "a.txt", content: resolved }, until: looked },
 			{ tool: "subagent_integrate", args: { agent: "w", keep: ["a.txt"] } },
 			{ text: "done" },
@@ -516,14 +516,15 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		});
 		real.script("main", [
 			{ calls: [launch("w1"), launch("w2")] },
-			{ tool: "subagent_integrate", args: { agent: "w1" }, until: reported },
+			{ tool: "subagent_integrate", args: { agent: "w1" }, until: reported, expectError: true },
 			{
 				calls: [
 					{ tool: "subagent_stop", args: { agent: "w2" } },
 					{ tool: "subagent_integrate", args: { agent: "w2" } },
 				],
+				expectError: true,
 			},
-			{ tool: "subagent_integrate", args: { agent: "w2" } },
+			{ tool: "subagent_integrate", args: { agent: "w2" }, expectError: true },
 			{ tool: "subagent_integrate", args: { agent: "w1" }, until: settled },
 			{ text: "done" },
 			{ text: "done" },
@@ -598,6 +599,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 						{ tool: "subagent_integrate", args: { agent: "cw" } },
 						{ tool: "subagent_integrate", args: { agent: "hw", halted: true } },
 					],
+					expectError: true,
 				},
 				{ tool: "subagent_integrate", args: { agent: completed, halted: true } },
 				{ tool: "subagent_integrate", args: { agent: halted, halted: true } },
@@ -637,7 +639,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const gate = join(repo, "..", "changed");
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
-			{ tool: "subagent_integrate", args: { agent: "w" }, until: gate },
+			{ tool: "subagent_integrate", args: { agent: "w" }, until: gate, expectError: true },
 			{ tool: "subagent_integrate", args: { agent: "w", keep: ["locked.txt", "lib/x.txt"] } },
 			{ text: "done" },
 		]);
@@ -743,7 +745,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const before = gitState(repo);
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Edit." } },
-			{ tool: "subagent_integrate", args: { agent: "w" } },
+			{ tool: "subagent_integrate", args: { agent: "w" }, expectError: true },
 			{ text: "done" },
 		]);
 		real.script("w", [
