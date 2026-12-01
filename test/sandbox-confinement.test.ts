@@ -10,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import {
 	createEditToolDefinition,
@@ -22,7 +22,7 @@ import {
 	createWriteToolDefinition,
 	type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { createConfinement } from "../ext/sandbox/confinement.ts";
 import type { SandboxRelease } from "../ext/sandbox/releases.ts";
@@ -80,6 +80,24 @@ describe.skipIf(!supported)("confined file tools, for real", () => {
 		await stopSandbox();
 		process.chdir(originalCwd);
 		if (root) rmSync(root, { force: true, recursive: true });
+	});
+
+	it("writes and searches inside the sandbox when which is slow to resolve the shell", async () => {
+		const bin = mkdtempSync(join(root, "bin-"));
+		writeFileSync(
+			join(bin, "which"),
+			'#!/bin/sh\ncase "$1" in /bin/sh|/bin/bash) exec /bin/sleep 2 ;; esac\nexec /usr/bin/which "$@"\n',
+			{ mode: 0o755 },
+		);
+		vi.stubEnv("PATH", [bin, process.env.PATH].join(delimiter));
+
+		const context = { cwd } as ExtensionToolContext;
+		const path = "slow-shell-lookup.txt";
+		const content = "sandboxed file tools";
+		await tools.write.execute("write", { path, content }, undefined, undefined, context);
+		expect(readFileSync(join(cwd, path), "utf8")).toBe(content);
+		const result = await tools.grep.execute("grep", { path, pattern: content }, undefined, undefined, context);
+		expect(result.content).toContainEqual(expect.objectContaining({ text: expect.stringContaining(content) }));
 	});
 
 	it("keeps an existing default secret from the shell and file tools", async () => {

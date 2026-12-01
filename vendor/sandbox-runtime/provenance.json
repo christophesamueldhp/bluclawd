@@ -1,6 +1,6 @@
 {
   "name": "@anthropic-ai/sandbox-runtime",
-  "version": "0.0.81-bluclawd.5",
+  "version": "0.0.81-bluclawd.6",
   "upstream": {
     "commit": "c40cf14a65d025e3cd27f071f13a73c12b3b1f92",
     "tree": "8b0c1f68ab58235d56bdac8db5d70ad7db6fef6d",
@@ -9,10 +9,10 @@
     "sha256": "0e0b8249062047f7b592c7995f8ec2f251f3bbebdc0402db1ee23af09983953f"
   },
   "artifact": {
-    "filename": "anthropic-ai-sandbox-runtime-0.0.81-bluclawd.5.tgz",
-    "bytes": 4838210,
-    "sha256": "9d9693560de14f8bac610494835ec2f29c9b594c101684ecffbc8e3a2f5a49f5",
-    "integrity": "sha512-UxMnSKTbQvBDZEKZeBDUCODk59rvk2XA4aDo50ROLITEL/yi3VGBDWqiNIHBBy1MzTJ6/Tif08Le0us/OdIAaw=="
+    "filename": "anthropic-ai-sandbox-runtime-0.0.81-bluclawd.6.tgz",
+    "bytes": 4838508,
+    "sha256": "0ab647de7d9285d3aaecd1dd282d1d308e19f88dca66f34bf7143d9ce65fc812",
+    "integrity": "sha512-0xjvi8lBkPvUJYYLGuq0wG6YPa9MV94NRYJAPGZt6cAUbpjLuGDMOhkMam0Q/JtBgOCbCNZyBTdLhSSZZLyHng=="
   },
   "tools": {
     "node": "22.23.4",
@@ -25,11 +25,12 @@
     "harnessSha256": "b1b6e397eec612761b8ee69365a6e42bbd38d82f16e175e13bef4aa7250332a3",
     "commandIdSha256": "03f5940c35769dcbf0801aabb4574edbe83b1117cc90a33d1884203f49eab275",
     "unixSocketDenySha256": "1645f319b3f7f86ce1b86c850f2d52bc2364faf91bafc0dd8be28ef2334d1934",
-    "mandatoryWriteDenyReleasesSha256": "2e9470027ab7dc10c1036e2119641f3f18900fa68a93dbb7fff1273faf6e4c8b"
+    "mandatoryWriteDenyReleasesSha256": "2e9470027ab7dc10c1036e2119641f3f18900fa68a93dbb7fff1273faf6e4c8b",
+    "shellPathSha256": "d76101738203876b5c8fc859489f7333831de8798273a3bb2c71979ddfe2f0b0"
   },
   "sourceHashes": {
-    "src/sandbox/linux-sandbox-utils.ts": "8935b5c2d18f8114ebafafaf65cf3dff4200bece474f28052acd1be3423e98e8",
-    "src/sandbox/macos-sandbox-utils.ts": "53bf37f17b45d74cb27ade64775cb0d955924079c88d81b4e1b412540fda4e14",
+    "src/sandbox/linux-sandbox-utils.ts": "eec95c126c4be93afa81266c7fa13bc77347ebd1cc8acace9a8d09c3a6545638",
+    "src/sandbox/macos-sandbox-utils.ts": "d752a0fb0ff8d6ebf76203fc52a7e059063eb836285f4c53d0316652e46cc26a",
     "src/sandbox/sandbox-config.ts": "c2fb27edb3b1133f6ec3d5742b8197a3c458e9db857dff493fd0699620b55336",
     "src/sandbox/sandbox-manager.ts": "48886bf5416d6f0d53530d3624237c1138be6c6b6877bb9ec12166354f6bdfd5",
     "src/sandbox/sandbox-schemas.ts": "b15a788842d2e984af4caeb36690ae675c54f7917da4e273c23c1c9537f4623b",
@@ -37,7 +38,7 @@
   },
   "sourcePackageSha256": "1e88127d62f06db6810703f66716ba6e5373ccc77cc3b99f1af73939814337a1",
   "sourceLockSha256": "7d53d001f660325cc368b34819287029eae9a89fcc2b1e5bc607e57bc671b4e3",
-  "builderSha256": "650356e12a8ebf83930125aeb3d90f9facf3fcbb3ed6c27bc3b81b184ee6c8c3",
+  "builderSha256": "8d86b4cf24517cea30591d046d853a02ef24aaab63f717d3475da0ac27f14a87",
   "runtimeChanges": [
     {
       "path": "dist/sandbox/linux-sandbox-utils.d.ts",
@@ -48,19 +49,19 @@
     {
       "path": "dist/sandbox/linux-sandbox-utils.d.ts.map",
       "beforeHash": "7238d348fb6836cd93ae5b6d9ae327954915a3c0746cef960190aad7e7b1884b",
-      "afterHash": "32dd6d3303e970db14e01dec4aca5938b09da2bb56759305431d9d318679ccf5",
+      "afterHash": "7554963f1fe7a50bbb4d972714fcd150e3f812320ffa1484632f0f26fecc20ca",
       "mode": 420
     },
     {
       "path": "dist/sandbox/linux-sandbox-utils.js",
       "beforeHash": "3880ba176ec09e5fdda364b1135fbccd291df5dcd9dd1c3c70da02e15f4f6621",
-      "afterHash": "660241008c1ad50586fb4c57b08f566825f2b36f3b288e3006bdf365177c2f0d",
+      "afterHash": "b37b24e4469c65fcd1de34f988aafecebdb0f8acc46fd993a5f5a66389d65a9d",
       "mode": 420
     },
     {
       "path": "dist/sandbox/linux-sandbox-utils.js.map",
       "beforeHash": "7cd64ebe8b546ccd605342fb5958033942672307a68a650bc0fb8643b439c626",
-      "afterHash": "bee521544c10db75d8b397303408039908e9be91524397df14d60555834db2e0",
+      "afterHash": "335f71ba7094e0570715fdd2dc8812918680d5fd8ccb3be0e5117b40ddc0422c",
       "mode": 420
     },
     {
@@ -72,19 +73,19 @@
     {
       "path": "dist/sandbox/macos-sandbox-utils.d.ts.map",
       "beforeHash": "453d2e5da170a1f10f5e016e5b2a6edfea56089e60022cb15c204361404ccc7a",
-      "afterHash": "2db11cbd75bc8f50342f3470d8c05bfb0eda76a2fbd600475b7d79032698512d",
+      "afterHash": "b85f33bd851d99b70577ee477ad6536a07c1d244547167ab81d6f04cd21048b5",
       "mode": 420
     },
     {
       "path": "dist/sandbox/macos-sandbox-utils.js",
       "beforeHash": "7f297d6acb08a44adc9198876a38ce49ffa59e3a7aa09692933b3e008b446a32",
-      "afterHash": "a3b4d003e176a8919ea0008d44fcb58cb3c58c81b7667e7c909687c02146dc00",
+      "afterHash": "d4331d73ea5218f4cdcd259956ab29788cc2fb6035e91aa3ee7e29acb2ef15a6",
       "mode": 420
     },
     {
       "path": "dist/sandbox/macos-sandbox-utils.js.map",
       "beforeHash": "a7a067adac704614e18b3ae3f2432503ea251cd9d1defcb26d8ff8de703bd4d9",
-      "afterHash": "7f159006b16d51e2c50e4f0f7e1fa93924247ecddcd5365eb4827f142e1fc309",
+      "afterHash": "15002acd7537e3524aa65bf51885b60ea5c7ce4f70530b7a75b199cddd32accc",
       "mode": 420
     },
     {
@@ -181,11 +182,11 @@
   "manifestDiff": {
     "version": {
       "before": "0.0.81",
-      "after": "0.0.81-bluclawd.5"
+      "after": "0.0.81-bluclawd.6"
     },
     "description": {
       "before": "Anthropic Sandbox Runtime (ASRT) - A general-purpose tool for wrapping security boundaries around arbitrary processes",
-      "after": "Anthropic Sandbox Runtime (ASRT) - A general-purpose tool for wrapping security boundaries around arbitrary processes (bluclawd private build: command id in network asks, Unix-socket deny, mandatory write-deny releases)"
+      "after": "Anthropic Sandbox Runtime (ASRT) - A general-purpose tool for wrapping security boundaries around arbitrary processes (bluclawd private build: command id in network asks, Unix-socket deny, mandatory write-deny releases, absolute shell paths)"
     },
     "scripts": {
       "before": {
@@ -255,7 +256,7 @@
   "payload": [
     {
       "path": "BLUCLAWD-NOTICE.txt",
-      "sha256": "a0492f4e19a62d30c5aed28e1509d90598aa149b9cdceb42139a6fad51d8240a",
+      "sha256": "6e113b0256d73f3b7f9eb692df9c302dd731c5ca10b54f1e1c041ddfefdfc7e6",
       "mode": 420
     },
     {
@@ -675,17 +676,17 @@
     },
     {
       "path": "dist/sandbox/linux-sandbox-utils.d.ts.map",
-      "sha256": "32dd6d3303e970db14e01dec4aca5938b09da2bb56759305431d9d318679ccf5",
+      "sha256": "7554963f1fe7a50bbb4d972714fcd150e3f812320ffa1484632f0f26fecc20ca",
       "mode": 420
     },
     {
       "path": "dist/sandbox/linux-sandbox-utils.js",
-      "sha256": "660241008c1ad50586fb4c57b08f566825f2b36f3b288e3006bdf365177c2f0d",
+      "sha256": "b37b24e4469c65fcd1de34f988aafecebdb0f8acc46fd993a5f5a66389d65a9d",
       "mode": 420
     },
     {
       "path": "dist/sandbox/linux-sandbox-utils.js.map",
-      "sha256": "bee521544c10db75d8b397303408039908e9be91524397df14d60555834db2e0",
+      "sha256": "335f71ba7094e0570715fdd2dc8812918680d5fd8ccb3be0e5117b40ddc0422c",
       "mode": 420
     },
     {
@@ -735,17 +736,17 @@
     },
     {
       "path": "dist/sandbox/macos-sandbox-utils.d.ts.map",
-      "sha256": "2db11cbd75bc8f50342f3470d8c05bfb0eda76a2fbd600475b7d79032698512d",
+      "sha256": "b85f33bd851d99b70577ee477ad6536a07c1d244547167ab81d6f04cd21048b5",
       "mode": 420
     },
     {
       "path": "dist/sandbox/macos-sandbox-utils.js",
-      "sha256": "a3b4d003e176a8919ea0008d44fcb58cb3c58c81b7667e7c909687c02146dc00",
+      "sha256": "d4331d73ea5218f4cdcd259956ab29788cc2fb6035e91aa3ee7e29acb2ef15a6",
       "mode": 420
     },
     {
       "path": "dist/sandbox/macos-sandbox-utils.js.map",
-      "sha256": "7f159006b16d51e2c50e4f0f7e1fa93924247ecddcd5365eb4827f142e1fc309",
+      "sha256": "15002acd7537e3524aa65bf51885b60ea5c7ce4f70530b7a75b199cddd32accc",
       "mode": 420
     },
     {
@@ -1250,7 +1251,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "d4ba13aee628a966c58aed19c93931990e1c380c8b08cfdddcf7738e8e4b892a",
+      "sha256": "67a876fa1cafe4beb906b2f10dd0d92a42bede12730305628f75f890a2a84892",
       "mode": 420
     },
     {
@@ -1307,6 +1308,7 @@
     "unix-socket-deny-green": 0,
     "mandatory-write-deny-releases-green": 0,
     "official-broad": 0,
-    "patched-broad": 0
+    "patched-broad": 0,
+    "shell-path-green": 0
   }
 }

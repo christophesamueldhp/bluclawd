@@ -24,7 +24,7 @@ import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
 import { isRunSandboxInputs, type RunSandboxInputs } from "./run-sandbox-inputs.ts";
-import { createRunShell } from "./run-shell.ts";
+import { createRunShell, RUN_SANDBOX_RUNTIME_TOOLS } from "./run-shell.ts";
 import { within } from "./run-workspace.ts";
 
 const MAX_MESSAGE_BYTES = 8192;
@@ -206,6 +206,9 @@ export default function rpcChild(pi: ExtensionAPI): void {
 				...admitted.sandbox,
 			},
 		);
+		if (admitted.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
+			void sandbox.prepare().catch(() => {});
+		}
 		const tools = new Set(admitted.tools);
 		const { read, ls, find, grep, write, edit } = sandbox.fileTools;
 		if (tools.has(read.name)) pi.registerTool(read);
