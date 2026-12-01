@@ -25,5 +25,5 @@ The artifact, toolchain, verification results and hashes for all five patches ar
 
 ## Consequences
 
-- Every new patch repeats the whole pipeline. The steps are recorded on #26, and the full original plan is in git history at `bd01d4b:docs/superpowers/plans/2026-10-26-private-sandbox-runtime.md`. The broad test runs need `rg` and a working `python3` on the scrubbed `PATH`, and a TMPDIR short enough for macOS's 104-byte Unix socket paths.
+- Every new patch repeats the whole pipeline. The steps are recorded on #26, and the full original plan is in git history at `bd01d4b:docs/superpowers/plans/2026-10-26-private-sandbox-runtime.md`. The broad test runs need `rg` and a working `python3` on the scrubbed `PATH`, and a TMPDIR short enough for macOS's 104-byte Unix socket paths. Upstream's `symlink-boundary.test.ts` deletes the shared `/tmp/claude` directory, so the `0.0.81-bluclawd.6` broad runs left it out on both sides.
 - The build is bluclawd-specific, not an Anthropic release. `BLUCLAWD-NOTICE.txt` in the package says so.
