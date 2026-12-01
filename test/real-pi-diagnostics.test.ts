@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readinessMs } from "./helpers/heartbeats.ts";
@@ -38,6 +38,26 @@ describe.skipIf(!hasTmux)("a real-pi test's view of its pis", () => {
 
 		const main = await real.waitForRequests("main", 2);
 		expect(conversation(main[1]).at(-1)).toMatchObject({ role: "toolResult", toolName: "write", isError: true });
+	});
+
+	it("lists every unexpected tool error, and fails nothing, with BLUCLAWD_LIST_TOOL_ERRORS set to a file", async () => {
+		const real = await startRealPi();
+		pi = real;
+		const listed = join(real.cwd, "..", "tool-errors.txt");
+		vi.stubEnv("BLUCLAWD_LIST_TOOL_ERRORS", listed);
+		writeFileSync(join(real.cwd, "notes.txt"), "a file, not a directory\n");
+		real.script("main", [writeUnderAFile, { tool: "nosuch", args: {} }, { text: "carried on" }]);
+		real.start(["--", "Write the file."]);
+
+		await real.waitForRequests("main", 3);
+		expect(readFileSync(listed, "utf8").trim().split("\n")).toEqual([
+			expect.stringMatching(
+				/^test\/real-pi-diagnostics\.test\.ts > .* > lists every unexpected tool error.*: main's write failed, which its script did not expect \(step 1\): EEXIST/,
+			),
+			expect.stringMatching(
+				/: main's nosuch failed, which its script did not expect \(step 2\): Tool nosuch not found$/,
+			),
+		]);
 	});
 
 	it("says where each run stopped when a wait times out", { timeout: piStartsTimeout(3) }, async () => {

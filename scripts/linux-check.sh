@@ -8,7 +8,8 @@
 # so a watchdog ends the run once one is older than 60 s.
 # vitest runs 4 workers: its default drives Docker's VM to saturation by itself, and the subagent/run tests then fail
 # on load alone. WORKERS=8, or a --maxWorkers argument, sets another count. The container gets the top CPU weight in
-# the VM, ahead of other projects' containers, and the VM's load is printed at the start and the end.
+# the VM, ahead of other projects' containers, and the VM's load is printed at the start and the end. Before the
+# container starts, scripts/wait-for-quiet.sh waits for the host's load to drop (BLUCLAWD_MAX_LOAD=off skips that).
 # NODE_VERSION=v26.8.1 picks another Node than the host's.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -70,6 +71,7 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
 		-f - "$context" <<<"$dockerfile"
 fi
 
+scripts/wait-for-quiet.sh linux-check
 keepalive_user=root
 # --init puts an init as PID 1, so orphans are reaped as on a real system, not left as zombies that read as alive.
 # The sandbox tests' bubblewrap needs new namespaces and a /proc mount, which Docker's default seccomp, AppArmor

@@ -3,13 +3,14 @@
 # ROUNDS times (default 3), and counts the failed runs and, per title, the failed tests. Arguments go to vitest, for example
 #   scripts/stress-test.sh test/sandbox-reaper.test.ts -t "left behind"
 # LOAD=test/subagents-writer-backend.test.ts runs a second stress of that file alongside and
-# reports its count too.
+# reports its count too. It starts once scripts/wait-for-quiet.sh finds the load low (BLUCLAWD_MAX_LOAD=off skips that).
 shopt -s nullglob
 width=${WIDTH:-16}
 rounds=${ROUNDS:-3}
 logs=$(mktemp -d)
+"$(dirname "$0")/wait-for-quiet.sh" stress-test || exit
 if [ -n "${LOAD:-}" ]; then
-	LOAD= "$0" "$LOAD" >"$logs/load.out" 2>&1 &
+	LOAD= BLUCLAWD_MAX_LOAD=off "$0" "$LOAD" >"$logs/load.out" 2>&1 &
 	load=$!
 fi
 for round in $(seq "$rounds"); do

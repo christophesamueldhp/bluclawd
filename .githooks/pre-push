@@ -17,15 +17,9 @@ trap cleanup EXIT INT TERM
 # stdin lines: <local ref> <local sha> <remote ref> <remote sha>; an all-zero local sha is a branch deletion.
 shas=$(awk '$2 !~ /^0+$/ { print $2 }' | sort -u)
 
-# Other projects' work can push the load past 100, where tests sized for a loaded machine still time out.
-# Wait it out; BLUCLAWD_PUSH_MAX_LOAD=off skips the wait.
-max_load=${BLUCLAWD_PUSH_MAX_LOAD:-12}
-load() {
-	if [ -r /proc/loadavg ]; then awk '{ print int($1) }' /proc/loadavg; else sysctl -n vm.loadavg | awk '{ print int($2) }'; fi
-}
-if [ -n "$shas" ] && [ "$max_load" != off ] && [ "$(load)" -ge "$max_load" ]; then
-	echo "pre-push: waiting for the load to drop below $max_load (BLUCLAWD_PUSH_MAX_LOAD=off skips this)" >&2
-	while [ "$(load)" -ge "$max_load" ]; do sleep 30; done
+# BLUCLAWD_PUSH_MAX_LOAD, when set, overrides BLUCLAWD_MAX_LOAD for pushes.
+if [ -n "$shas" ]; then
+	BLUCLAWD_MAX_LOAD=${BLUCLAWD_PUSH_MAX_LOAD:-${BLUCLAWD_MAX_LOAD:-12}} "$root/scripts/wait-for-quiet.sh" pre-push
 fi
 
 for sha in $shas; do

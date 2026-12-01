@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { vi } from "vitest";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { relative } from "node:path";
+import { expect, vi } from "vitest";
 import { type UnexpectedToolError, unexpectedToolErrorsPath } from "../fixtures/real-pi/faux.ts";
 import { readinessMs } from "./heartbeats.ts";
 import { runStages } from "./run-files.ts";
@@ -12,7 +13,10 @@ export function watchRealPi(agentDir: string | undefined): void {
 	realPiAgentDir = agentDir;
 }
 
-/** The tool errors a real pi's faux scripts did not expect, and no test has been told of yet. */
+/**
+ * The tool errors a real pi's faux scripts did not expect, and no test has been told of yet.
+ * With BLUCLAWD_LIST_TOOL_ERRORS set to a file, they are appended there, and the test goes on.
+ */
 export function unreportedToolErrors(agentDir = realPiAgentDir): Error | undefined {
 	if (!agentDir || !existsSync(unexpectedToolErrorsPath(agentDir))) return undefined;
 	const failures = readFileSync(unexpectedToolErrorsPath(agentDir), "utf8")
@@ -22,15 +26,18 @@ export function unreportedToolErrors(agentDir = realPiAgentDir): Error | undefin
 	const reported = reportedToolErrors.get(agentDir) ?? 0;
 	if (failures.length <= reported) return undefined;
 	reportedToolErrors.set(agentDir, failures.length);
-	return new Error(
-		failures
-			.slice(reported)
-			.map(
-				({ session, step, tool, text }) =>
-					`${session}'s ${tool} failed, which its script did not expect (step ${step}): ${text}`,
-			)
-			.join("\n"),
-	);
+	const lines = failures
+		.slice(reported)
+		.map(
+			({ session, step, tool, text }) =>
+				`${session}'s ${tool} failed, which its script did not expect (step ${step}): ${text}`,
+		);
+	const listTo = process.env.BLUCLAWD_LIST_TOOL_ERRORS;
+	if (!listTo) return new Error(lines.join("\n"));
+	const { testPath = "", currentTestName } = expect.getState();
+	const test = `${relative(process.cwd(), testPath)} > ${currentTestName}`;
+	appendFileSync(listTo, lines.map((line) => `${test}: ${line}\n`).join(""));
+	return undefined;
 }
 
 type Waited<T> = { toolFailed: Error } | { result: T };
