@@ -1,6 +1,6 @@
 # Sandbox settings
 
-bluclawd uses a private build of Anthropic's sandbox runtime (srt), `0.0.81-bluclawd.5`.
+bluclawd uses a private build of Anthropic's sandbox runtime (srt), `0.0.81-bluclawd.6`.
 This reference covers the settings you can put in JSON and what bluclawd adds to them.
 For an overview, see [Sandbox](../README.md#sandbox).
 

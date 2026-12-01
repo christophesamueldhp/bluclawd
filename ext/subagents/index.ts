@@ -20,6 +20,7 @@ import { runsInPanes } from "../_shared/settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
 import { publishSubagentPanel } from "../_shared/subagent-panel.ts";
 import { timed } from "../_shared/timing.ts";
+import { prepareRunContainment } from "../sandbox/run-containment.ts";
 import { createRunAdmission, orchestratorTools } from "./admission.ts";
 import { runTaskBatch } from "./batches.ts";
 import { type ChainDeps, resumeChains, runChain } from "./chains.ts";
@@ -344,6 +345,9 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		pi.on("session_start", async (event, ctx) => {
+			if (process.platform === "darwin" || process.platform === "linux") {
+				void prepareRunContainment().catch(() => {});
+			}
 			parentScope.enter(ctx, `Session replaced (${event.reason})`);
 			activeTurnIndex = 0;
 

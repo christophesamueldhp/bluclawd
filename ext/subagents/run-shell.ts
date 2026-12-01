@@ -157,6 +157,19 @@ export function createRunShell(
 	};
 
 	let ready: ReturnType<typeof prepare> | undefined;
+	const ensureReady = () => {
+		ready ??= prepare().then(
+			(result) => {
+				if (typeof result === "string") ready = undefined;
+				return result;
+			},
+			(error: unknown) => {
+				ready = undefined;
+				throw error;
+			},
+		);
+		return ready;
+	};
 	let uncontained: string | undefined;
 	let queue = Promise.resolve();
 	async function execute<T>(
@@ -169,11 +182,7 @@ export function createRunShell(
 		const task = queue.then(async () => {
 			if (uncontained) throw new Error(uncontained);
 			signal?.throwIfAborted();
-			ready ??= prepare().then((result) => {
-				if (typeof result === "string") ready = undefined;
-				return result;
-			});
-			const shell = await ready;
+			const shell = await ensureReady();
 			if (typeof shell === "string") throw new Error(`Refused: ${shell}.`);
 			const { manager, config, contained } = shell;
 			const filesystem = confinement.commandFilesystem(config.filesystem, process.platform, signal);
@@ -236,6 +245,7 @@ export function createRunShell(
 	return {
 		exec,
 		fileTools: confinement.fileTools,
+		prepare: ensureReady,
 		policyError: async () => {
 			const result = await check();
 			return typeof result === "string" ? result : undefined;

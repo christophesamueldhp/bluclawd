@@ -1,0 +1,116 @@
+diff --git a/src/sandbox/linux-sandbox-utils.ts b/src/sandbox/linux-sandbox-utils.ts
+index d784c5d..745a061 100644
+--- a/src/sandbox/linux-sandbox-utils.ts
++++ b/src/sandbox/linux-sandbox-utils.ts
+@@ -3869,7 +3869,17 @@ export async function wrapCommandWithSandboxLinux(
+     // Use the user's shell (zsh, bash, etc.) to ensure aliases/snapshots work
+     // Resolve the full path to the shell binary since bwrap doesn't use $PATH
+     const shellName = binShell || 'bash'
+-    const shell = whichSync(shellName)
++    let shell: string | null = null
++    if (path.isAbsolute(shellName)) {
++      try {
++        fs.accessSync(shellName, fs.constants.X_OK)
++        if (fs.statSync(shellName).isFile()) shell = shellName
++      } catch {
++        shell = null
++      }
++    } else {
++      shell = whichSync(shellName)
++    }
+     if (!shell) {
+       throw new Error(`Shell '${shellName}' not found in PATH`)
+     }
+diff --git a/src/sandbox/macos-sandbox-utils.ts b/src/sandbox/macos-sandbox-utils.ts
+index ff7160b..06a94f3 100644
+--- a/src/sandbox/macos-sandbox-utils.ts
++++ b/src/sandbox/macos-sandbox-utils.ts
+@@ -2,6 +2,7 @@
+ // allows. See BLUCLAWD-NOTICE.txt.
+ import { quote } from '../utils/shell-quote.js'
+ import { spawn } from 'child_process'
++import * as fs from 'fs'
+ import * as path from 'path'
+ import { logForDebugging } from '../utils/debug.js'
+ import { whichSync } from '../utils/which.js'
+@@ -1589,7 +1590,17 @@ export function wrapCommandWithSandboxMacOS(
+   // Use the user's shell (zsh, bash, etc.) to ensure aliases/snapshots work
+   // Resolve the full path to the shell binary
+   const shellName = binShell || 'bash'
+-  const shell = whichSync(shellName)
++  let shell: string | null = null
++  if (path.isAbsolute(shellName)) {
++    try {
++      fs.accessSync(shellName, fs.constants.X_OK)
++      if (fs.statSync(shellName).isFile()) shell = shellName
++    } catch {
++      shell = null
++    }
++  } else {
++    shell = whichSync(shellName)
++  }
+   if (!shell) {
+     throw new Error(`Shell '${shellName}' not found in PATH`)
+   }
+diff --git a/test/sandbox/shell-path.test.ts b/test/sandbox/shell-path.test.ts
+new file mode 100644
+index 0000000..2bd8cb0
+--- /dev/null
++++ b/test/sandbox/shell-path.test.ts
+@@ -0,0 +1,56 @@
++import { expect, it } from 'bun:test'
++import { spawnSync } from 'node:child_process'
++import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { delimiter, join } from 'node:path'
++import { isSupportedPlatform } from '../helpers/platform.js'
++
++it.if(isSupportedPlatform)(
++  'wraps an executable absolute shell when which cannot resolve it',
++  () => {
++    const bin = mkdtempSync(join(tmpdir(), 'srt-shell-path-'))
++    try {
++      writeFileSync(
++        join(bin, 'which'),
++        '#!/bin/sh\ncase "$1" in /*) exit 1 ;; esac\nexec /usr/bin/which "$@"\n',
++        { mode: 0o755 },
++      )
++      const mac = new URL(
++        '../../dist/sandbox/macos-sandbox-utils.js',
++        import.meta.url,
++      )
++      const linux = new URL(
++        '../../dist/sandbox/linux-sandbox-utils.js',
++        import.meta.url,
++      )
++      const result = spawnSync(
++        'node',
++        [
++          '--input-type=module',
++          '-e',
++          `const wrap = process.platform === 'darwin'
++          ? (await import(${JSON.stringify(mac.href)})).wrapCommandWithSandboxMacOS
++          : (await import(${JSON.stringify(linux.href)})).wrapCommandWithSandboxLinux
++        console.log(await wrap({
++          command: 'echo hello',
++          binShell: '/bin/bash',
++          needsNetworkRestriction: false,
++          unsetEnvVars: ['SRT_SHELL_PATH_TEST'],
++        }))`,
++        ],
++        {
++          encoding: 'utf8',
++          env: {
++            ...process.env,
++            PATH: [bin, process.env.PATH].join(delimiter),
++          },
++        },
++      )
++      expect(result.stderr).toBe('')
++      expect(result.status).toBe(0)
++      expect(result.stdout).toContain('/bin/bash')
++    } finally {
++      rmSync(bin, { recursive: true, force: true })
++    }
++  },
++)
