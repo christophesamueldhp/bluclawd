@@ -161,7 +161,7 @@ describe("private sandbox runtime preparation", () => {
 		const result = privateRuntimeMetadata(basePackage);
 		expect(result).toMatchObject({
 			name: "@anthropic-ai/sandbox-runtime",
-			version: "0.0.81-bluclawd.5",
+			version: "0.0.81-bluclawd.6",
 			private: true,
 			author: "Anthropic PBC",
 			license: "Apache-2.0",
@@ -177,7 +177,7 @@ describe("private sandbox runtime preparation", () => {
 			zod: "^3.25.0",
 		});
 		expect(result.description).toBe(
-			"Anthropic Sandbox Runtime (bluclawd private build: command id in network asks, Unix-socket deny, mandatory write-deny releases)",
+			"Anthropic Sandbox Runtime (bluclawd private build: command id in network asks, Unix-socket deny, mandatory write-deny releases, absolute shell paths)",
 		);
 		expect(result.files).toContain("BLUCLAWD-NOTICE.txt");
 		expect(basePackage).toEqual(copy);
