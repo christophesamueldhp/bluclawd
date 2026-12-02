@@ -325,6 +325,11 @@ export function createRunShell(
 		commandEnv,
 		tmp,
 		checkRead: (path: string) => confinement.checkPath("read", path),
+		integrationWriteRefusal: (path?: string) => {
+			if (state?.kind === "unavailable") return `its orchestrator's sandbox cannot run: ${state.reason}`;
+			if (confinement.profile === "read-only") return "the read-only profile does not allow Integration";
+			return path === undefined ? undefined : confinement.checkPath("write", path);
+		},
 		delegationPolicy: { cwd, settings },
 		fileTools: confinement.fileTools,
 		prepare: ensureReady,

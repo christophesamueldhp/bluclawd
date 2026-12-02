@@ -544,7 +544,7 @@ The orchestrator has these tools:
 - `subagent_message({ to, content })`: information for a working run, which it gets at its next safe
   point. It continues no finished run.
 - `subagent_stop`: cancels a run, a batch or chain by its ID, or `"all"`, queued or working, and
-  returns once none of its processes runs. Its session, Reports and worktree are kept.
+  returns once their processes and nested runs have stopped. Their sessions, Reports and worktrees are kept.
 - `subagent_resume({ agent, task, model?, thinkingLevel? })`: continues a finished or stopped run in
   its saved session, with its role and permissions as admitted, narrowed to what you can give now, in
   its own worktree, made again from its baseline if it was removed unchanged. It never resumes in your checkout as
@@ -562,6 +562,9 @@ The orchestrator has these tools:
   `.idea/`, `.claude/`, or `.mcp.json`), pi lists them and asks whether to integrate everything,
   integrate everything else, or integrate nothing. In print and JSON mode, Integration skips the
   protected paths and names them in its result. Skipped changes stay available for later Integration.
+  An orchestrator run with `subagent_integrate` applies its own runs' changes to its worktree. Its
+  RPC approval prompts go to the user's session, and its pane prompts stay in its pane. The user's
+  checkout receives those changes when the user's session integrates the orchestrator run.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.
@@ -584,11 +587,13 @@ naming the run, its generation, the action and the target. Yes holds, until a re
 of the session that asks the same; with no one to ask, the request is blocked.
 
 A worktree that holds changes stays, after the run completed, failed or was stopped, until you remove
-it with `/clean-workspace <name or run ID>`, which is refused while the run or another in that worktree works. That
-run can no longer be resumed. One left as it was made is removed once its run ends, and a Resume makes it
-again. Its transcript and Reports always stay.
+it with `/clean-workspace <name or run ID>`. The command checks the whole subtree before removing any worktrees
+and asks before removing changed nested worktrees. A run whose changed worktree was removed can no longer be
+resumed. An unchanged worktree that was removed can be made again on Resume. Transcripts and Reports stay.
 
-A run's host outlives its orchestrator. After a reload or a crash, the reopened session takes its
+When an orchestrator run's generation ends, its working nested runs stop and keep their saved sessions and
+worktrees. Its next Resume lists the stopped runs it can resume. A crash of the user's session leaves the tree
+working. After a reload or a crash, the reopened session takes its
 open runs over: one still working is followed to its Report; one that had not started queues again, if
 the session may still start it; one whose host ended with no Report is reported failed, with what
 became of it uncertain, and is never started again. Its chains go on with their next steps. The daemon
