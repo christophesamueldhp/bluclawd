@@ -67,13 +67,14 @@ export async function serve(): Promise<void> {
 		now: Date.now,
 		store: { load: () => loadActiveRuns(getServerDir()), save: (runs) => saveActiveRuns(getServerDir(), runs) },
 		capacity: () => userMaxActiveRuns(daemonAgentDir()),
-		spawn: ({ runDir, env, pane }) => {
-			if (pane)
-				return tmux.startRunHost(pane, runDir, [process.execPath, "--import", RESOLVE_HOOK, RUN_HOST, runDir]);
-			const root = process.env.PI_PACKAGE_ROOT;
-			const host = spawn(process.execPath, ["--import", RESOLVE_HOOK, RUN_HOST, runDir], {
+		spawn: ({ runDir, env, pane }, pi) => {
+			if (!pi) throw new Error("no pi installation is recorded for its orchestrator");
+			const args = ["--import", RESOLVE_HOOK, RUN_HOST, runDir, pi.version];
+			const installEnv = { PI_PACKAGE_ROOT: pi.root };
+			if (pane) return tmux.startRunHost(pane, runDir, [process.execPath, ...args], installEnv);
+			const host = spawn(process.execPath, args, {
 				cwd: runDir,
-				env: { ...hostSafeEnv(env), ...(root ? { PI_PACKAGE_ROOT: root } : {}) },
+				env: { ...hostSafeEnv(env), ...installEnv },
 				detached: true,
 				stdio: "ignore",
 			});
