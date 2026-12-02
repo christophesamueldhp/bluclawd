@@ -26,13 +26,14 @@ import {
 } from "../../daemon/tmux.ts";
 import { agentTasks, isStillRunning, subscribeAgentTasks } from "../_shared/agent-tasks.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../_shared/builtin-commands.ts";
+import { sharedRef } from "../_shared/global-state.ts";
 import { holdTui } from "../_shared/hold-tui.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
 import { setSharedTheme, theme } from "../_shared/theme.ts";
 import { timed, timedCall } from "../_shared/timing.ts";
 import { trustBadge } from "../_shared/trust-badge.ts";
 import { wakeups } from "../background-bash/wakeups.ts";
-import { AgentView, EXIT_WORDS, type PastSession } from "./agent-view.ts";
+import { AgentView, isQuitAlias, type PastSession } from "./agent-view.ts";
 import { type BackgroundableSession, spawnDetachedRowSaver } from "./hand-off.ts";
 import { loadViewMode, saveViewModeIfWritable } from "./prefs.ts";
 import {
@@ -56,6 +57,16 @@ const PRELOAD_MS = 250;
 const STATUS_KEY = STATUS_KEYS.agents;
 const NEEDS_TMUX = "Agent view needs tmux — install it (brew install tmux) and start pi again";
 const HIDDEN_COMMANDS: ReadonlySet<string> = new Set([AGENT_VIEW_COMMAND]);
+const terminalSession = sharedRef<{ pane: string; sessionId: string; normal: boolean } | undefined>(
+	"agent-view.terminal-session",
+	undefined,
+);
+
+function tmuxWarning(): string | undefined {
+	const tmux = Tmux.checkVersion();
+	if (tmux.kind === "tooOld") return `Agent view needs tmux 3.3 or newer (found ${tmux.version})`;
+	if (tmux.kind === "missing") return NEEDS_TMUX;
+}
 
 export function withoutAgentViewCommand(current: AutocompleteProvider): AutocompleteProvider {
 	return {
@@ -69,11 +80,6 @@ export function withoutAgentViewCommand(current: AutocompleteProvider): Autocomp
 			return items.length > 0 ? { ...base, items } : null;
 		},
 	};
-}
-
-export function isQuitAlias(text: string): boolean {
-	const trimmed = text.trim();
-	return trimmed === "/exit" || EXIT_WORDS.has(trimmed);
 }
 
 export type ExitAction = "stopTurn" | "armSecondPress" | "endSession" | "detach" | "passToPi";
@@ -199,7 +205,7 @@ const agentView: InlineExtension = {
 		let registration: SelfRegistration | undefined;
 		let activity = new ForegroundActivity();
 		let offSubagents: (() => void) | undefined;
-		let stopPill: (() => void) | undefined;
+		let stopUi: (() => void) | undefined;
 		let viewOpen = false;
 		let leftHint: string | undefined;
 		let paintPill: (() => void) | undefined;
@@ -230,12 +236,17 @@ const agentView: InlineExtension = {
 
 		const blank = (ctx: ExtensionContext): boolean =>
 			isBlankPane(pane, ctx.sessionManager.getHeader(), digest.read(ctx.sessionManager).asked);
-		let normal = false;
-		let startedHere = false;
-		let endsOnDetach = false;
+		const startedHere = (ctx: ExtensionContext) => {
+			const startup = terminalSession.get();
+			if (startup && startup.pane === pane && startup.sessionId === ctx.sessionManager.getSessionId())
+				return startup;
+		};
+		const isNormal = (ctx: ExtensionContext): boolean => startedHere(ctx)?.normal ?? false;
+		let endsOnDetach: boolean | undefined;
 		const syncEndOnDetach = (ctx: ExtensionContext): void => {
-			const want = !!pane && (normal || blank(ctx));
-			if (!pane || want === endsOnDetach) return;
+			if (!pane) return;
+			const want = isNormal(ctx) || blank(ctx);
+			if (want === endsOnDetach) return;
 			if (endOnDetachUnlessTmuxGone(panes, pane, want)) endsOnDetach = want;
 		};
 		let viewHost = false;
@@ -373,50 +384,54 @@ const agentView: InlineExtension = {
 		pi.on("session_start", (event, ctx) => {
 			setSharedTheme(ctx.ui.theme);
 			if (ctx.mode !== "tui") return;
+			stopUi?.();
 			if (!pane) {
-				if (launched) return;
+				const warning = launched ? undefined : tmuxWarning();
+				if (warning) ctx.ui.notify(warning, "warning");
 				launched = true;
-				if (!Tmux.available()) ctx.ui.notify(NEEDS_TMUX, "warning");
-				return;
+			} else {
+				registration?.stop();
+				if (process.env[OPEN_VIEW_ENV]) viewHost = true;
+				delete process.env[OPEN_VIEW_ENV];
+				hide ??= process.env[HIDDEN_ROW_ENV];
+				delete process.env[HIDDEN_ROW_ENV];
+				activity = new ForegroundActivity();
+				const subagentsChanged = () => {
+					const line = waitingDetail(activity);
+					const running = (agentTasks()?.list() ?? []).filter((task) => isStillRunning(task.state)).length;
+					registration?.setActivity(activity.setWaitingOn(running));
+					if (waitingDetail(activity) !== line) void registration?.refresh();
+				};
+				if (!process.env[RUN_PANE_ENV]) {
+					const waitsForFirstPrompt = (): boolean => blank(ctx) && !parent() && event.reason !== "new";
+					registration = new SelfRegistration(
+						new OrchestratorClient(),
+						() =>
+							timedCall("agent-view", "heartbeat", () =>
+								waitsForFirstPrompt() ? undefined : selfHeartbeat(ctx),
+							),
+						(message) => onPaneMessage(ctx, message),
+						pane,
+						(watched) => pi.events.emit("bluclawd:remote-watched", watched),
+						() => pi.events.emit("bluclawd:remote-want-report", true),
+						() => pi.events.emit("bluclawd:daemon-reconnected", true),
+					);
+					registration.start();
+				}
+				offSubagents?.();
+				offSubagents = subscribeAgentTasks(subagentsChanged);
+				subagentsChanged();
+				if (process.env[FOREGROUND_PANE_ENV]) {
+					terminalSession.set({ pane, sessionId: ctx.sessionManager.getSessionId(), normal: true });
+				}
+				delete process.env[FOREGROUND_PANE_ENV];
+				syncEndOnDetach(ctx);
+				if (!autocompleteAdded) {
+					autocompleteAdded = true;
+					ctx.ui.addAutocompleteProvider(withoutAgentViewCommand);
+				}
 			}
-			registration?.stop();
-			if (process.env[OPEN_VIEW_ENV]) viewHost = true;
-			delete process.env[OPEN_VIEW_ENV];
-			hide ??= process.env[HIDDEN_ROW_ENV];
-			delete process.env[HIDDEN_ROW_ENV];
-			activity = new ForegroundActivity();
-			const subagentsChanged = () => {
-				const line = waitingDetail(activity);
-				const running = (agentTasks()?.list() ?? []).filter((task) => isStillRunning(task.state)).length;
-				registration?.setActivity(activity.setWaitingOn(running));
-				if (waitingDetail(activity) !== line) void registration?.refresh();
-			};
-			if (!process.env[RUN_PANE_ENV]) {
-				const waitsForFirstPrompt = (): boolean => blank(ctx) && !parent() && event.reason !== "new";
-				registration = new SelfRegistration(
-					new OrchestratorClient(),
-					() =>
-						timedCall("agent-view", "heartbeat", () => (waitsForFirstPrompt() ? undefined : selfHeartbeat(ctx))),
-					(message) => onPaneMessage(ctx, message),
-					pane,
-					(watched) => pi.events.emit("bluclawd:remote-watched", watched),
-					() => pi.events.emit("bluclawd:remote-want-report", true),
-					() => pi.events.emit("bluclawd:daemon-reconnected", true),
-				);
-				registration.start();
-			}
-			offSubagents?.();
-			offSubagents = subscribeAgentTasks(subagentsChanged);
-			subagentsChanged();
-			if (process.env[FOREGROUND_PANE_ENV]) normal = startedHere = true;
-			delete process.env[FOREGROUND_PANE_ENV];
-			syncEndOnDetach(ctx);
-			stopPill?.();
-			const offPill = startPill(ctx, pane);
-			if (!autocompleteAdded) {
-				autocompleteAdded = true;
-				ctx.ui.addAutocompleteProvider(withoutAgentViewCommand);
-			}
+			const offPill = pane ? startPill(ctx, pane) : undefined;
 			// Hold the TUI. onTerminalInput sees keys before any dialog does, so ← must check that the main
 			// editor has the keyboard.
 			const tui = holdTui(ctx, "agent-view:tui");
@@ -445,7 +460,7 @@ const agentView: InlineExtension = {
 					case "armSecondPress":
 						pressedAt[key as "ctrl+c" | "ctrl+d"] = Date.now();
 						exitHint(
-							`Press ${key === "ctrl+c" ? "Ctrl-C" : "Ctrl-D"} again to exit${normal ? "" : " · this session keeps running"}`,
+							`Press ${key === "ctrl+c" ? "Ctrl-C" : "Ctrl-D"} again to exit${isNormal(ctx) ? "" : " · this session keeps running"}`,
 						);
 						// pi clears the editor on ctrl+c; its own second press never comes.
 						return key === "ctrl+c" ? undefined : { consume: true };
@@ -474,11 +489,11 @@ const agentView: InlineExtension = {
 			const offKey = ctx.ui.onTerminalInput((data) => {
 				// Kitty reports a release (and a held key) as separate events; only presses count.
 				if (isKeyRelease(data) || isKeyRepeat(data)) return undefined;
-				if (!viewOpen && !tui()?.hasOverlay()) {
+				if (pane && !viewOpen && !tui()?.hasOverlay()) {
 					for (const key of ["ctrl+c", "ctrl+d"] as const) {
 						if (!matchesKey(data, key)) continue;
 						const state = {
-							normal,
+							normal: isNormal(ctx),
 							idle: ctx.isIdle(),
 							empty: ctx.ui.getEditorText() === "",
 							sincePrevious: Date.now() - pressedAt[key],
@@ -486,8 +501,19 @@ const agentView: InlineExtension = {
 						return act(exitAction(key, state), key);
 					}
 				}
-				if (!viewOpen && matchesKey(data, "enter") && isQuitAlias(ctx.ui.getEditorText()) && editorFocused()) {
-					const action = exitAction("exit", { normal, idle: true, empty: false, sincePrevious: 0 });
+				if (
+					!viewOpen &&
+					!tui()?.hasOverlay() &&
+					matchesKey(data, "enter") &&
+					isQuitAlias(ctx.ui.getEditorText()) &&
+					editorFocused()
+				) {
+					const action = exitAction("exit", {
+						normal: !pane || isNormal(ctx),
+						idle: true,
+						empty: false,
+						sincePrevious: 0,
+					});
 					if (action === "endSession") ctx.ui.setEditorText("/quit");
 					else return act(action, "exit");
 				}
@@ -505,6 +531,10 @@ const agentView: InlineExtension = {
 				if (!tui() || tui()?.hasOverlay() || !editorFocused()) {
 					disarm();
 					return undefined;
+				}
+				if (!pane) {
+					ctx.ui.notify(tmuxWarning() ?? NEEDS_TMUX, "warning");
+					return { consume: true };
 				}
 				if (Date.now() - editedAt >= LEFT_EDIT_MS || (armedAt && Date.now() - armedAt < LEFT_ARM_MS)) {
 					disarm();
@@ -528,8 +558,8 @@ const agentView: InlineExtension = {
 				}, LEFT_ARM_MS);
 				return { consume: true };
 			});
-			stopPill = () => {
-				offPill();
+			stopUi = () => {
+				offPill?.();
 				offKey();
 				ctx.ui.setWidget("agent-view:tui", undefined);
 			};
@@ -561,23 +591,25 @@ const agentView: InlineExtension = {
 			const stopping = registration?.stop({ unregister: plan.unregister, reason: event.reason });
 			if (plan.await) await stopping;
 			registration = undefined;
-			stopPill?.();
+			stopUi?.();
 			offSubagents?.();
 			offSubagents = undefined;
-			stopPill = undefined;
+			stopUi = undefined;
 			if (event.reason !== "quit" || ctx.mode !== "tui" || !pane) return;
 			const outgoing = captureOutgoing(ctx);
 			if (outgoing) spawnDetachedRowSaver(outgoing);
 		});
 
 		const openAgentView = async (ctx: ExtensionCommandContext): Promise<void> => {
-			if (!pane) {
-				ctx.ui.notify(NEEDS_TMUX, "warning");
+			if (viewOpen) return;
+			const warning = tmuxWarning();
+			if (!pane || warning) {
+				ctx.ui.notify(warning ?? NEEDS_TMUX, "warning");
 				return;
 			}
-			if (viewOpen) return;
 			viewOpen = true;
-			normal = false;
+			const startup = startedHere(ctx);
+			if (startup) startup.normal = false;
 			syncEndOnDetach(ctx);
 			const model = ctx.model;
 			const trust = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: false }).getDefaultProjectTrust();
@@ -628,7 +660,11 @@ const agentView: InlineExtension = {
 									registration = undefined;
 								},
 								detach: () => {
-									const action = leaveViewAction({ startedHere, idle: ctx.isIdle(), blank: blank(ctx) });
+									const action = leaveViewAction({
+										startedHere: !!startedHere(ctx),
+										idle: ctx.isIdle(),
+										blank: blank(ctx),
+									});
 									if (action === "quit") ctx.shutdown();
 									else leavePane(action === "kill");
 								},
