@@ -22,8 +22,8 @@ import {
 	ORCHESTRATOR_ABSENT_AFTER_MS,
 	type RunQuestionAnswer,
 	runApprovalAnswer,
-	runApprovalAsked,
 	runApprovalSeenAt,
+	runDialogAsked,
 	storeRunApprovalRequest,
 	withdrawRunApproval,
 } from "./run-approvals.ts";
@@ -386,7 +386,14 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 			typeof event.id === "string" &&
 			DIALOGS.includes(String(event.method))
 		) {
-			const ask = event.method === "select" && !stopped ? runApprovalAsked(event.title) : undefined;
+			const ask = !stopped
+				? runDialogAsked({
+						method: event.method,
+						title: event.title,
+						options: event.options,
+						message: event.message,
+					})
+				: undefined;
 			if (ask && storeRunApprovalRequest(runDir, spec.generation, { id: event.id, ...ask })) {
 				approvals.set(event.id, Date.now());
 			} else answerDialog(event.id, undefined);

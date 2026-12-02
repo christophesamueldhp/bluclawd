@@ -103,6 +103,13 @@ export function createGenerations(deps: GenerationDeps) {
 			if (signal.aborted || !deps.scope.inScope(record)) return "blocked";
 			const ctx = deps.scope.context();
 			const runPath = [...path, "you"].join(" ← ");
+			if (request.kind === "confirmation") {
+				if (!ctx?.hasUI) return "blocked";
+				const confirmed = await ctx.ui.confirm(`Subagent ${runPath}\n${request.title}`, request.message, {
+					signal,
+				});
+				return signal.aborted || !deps.scope.inScope(record) ? "blocked" : { confirmed };
+			}
 			if (request.kind === "selection") {
 				if (!ctx?.hasUI) return "blocked";
 				const value = await ctx.ui.select(`Subagent ${runPath}\n${request.title}`, request.options, { signal });

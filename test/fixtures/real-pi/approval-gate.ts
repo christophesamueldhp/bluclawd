@@ -6,6 +6,14 @@ export default function approvalGate(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		const path = (event.input as { path?: unknown }).path;
 		if (event.toolName !== "read" || typeof path !== "string") return undefined;
+		if (path.endsWith(".native-choice")) {
+			const choice = await ctx.ui.select("Choose whether to read", ["Read it", "Skip it"], { signal: ctx.signal });
+			if (choice !== "Read it") return { block: true, reason: "The extension did not receive its choice." };
+		}
+		if (path.endsWith(".native-confirm")) {
+			const yes = await ctx.ui.confirm("Confirm this read", "Read the second file?", { signal: ctx.signal });
+			if (!yes) return { block: true, reason: "The extension did not receive its confirmation." };
+		}
 		if (path.endsWith(".choice")) {
 			const title = "Read a protected path?";
 			const options = ["Cancel", "Skip protected paths", "Include protected paths"];

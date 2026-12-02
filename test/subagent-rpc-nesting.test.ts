@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { processAlive } from "../daemon/processes.ts";
 import { runPaneSession } from "../daemon/run-queue.ts";
@@ -23,6 +24,7 @@ const relay = {
 	instructions: "Ask another run to research.",
 	tools: ["subagent", "read", "grep", "find", "ls"],
 };
+const APPROVAL_GATE = fileURLToPath(new URL("./fixtures/real-pi/approval-gate.ts", import.meta.url));
 
 function startRepository(cwd: string): void {
 	execFileSync("git", ["init", "-q"], { cwd });
@@ -96,6 +98,46 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			);
 			writeFileSync(gate, "");
 			await pi.waitForRequests("main", 3);
+		},
+	);
+
+	it(
+		"relays ordinary extension choices and confirmations from a nested RPC run",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, APPROVAL_GATE].join(":"));
+			const pi = await startRealPi();
+			real = pi;
+			writeFileSync(join(pi.cwd, "first.native-choice"), "Quartz.");
+			writeFileSync(join(pi.cwd, "second.native-confirm"), "Amber.");
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate." } },
+				{ text: "Received the Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "reader", task: "Read both files." } },
+				{ text: "The reader finished." },
+			]);
+			pi.script("reader", [
+				{ tool: "read", args: { path: "first.native-choice" } },
+				{ tool: "read", args: { path: "second.native-confirm" } },
+				{ text: "Read both files." },
+			]);
+			const root = pi.start(["--", "delegate"]);
+			await pi.waitForRequests("reader", 1);
+			const screen = () => pi.tmux.capture(root, 100).join("\n");
+			for (const title of ["Choose whether to read", "Confirm this read"]) {
+				await waitFor(() => expect(screen()).toContain(title));
+				expect(screen()).toContain("reader ← lead ← you");
+				pi.tmux.sendKeys(root, ["Enter"]);
+			}
+			const [, , read] = await pi.waitForRequests("reader", 3);
+			expect(
+				conversation(read)
+					.filter(({ role }) => role === "toolResult")
+					.map(({ text }) => text),
+			).toEqual(["Quartz.", "Amber."]);
+			await pi.waitForRequests("main", 2);
 		},
 	);
 

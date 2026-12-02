@@ -23,7 +23,8 @@ const selection = Type.Object({
 	title: Type.String(),
 	options: Type.Array(Type.String(), { minItems: 1 }),
 });
-const question = Type.Union([approval, selection]);
+const confirmation = Type.Object({ kind: Type.Literal("confirmation"), title: Type.String(), message: Type.String() });
+const question = Type.Union([approval, selection, confirmation]);
 const storedRequest = Type.Intersect([
 	question,
 	Type.Object({ id: Type.String(), path: Type.Optional(Type.Array(Type.String())) }),
@@ -38,7 +39,7 @@ export const APPROVAL_CHECK_MS = 50;
 export const ORCHESTRATOR_ABSENT_AFTER_MS = 5000;
 
 type RunApprovalAnswer = "allow" | "deny" | "blocked";
-export type RunQuestionAnswer = RunApprovalAnswer | { value: string };
+export type RunQuestionAnswer = RunApprovalAnswer | { value: string } | { confirmed: boolean };
 
 /** The title of an approval's dialog in a run's pi is the request itself, which the host reads back. */
 const TITLE_PREFIX = "bluclawd-run-approval:";
@@ -47,7 +48,7 @@ const DENY = "deny";
 
 function selectInRun(
 	ui: Pick<ExtensionUIContext, "select">,
-	question: RunQuestion,
+	question: RunApprovalAsk | Static<typeof selection>,
 	signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
 	const inPane = Boolean(process.env[RUN_PANE_ENV]);
@@ -98,14 +99,24 @@ export async function askRunApproval(
 	};
 }
 
-export function runApprovalAsked(title: unknown): RunQuestion | undefined {
-	if (typeof title !== "string" || !title.startsWith(TITLE_PREFIX)) return undefined;
+export function runDialogAsked(event: {
+	method: unknown;
+	title: unknown;
+	options: unknown;
+	message: unknown;
+}): RunQuestion | undefined {
+	const { method, title, options, message } = event;
+	if (typeof title !== "string") return undefined;
+	if (method === "confirm" && typeof message === "string") return { kind: "confirmation", title, message };
+	if (method !== "select") return undefined;
+	if (!title.startsWith(TITLE_PREFIX)) {
+		const prompt = { kind: "selection", title, options };
+		return Value.Check(selection, prompt) ? prompt : undefined;
+	}
 	try {
 		const ask: unknown = JSON.parse(title.slice(TITLE_PREFIX.length));
-		if (!Value.Check(question, ask)) return undefined;
-		return ask.kind === "selection"
-			? { kind: ask.kind, title: ask.title, options: ask.options }
-			: { action: ask.action, target: ask.target };
+		if (Value.Check(selection, ask)) return ask;
+		if (Value.Check(approval, ask)) return { action: ask.action, target: ask.target };
 	} catch {
 		return undefined;
 	}
@@ -120,7 +131,7 @@ const dir = (runDir: string, generation: number) => join(runDir, "approvals", St
 const file = (runDir: string, generation: number, id: string, ending: string) =>
 	join(dir(runDir, generation), `${id}.${ending}`);
 const isSafeFileName = (id: string) => /^[\w-]+$/.test(id);
-const selected = Type.Object({ value: Type.String() });
+const dialogResponse = Type.Union([Type.Object({ value: Type.String() }), Type.Object({ confirmed: Type.Boolean() })]);
 
 export function storeRunApprovalRequest(runDir: string, generation: number, request: RunApprovalRequest): boolean {
 	if (!isSafeFileName(request.id)) return false;
@@ -169,7 +180,7 @@ export function runApprovalAnswer(runDir: string, generation: number, id: string
 		const answer = readFileSync(file(runDir, generation, id, "answer"), "utf8");
 		if (answer === "allow" || answer === "deny" || answer === "blocked") return answer;
 		const choice: unknown = JSON.parse(answer);
-		return Value.Check(selected, choice) ? { value: choice.value } : undefined;
+		return Value.Check(dialogResponse, choice) ? choice : undefined;
 	} catch {
 		return undefined;
 	}
