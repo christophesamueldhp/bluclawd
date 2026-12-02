@@ -51,6 +51,7 @@ export class RowActions {
 	async open(row: AgentRow, cancelled: () => boolean): Promise<OpenOutcome> {
 		if (row.shell) return { kind: "peekOutput" };
 		if (row.self) return { kind: "left" };
+		if (row.storedRun && !row.pane) return { kind: "refused", text: "This RPC run has no pane" };
 		if (row.starting || !row.sessionFile) {
 			return {
 				kind: "refused",
@@ -79,6 +80,7 @@ export class RowActions {
 				: { kind: "refused" };
 		}
 		if (!text) return { kind: "openInstead" };
+		if (row.storedRun) return { kind: "refused", text: "Open its pane or use the orchestrator to message this run" };
 		if (text === "/stop" && row.alive && row.state === "working") {
 			if (row.self) return this.stop(row);
 			return this.tried("stop", () => this.opts.client.send(row.id, { type: "abort" }));
@@ -95,7 +97,7 @@ export class RowActions {
 	}
 
 	async pin(row: AgentRow): Promise<Outcome> {
-		if (row.starting) return { kind: "refused" };
+		if (row.starting || row.storedRun) return { kind: "refused" };
 		if (row.shell) return { kind: "refused", text: "A shell command can't be pinned" };
 		if (row.unlisted) return { kind: "refused", text: "It is listed once it has a prompt" };
 		return this.tried(row.pinned ? "unpin" : "pin", () => this.opts.client.setMeta(row.id, { pinned: !row.pinned }));
@@ -230,11 +232,11 @@ export class RowActions {
 
 export function stoppable(row: AgentRow): boolean {
 	if (row.self) return row.state === "working" || row.state === "needs";
-	return row.alive;
+	return row.alive && (!row.storedRun || !!row.pane);
 }
 
 export function deletable(row: AgentRow): boolean {
-	return !row.starting;
+	return !row.starting && (!row.storedRun || !!row.pane);
 }
 
 export function bandTargets(rows: AgentRow[]): AgentRow[] {

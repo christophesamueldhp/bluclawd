@@ -267,13 +267,30 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			});
 		};
 
-		const runPane = (): string | undefined => {
+		const runPane = async (): Promise<string | undefined> => {
 			const ctx = parentScope.context();
-			if (!pane || !ctx) return undefined;
-			const settings = SettingsManager.create(ctx.cwd, resolveAgentDir(), {
-				projectTrusted: ctx.isProjectTrusted(),
+			if (!ctx) return undefined;
+			const root = options.runPolicy?.()?.rootOrchestrator;
+			if (!root && !pane) return undefined;
+			const settings = SettingsManager.create(root?.cwd ?? ctx.cwd, resolveAgentDir(), {
+				projectTrusted: root?.projectTrusted ?? ctx.isProjectTrusted(),
 			});
-			return runsInPanes(settings) ? pane : undefined;
+			if (!runsInPanes(settings)) return undefined;
+			if (!root) return pane;
+			const instances = await new OrchestratorClient().list().catch(() => []);
+			const registered = instances.find(
+				(instance) => instance.external && instance.sessionId === root.sessionId && instance.pane,
+			)?.pane;
+			const rootPane =
+				registered ?? (instances.some((instance) => instance.pane === root.pane) ? undefined : root.pane);
+			if (
+				!rootPane ||
+				!(await timedTmux()
+					.hasSessionAsync(rootPane)
+					.catch(() => false))
+			)
+				return undefined;
+			return pane ?? rootPane;
 		};
 		const slots = daemonRunSlots();
 		const { scheduler, directory, messageFromParent, resumeFromParent, pullReports, retellReport } =

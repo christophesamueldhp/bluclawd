@@ -275,7 +275,7 @@ describe("Task 9 (M2) — Remote task parity, bounded output, cross-session deni
 	});
 
 	it.each([false, true])(
-		"reports separate background usage without double-counting and preserves unknown pricing=%s",
+		"reports separate subtree usage across Resume and preserves unknown pricing=%s",
 		(hasUnknownCost) => {
 			const home = makeTempDir("home");
 			vi.stubEnv("HOME", home);
@@ -286,14 +286,37 @@ describe("Task 9 (M2) — Remote task parity, bounded output, cross-session deni
 			mkdirSync(agentDir, { recursive: true });
 
 			const sessionId = "sess_usage_parity";
-			recordRunSessionUsage(agentDir, { runId: "sub_run_1", parentSessionId: sessionId }, "session_1", {
+			const lead = { runId: "sub_run_1", parentSessionId: sessionId };
+			const leadUsage = {
 				...createEmptySubagentUsage(),
 				hasUnknownCost,
 				input: 300,
 				output: 100,
 				totalTokens: 400,
 				cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+			};
+			recordRunSessionUsage(agentDir, lead, "session_1", createEmptySubagentUsage());
+			recordRunSessionUsage(agentDir, lead, "session_1", leadUsage);
+			recordRunSessionUsage(agentDir, lead, "session_2", {
+				...createEmptySubagentUsage(),
+				input: 50,
+				totalTokens: 50,
 			});
+			for (const [parentSessionId, input] of [
+				["session_1", 60],
+				["session_2", 70],
+			] satisfies [string, number][]) {
+				recordRunSessionUsage(
+					agentDir,
+					{ runId: `sub_${parentSessionId}`, parentSessionId },
+					`child_${parentSessionId}`,
+					{
+						...createEmptySubagentUsage(),
+						input,
+						totalTokens: input,
+					},
+				);
+			}
 
 			const ctx = {
 				model: { provider: "anthropic", id: "claude-sonnet-4-5", name: "Sonnet", reasoning: false },
@@ -328,13 +351,19 @@ describe("Task 9 (M2) — Remote task parity, bounded output, cross-session deni
 				cost: 0.005,
 			});
 			expect(report.subagentUsage).toEqual({
-				runCount: 1,
-				input: 300,
+				runCount: 3,
+				input: 480,
 				output: 100,
 				cacheRead: 0,
 				cacheWrite: 0,
 				cost: hasUnknownCost ? null : 0.03,
 			});
+			const leadReport = buildReport(
+				{ ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => "session_1" } } as never,
+				pi as never,
+				() => "ask",
+			);
+			expect(leadReport.subagentUsage).toMatchObject({ runCount: 1, input: 60, output: 0 });
 		},
 	);
 });
