@@ -212,14 +212,23 @@ const handlers: {
 		if (!runQueue) return { type: "error", ok: false, error: "runs are not queued in this process" };
 		switch (request.action) {
 			case "claim": {
-				const granted = await runQueue.claim(request.run, request.parent);
+				const granted = await runQueue.claim(request.run, request.parent, request.parentRun);
 				return { type: "run_queue_result", ok: true, granted };
 			}
 			case "claim_now":
-				return { type: "run_queue_result", ok: true, ...runQueue.claimNow(request.run, request.parent) };
+				return {
+					type: "run_queue_result",
+					ok: true,
+					...runQueue.claimNow(request.run, request.parent, request.parentRun),
+				};
 			case "release":
 				runQueue.release(request.run);
 				return { type: "run_queue_result", ok: true };
+			case "suspend":
+				runQueue.suspend(request.run);
+				return { type: "run_queue_result", ok: true };
+			case "wake":
+				return { type: "run_queue_result", ok: true, granted: await runQueue.wake(request.run) };
 			case "take_env": {
 				const env = runQueue.takePaneEnv(request.pane);
 				if (!env) return { type: "error", ok: false, error: `no run's environment waits for pane ${request.pane}` };

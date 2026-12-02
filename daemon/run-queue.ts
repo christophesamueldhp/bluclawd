@@ -42,16 +42,18 @@ export const RUN_CLAIM_WAIT_MS = HELD_REQUEST_TIMEOUT_MS - 5_000;
 const LAUNCH_LEASE_MS = 60_000;
 const UNCLAIMED_MS = 2 * RUN_CLAIM_WAIT_MS;
 const CHECK_MS = 200;
-const DEFAULT_CAPACITY = 4;
+const DEFAULT_CAPACITY = 20;
 
-export function userMaxActiveRuns(agentDir: string): number | undefined {
+export function userMaxActiveRuns(agentDir: string, warn?: (message: string) => void): number | undefined {
 	let max: unknown;
 	try {
 		max = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))?.subagents?.maxActive;
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? DEFAULT_CAPACITY : undefined;
 	}
-	return typeof max === "number" && Number.isInteger(max) && max > 0 ? max : DEFAULT_CAPACITY;
+	if (typeof max === "number" && Number.isSafeInteger(max) && max > 0) return max;
+	if (max !== undefined) warn?.(`subagents.maxActive must be a positive integer; using ${DEFAULT_CAPACITY}.`);
+	return DEFAULT_CAPACITY;
 }
 
 export interface RunQueueDeps {
@@ -68,11 +70,12 @@ export interface ActiveRun {
 	parent: string;
 	pid: number;
 	contained?: boolean;
+	slot?: "waiting" | "waking";
 }
 
 interface Entry {
 	parent: string;
-	state: "queued" | "granted" | "active";
+	state: "queued" | "granted" | "active" | NonNullable<ActiveRun["slot"]>;
 	answer?: (granted: boolean) => void;
 	claimedAt: number;
 	grantedAt?: number;
@@ -122,9 +125,15 @@ export class RunQueue {
 	constructor(deps: RunQueueDeps) {
 		this.deps = deps;
 		this.capacity = deps.capacity() ?? DEFAULT_CAPACITY;
-		for (const { run, parent, pid, contained } of deps.store?.load() ?? []) {
+		for (const { run, parent, pid, contained, slot } of deps.store?.load() ?? []) {
 			if (!this.holdsSlot(pid, markerOf(run, contained))) continue;
-			this.entriesInClaimOrder.set(run, { parent, state: "active", claimedAt: deps.now(), pid, contained });
+			this.entriesInClaimOrder.set(run, {
+				parent,
+				state: slot === "waiting" || slot === "waking" ? slot : "active",
+				claimedAt: deps.now(),
+				pid,
+				contained,
+			});
 		}
 		if (this.entriesInClaimOrder.size > 0) this.schedule();
 		this.save();
@@ -136,45 +145,56 @@ export class RunQueue {
 	}
 
 	private save(): void {
-		const active = [...this.entriesInClaimOrder].flatMap(([run, { parent, state, pid, contained }]) =>
-			state === "active" && pid !== undefined ? [{ run, parent, pid, ...(contained ? { contained } : {}) }] : [],
-		);
+		const active = [...this.entriesInClaimOrder].flatMap(([run, { parent, state, pid, contained }]): ActiveRun[] => {
+			if (pid === undefined) return [];
+			const slot = state === "waiting" || state === "waking" ? state : undefined;
+			return [{ run, parent, pid, ...(contained ? { contained } : {}), ...(slot ? { slot } : {}) }];
+		});
 		saveForNextDaemon(this.deps.store, active);
 	}
 
-	claim(run: string, parent: string): Promise<boolean> {
+	private rootSession(parent: string, parentRun: string | undefined): string {
+		return (parentRun && this.entriesInClaimOrder.get(parentRun)?.parent) || parent;
+	}
+
+	claim(run: string, parent: string, parentRun?: string): Promise<boolean> {
 		this.capacity = this.deps.capacity() ?? this.capacity;
 		const now = this.deps.now();
 		let entry = this.entriesInClaimOrder.get(run);
 		if (!entry) {
-			entry = { parent, state: "queued", claimedAt: now };
+			entry = { parent: this.rootSession(parent, parentRun), state: "queued", claimedAt: now };
 			this.entriesInClaimOrder.set(run, entry);
 		}
 		entry.claimedAt = now;
 		if (entry.state !== "queued") return Promise.resolve(true);
+		return this.waitForSlot(entry);
+	}
+
+	private waitForSlot(entry: Entry): Promise<boolean> {
 		entry.answer?.(false);
-		const claimed = entry;
 		return new Promise((resolve) => {
 			const timer = setTimeout(() => answer(false), RUN_CLAIM_WAIT_MS);
 			const answer = (granted: boolean) => {
 				clearTimeout(timer);
-				if (claimed.answer === answer) claimed.answer = undefined;
+				if (entry.answer === answer) entry.answer = undefined;
 				resolve(granted);
 			};
-			claimed.answer = answer;
-			this.schedule();
+			entry.answer = answer;
+			if (entry.state === "waking") this.check();
+			else this.schedule();
 		});
 	}
 
-	claimNow(run: string, parent: string): SlotClaim {
+	claimNow(run: string, parent: string, parentRun?: string): SlotClaim {
 		this.capacity = this.deps.capacity() ?? this.capacity;
 		this.check();
-		const active = [...this.entriesInClaimOrder.values()].filter((entry) => entry.state !== "queued").length;
+		const active = this.slotsHeld();
 		if (this.entriesInClaimOrder.has(run)) return { granted: false, claimed: true, active, capacity: this.capacity };
 		if (active >= this.capacity) return { granted: false, active, capacity: this.capacity };
 		const now = this.deps.now();
-		this.entriesInClaimOrder.set(run, { parent, state: "granted", claimedAt: now, grantedAt: now });
-		this.served.set(parent, ++this.sequence);
+		const root = this.rootSession(parent, parentRun);
+		this.entriesInClaimOrder.set(run, { parent: root, state: "granted", claimedAt: now, grantedAt: now });
+		this.served.set(root, ++this.sequence);
 		this.schedule();
 		return { granted: true, active: active + 1, capacity: this.capacity };
 	}
@@ -211,10 +231,32 @@ export class RunQueue {
 
 	release(run: string): void {
 		const entry = this.entriesInClaimOrder.get(run);
-		if (!entry || entry.state === "active") return;
+		if (!entry || entry.pid !== undefined) return;
 		this.entriesInClaimOrder.delete(run);
 		entry.answer?.(false);
 		this.schedule();
+	}
+
+	suspend(run: string): void {
+		const entry = this.entriesInClaimOrder.get(run);
+		if (!entry || entry.pid === undefined) throw new Error(`run ${run} has no host`);
+		entry.answer?.(false);
+		if (entry.state === "waiting") return;
+		entry.state = "waiting";
+		this.save();
+		this.schedule();
+	}
+
+	wake(run: string): Promise<boolean> {
+		const entry = this.entriesInClaimOrder.get(run);
+		if (!entry || entry.pid === undefined) throw new Error(`run ${run} has no host`);
+		if (entry.state === "active") return Promise.resolve(true);
+		if (entry.state !== "waking") {
+			entry.state = "waking";
+			this.save();
+		}
+		this.capacity = this.deps.capacity() ?? this.capacity;
+		return this.waitForSlot(entry);
 	}
 
 	check(): void {
@@ -222,14 +264,15 @@ export class RunQueue {
 		let freed = false;
 		for (const [run, entry] of this.entriesInClaimOrder) {
 			const ended =
-				entry.state === "active"
-					? entry.pid === undefined || !this.holdsSlot(entry.pid, markerOf(run, entry.contained))
+				entry.pid !== undefined
+					? !this.holdsSlot(entry.pid, markerOf(run, entry.contained))
 					: entry.state === "granted"
 						? now - (entry.grantedAt ?? now) > LAUNCH_LEASE_MS
 						: !entry.answer && now - entry.claimedAt > UNCLAIMED_MS;
 			if (!ended) continue;
 			this.entriesInClaimOrder.delete(run);
-			freed ||= entry.state === "active";
+			entry.answer?.(false);
+			freed ||= entry.pid !== undefined;
 		}
 		if (freed) this.save();
 		this.schedule();
@@ -240,15 +283,29 @@ export class RunQueue {
 		this.timer = undefined;
 	}
 
+	private slotsHeld(): number {
+		return [...this.entriesInClaimOrder.values()].filter(({ state }) => state === "active" || state === "granted")
+			.length;
+	}
+
 	private schedule(): void {
-		let held = [...this.entriesInClaimOrder.values()].filter((entry) => entry.state !== "queued").length;
-		for (let next = this.next(); next && held < this.capacity; next = this.next()) {
-			next.state = "granted";
-			next.grantedAt = this.deps.now();
+		let held = this.slotsHeld();
+		let woke = false;
+		while (held < this.capacity) {
+			const next = this.next();
+			if (!next) break;
+			if (next.state === "waking") {
+				next.state = "active";
+				woke = true;
+			} else {
+				next.state = "granted";
+				next.grantedAt = this.deps.now();
+			}
 			this.served.set(next.parent, ++this.sequence);
 			next.answer?.(true);
 			held++;
 		}
+		if (woke) this.save();
 		if (this.entriesInClaimOrder.size === 0) this.stop();
 		else if (!this.timer) {
 			this.timer = setInterval(() => this.check(), CHECK_MS);
@@ -258,10 +315,12 @@ export class RunQueue {
 
 	private next(): Entry | undefined {
 		let best: Entry | undefined;
+		let waking: Entry | undefined;
+		const servedAt = (entry: Entry) => this.served.get(entry.parent) ?? 0;
 		for (const entry of this.entriesInClaimOrder.values()) {
-			if (entry.state !== "queued" || !entry.answer) continue;
-			if (!best || (this.served.get(entry.parent) ?? 0) < (this.served.get(best.parent) ?? 0)) best = entry;
+			if (entry.state === "waking" && (!waking || servedAt(entry) < servedAt(waking))) waking = entry;
+			if (entry.state === "queued" && entry.answer && (!best || servedAt(entry) < servedAt(best))) best = entry;
 		}
-		return best;
+		return waking ?? best;
 	}
 }

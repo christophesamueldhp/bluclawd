@@ -28,6 +28,7 @@ import {
 	settleBatch,
 	settleCall,
 	storeManifest,
+	type WaitForRuns,
 } from "./settling.ts";
 import { getSubagentsRootDir } from "./storage.ts";
 
@@ -219,6 +220,7 @@ export interface TaskBatchDeps extends BatchAdmissionDeps {
 	getRun(runId: string): Readonly<SubagentRunRecord> | undefined;
 	notify(member: Readonly<SubagentRunRecord>, notice: { parentText: string; details: BatchResultDetails }): void;
 	calls: CallsUnderWay;
+	waitForRuns?: WaitForRuns;
 }
 
 type BatchToolResult = CallResult<BatchResultDetails | undefined>;
@@ -317,6 +319,7 @@ export async function runTaskBatch(
 		{
 			background,
 			signal: request.signal,
+			waitForRuns: deps.waitForRuns,
 			notify: (notice) => deps.notify(handles[0].record, notice),
 		},
 		launched,
