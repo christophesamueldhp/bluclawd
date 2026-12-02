@@ -81,7 +81,7 @@ export type StartClaim = { ok: true; id: string } | { ok: false; refused: "start
 
 interface Starting {
 	record: InstanceRecord;
-	until: number;
+	until: number | undefined;
 }
 
 export type WaitOutcome = "queued" | "none" | "superseded";
@@ -283,7 +283,11 @@ export class ServerSupervisor {
 	private expireStarts(now: number, said?: ListProbe["said"]): void {
 		for (const [id, row] of [...this.rows]) {
 			const { start } = row;
-			if (start && (now > start.until || (start.record.pane && this.tmuxSays(start.record.pane, said) === "gone"))) {
+			if (
+				start &&
+				((start.until !== undefined && now > start.until) ||
+					(start.record.pane && this.tmuxSays(start.record.pane, said) === "gone"))
+			) {
 				this.leaveStart(id, row);
 			}
 		}
@@ -330,6 +334,13 @@ export class ServerSupervisor {
 
 	paneStarting(spec: NewPaneSpec): void {
 		this.listStarting({ id: spec.pane, cwd: spec.cwd, label: spec.label, pane: spec.pane });
+	}
+
+	startAttached(id: string, pane: string): void {
+		const start = this.rows.get(id)?.start;
+		if (!start) return;
+		start.record.pane = pane;
+		start.until = undefined;
 	}
 
 	private listStarting(fields: Omit<InstanceRecord, "status" | "createdAt"> & { createdAt?: string }): void {
@@ -546,7 +557,7 @@ export class ServerSupervisor {
 		const now = this.deps.now();
 		const names = new Set<string>();
 		for (const { start } of this.rows.values()) {
-			if (start?.record.pane && now <= start.until) names.add(start.record.pane);
+			if (start?.record.pane && (start.until === undefined || now <= start.until)) names.add(start.record.pane);
 		}
 		for (const { pane, paneId, goneAt } of loadDeleted(this.deps.dir)) {
 			const name = pane ?? paneId;
@@ -724,10 +735,16 @@ export class ServerSupervisor {
 		if (!record) return false;
 		const id = at?.id ?? instanceId;
 		const finish = () => {
-			const current = this.addressed(id);
-			if (current && current.pane.record.sessionFile !== record.sessionFile) return false;
+			const current = this.addressed(id)?.pane.record ?? this.getInstance(id);
+			if (
+				current &&
+				(current.sessionFile !== record.sessionFile ||
+					(record.sessionId && current.sessionId && current.sessionId !== record.sessionId))
+			) {
+				throw new Error("The row changed sessions while its runs were stopping.");
+			}
 			const panes = this.panes().filter((attached) => attached.id === id);
-			if (!this.deleteRow(id)) return false;
+			this.deleteRow(id, panes);
 			for (const {
 				pane: { record: attached },
 			} of panes) {
@@ -735,12 +752,16 @@ export class ServerSupervisor {
 				this.deleteRuns(attached.pane);
 				this.deps.tmux.killWithoutSave?.(attached.pane);
 			}
-			return true;
 		};
 		const { runQueue } = this.deps;
-		if (!runQueue) return finish();
 		const sessionId = record.sessionId ?? (record.sessionFile && readSessionId(record.sessionFile));
-		return sessionId ? runQueue.stopSession(sessionId, finish) : finish();
+		if (runQueue && sessionId) await runQueue.stopSession(sessionId, finish);
+		else {
+			if (runQueue && !record.pane)
+				throw new Error("Cannot stop the row's runs: it has no session ID or known pane.");
+			finish();
+		}
+		return true;
 	}
 
 	private deleteRuns(parent: string): void {
@@ -751,10 +772,9 @@ export class ServerSupervisor {
 			this.deleteRow(id);
 	}
 
-	private deleteRow(instanceId: string): boolean {
-		const at = this.addressed(instanceId);
+	private deleteRow(instanceId: string, panes = this.panes().filter(({ id }) => id === instanceId)): void {
+		const [at] = panes;
 		if (at) {
-			const panes = this.panes().filter(({ id }) => id === at.id);
 			this.recordDeleted(
 				...panes.map((attached) => {
 					const { id: paneId, pane, sessionFile } = attached.pane.record;
@@ -764,16 +784,15 @@ export class ServerSupervisor {
 			for (const attached of panes) this.drop(attached);
 			if (getInstance(this.deps.dir, at.id)) removeInstance(this.deps.dir, at.id);
 			if (at.pane.record.sessionFile) this.deps.wakeups?.drop(at.pane.record.sessionFile);
-			return true;
+			return;
 		}
 		const stored = getInstance(this.deps.dir, instanceId);
-		if (!stored) return false;
+		if (!stored) return;
 		const { sessionFile } = stored;
 		const dropped = sessionFile ? this.droppedPaneOn.get(sessionFile) : undefined;
 		this.recordDeleted({ rowId: instanceId, sessionFile, ...dropped });
 		if (sessionFile) this.deps.wakeups?.drop(sessionFile);
 		removeInstance(this.deps.dir, instanceId);
-		return true;
 	}
 
 	renameInstance(instanceId: string, name: string): InstanceRecord | undefined {

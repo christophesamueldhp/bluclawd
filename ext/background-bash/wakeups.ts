@@ -1,5 +1,5 @@
 import type { SessionShutdownEvent, SessionStartEvent } from "@earendil-works/pi-coding-agent";
-import { isNewerDaemonBuild } from "../../daemon/build.ts";
+import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
 import { piCommand } from "../../daemon/tmux.ts";
 import {
 	cancelledByDelete,
@@ -188,9 +188,7 @@ export interface WakeupSession {
 	};
 }
 
-export interface WakeupDaemon {
-	getDaemonInfo(): Promise<{ running: boolean; buildId?: string }>;
-	restartDaemon(openerBuildId: string): Promise<unknown>;
+export interface WakeupDaemon extends Pick<OrchestratorClient, "getDaemonInfo" | "restartDaemon"> {
 	ensureDaemon(): Promise<unknown>;
 	holdWakeups(held: HeldWakeups): Promise<void>;
 }
@@ -262,8 +260,7 @@ export function wakeupLifecycle(deps: WakeupLifecycleDeps) {
 				const info = await client.getDaemonInfo();
 				if (!info.running && held.wakeups.length === 0) return;
 				if (info.running) {
-					const opener = deps.buildId();
-					if (isNewerDaemonBuild({ opener, running: info.buildId })) await client.restartDaemon(opener);
+					await OrchestratorClient.restartIfOlder(client, { info, openerBuildId: deps.buildId() });
 				} else await client.ensureDaemon();
 				await client.holdWakeups(held);
 			})

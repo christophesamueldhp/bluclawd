@@ -1,6 +1,17 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export const MEMORY_TYPES = ["user", "feedback", "project", "reference"] as const;
@@ -31,11 +42,23 @@ export function memoryDir(agentDir: string, project: string): string {
 	const legacy = join(root, slug);
 	const dir = join(projects, `${slug}-${hash}`);
 	const statOptions = { throwIfNoEntry: false };
-	if (!lstatSync(legacy, statOptions)?.isDirectory()) return dir;
+	const previous = lstatSync(legacy, statOptions);
+	if (!previous?.isDirectory() && !previous?.isSymbolicLink()) return dir;
 	mkdirSync(projects, { recursive: true });
 	if (lstatSync(dir, statOptions)) return dir;
 	try {
-		renameSync(legacy, dir);
+		const target = previous.isSymbolicLink() ? readlinkSync(legacy) : undefined;
+		if (target && !isAbsolute(target)) {
+			symlinkSync(`${dirname(resolve(legacy))}/${target}`, dir);
+			try {
+				unlinkSync(legacy);
+			} catch (error) {
+				unlinkSync(dir);
+				throw error;
+			}
+		} else {
+			renameSync(legacy, dir);
+		}
 	} catch (error) {
 		if (lstatSync(legacy, statOptions) && !lstatSync(dir, statOptions)) throw error;
 	}

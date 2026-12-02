@@ -221,7 +221,10 @@ export interface UnregisterRequest {
 
 export interface ShutdownRequest {
 	type: "shutdown";
+	/** Build stamp of the opener. Requests from older clients omit it and are refused. */
 	openerBuildId?: string;
+	/** An explicit stop may come from the same build. A restart requires a newer build. */
+	mode?: "stop";
 }
 
 /** Remove a row. The session file stays on disk. */
@@ -515,6 +518,7 @@ export interface StartResponse extends ResponseBase {
 
 export interface ShutdownResponse extends ResponseBase {
 	type: "shutdown_result";
+	/** The daemon stayed running because the opener's build stamp did not authorize shutdown. */
 	restarting?: false;
 }
 

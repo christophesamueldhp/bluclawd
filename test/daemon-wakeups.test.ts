@@ -6,7 +6,7 @@ import { handleIpcRequest } from "../daemon/handler.ts";
 import { startIpcServer } from "../daemon/ipc/server.ts";
 import { OrchestratorClient } from "../daemon/orchestrator-client.ts";
 import { saveInstances } from "../daemon/storage.ts";
-import { ServerSupervisor } from "../daemon/supervisor.ts";
+import { ServerSupervisor, START_MS } from "../daemon/supervisor.ts";
 import {
 	cancelledByDelete,
 	type HeldWakeups,
@@ -63,18 +63,28 @@ function fixture(dir = mkdtempSync(join(tmpdir(), "bluclawd-wakeups-")), pending
 
 const wakeup = (id: string, dueAt: number): WakeupRecord => ({ id, prompt: `Do ${id}.`, dueAt, scheduledAt: NOW });
 
-async function daemonFixture() {
+async function daemonFixture(reopenPane?: string) {
 	const dir = mkdtempSync(join(tmpdir(), "bc-wakeups-ipc-"));
 	vi.stubEnv("PI_SERVER_DIR", dir);
 	let now = NOW;
 	const reopened: string[] = [];
+	const panes = new Set<string>();
 	const start = async () => {
 		const keeper = new WakeupKeeper({
 			dir,
 			now: () => now,
 			alive: processAlive,
 			pending: readPendingWakeups,
-			reopen: ({ sessionFile }) => {
+			paneMayBeAlive: (pane) => panes.has(pane),
+			reopen: ({ cwd, sessionFile }) => {
+				if (reopenPane) {
+					const claim = supervisor.claimStart({ cwd, sessionFile });
+					if (!claim.ok) return "busy";
+					reopened.push(sessionFile);
+					panes.add(reopenPane);
+					supervisor.startAttached(claim.id, reopenPane);
+					return { pane: reopenPane };
+				}
 				reopened.push(sessionFile);
 				throw new Error("tmux could not start pi");
 			},
@@ -83,7 +93,7 @@ async function daemonFixture() {
 		const supervisor = new ServerSupervisor({
 			dir,
 			now: () => now,
-			tmux: { hasSession: () => true, hangUpAsQuit: () => {} },
+			tmux: { hasSession: (name) => !reopenPane || panes.has(name), hangUpAsQuit: () => {} },
 			wakeups: keeper,
 		});
 		const server = await startIpcServer((request) => handleIpcRequest(supervisor, request, { wakeups: keeper }));
@@ -107,6 +117,7 @@ async function daemonFixture() {
 		client: new OrchestratorClient(),
 		dir,
 		reopened,
+		panes,
 		advance: (ms: number) => {
 			now += ms;
 			daemon.check();
@@ -126,6 +137,28 @@ function hold(f: ReturnType<typeof fixture>, file: string, pid: number, wakeups:
 }
 
 describe("the daemon's copy of a session's wake-ups", () => {
+	it("keeps a reopened pane claimed past the retry deadline until tmux says it ended", async () => {
+		const pane = "pi-reopened";
+		const { client, dir, reopened, panes, advance, restart } = await daemonFixture(pane);
+		const sessionFile = join(dir, "session.jsonl");
+		const record = wakeup("wslow0001", NOW + MINUTE);
+		writeFileSync(sessionFile, JSON.stringify({ type: "custom", customType: WAKEUP_ENTRY, data: record }));
+		await client.holdWakeups({
+			cwd: dir,
+			sessionFile,
+			holder: { pid: process.pid, startedAt: 0 },
+			wakeups: [record],
+		});
+
+		advance(MINUTE);
+		advance(START_MS + 1);
+		expect(reopened).toEqual([sessionFile]);
+		await expect(client.start({ cwd: dir, sessionFile })).rejects.toThrow(/already (starting|open)/);
+		await restart();
+		await expect(client.start({ cwd: dir, sessionFile })).rejects.toThrow("already open");
+		panes.delete(pane);
+		await expect(client.start({ cwd: dir, sessionFile })).resolves.toEqual(expect.any(String));
+	});
 	it.each(["exit 1", "exec sleep 10"])("leaves the due wake-up with its pi when ps runs '%s'", async (failure) => {
 		const startedAt = processStart(process.pid);
 		if (startedAt === undefined) throw new Error("ps gave no start time.");

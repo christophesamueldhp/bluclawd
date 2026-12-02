@@ -614,25 +614,28 @@ describe("/rewind", () => {
 		expect(await git("show", ":agent.txt")).toBe("agent addition\n");
 	});
 
-	it("leaves an ignored file alone when it blocks a checkpoint path", async () => {
-		const { dir, exec, write, read } = await makeRepo();
-		await write(".gitignore", "config/private.txt\n");
-		await write("config", "checkpoint config\n");
-		const sha = await capture(dir, exec);
-		const entries = [userEntry("u1", "edit files"), checkpointEntry(sha, "u1", "edit files")];
-		const { commands } = loadFactory(exec, entries);
-		const { ctx, notices } = makeCtx(dir, entries, { select: [0, RESTORE_CODE] });
-		await rm(join(dir, "config"));
-		await mkdir(join(dir, "config"));
-		await write("config/private.txt", "private config\n");
-		await write("a.txt", "later\n");
+	it.each([false, true])(
+		"leaves a blocking ignored file alone, with safety capture failure %s",
+		async (captureFails) => {
+			const { dir, exec, write, read } = await makeRepo();
+			await write(".gitignore", "config/private.txt\n");
+			await write("config", "checkpoint config\n");
+			const sha = await capture(dir, exec);
+			const entries = [userEntry("u1", "edit files"), checkpointEntry(sha, "u1", "edit files")];
+			const { commands } = loadFactory(captureFails ? failOnce(exec, "write-tree") : exec, entries);
+			const { ctx, notices } = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
+			await rm(join(dir, "config"));
+			await mkdir(join(dir, "config"));
+			await write("config/private.txt", "private config\n");
+			await write("a.txt", "later\n");
 
-		await commands.get("rewind")?.("", ctx);
+			await commands.get("rewind")?.("", ctx);
 
-		expect(await read("config/private.txt")).toBe("private config\n");
-		expect(await read("a.txt")).toBe("later\n");
-		expect(notices.at(-1)?.type).toBe("error");
-	});
+			expect(await read("config/private.txt")).toBe("private config\n");
+			expect(await read("a.txt")).toBe("later\n");
+			expect(notices.at(-1)?.type).toBe("error");
+		},
+	);
 
 	it("Never mind leaves the tree and its saved checkpoints alone", async () => {
 		const { dir, exec, git, write, read } = await makeRepo();
@@ -679,9 +682,32 @@ describe("/rewind", () => {
 		const { commands } = loadFactory(failOnce(exec, "write-tree"), entries);
 		const { ctx, confirmMessages, notices } = makeCtx(dir, entries, { select: [0, RESTORE_CODE] });
 		await commands.get("rewind")?.("", ctx);
-		expect(confirmMessages).toEqual([]);
+		expect(confirmMessages[0]).toContain("Restore anyway");
 		expect(await read("a.txt")).toBe("v2\n");
 		expect(notices.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("aborted") });
+		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
+	});
+
+	it("restores without a safety checkpoint only on confirmation, preserving the index and later files", async () => {
+		const { dir, exec, git, write, read } = await makeRepo();
+		await write("a.txt", "v1\n");
+		const sha = await capture(dir, exec);
+		const entries = [userEntry("u1", "make v1"), checkpointEntry(sha, "u1", "make v1")];
+		await write("a.txt", "staged\n");
+		await git("add", "a.txt");
+		await write("a.txt", "v2\n");
+		await write("later.txt", "keep\n");
+		const index = join(dir, ".git", "index");
+		const before = await readFile(index);
+
+		const { commands } = loadFactory(failOnce(exec, "write-tree"), entries);
+		const { ctx, confirmMessages } = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
+		await commands.get("rewind")?.("", ctx);
+
+		expect(confirmMessages[0]).toContain("Restore anyway");
+		expect(await read("a.txt")).toBe("v1\n");
+		expect(await read("later.txt")).toBe("keep\n");
+		expect(await readFile(index)).toEqual(before);
 		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
 	});
 

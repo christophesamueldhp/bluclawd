@@ -6,7 +6,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
-import { type PiInstall, piGone, readPiInstall } from "../../daemon/pi-install.ts";
+import { checkPiInstall, type PiInstall, piGone } from "../../daemon/pi-install.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { type RunHostLaunch, runPaneSession, runQueueKey, type SlotClaim } from "../../daemon/run-queue.ts";
 import { diag } from "../_shared/diag.ts";
@@ -544,9 +544,11 @@ export async function executeRpcRun(
 		const untaken = sealRunInbox(launch.runDir, record.generation).length;
 		return untaken ? `; ${untakenText(untaken, launch.runDir, record.generation)}.` : "";
 	};
-	const didNotStart = (reason: string): SubagentRunOutcome => {
+	const didNotStart = (
+		reason: string,
+		missingPi = pi !== undefined && reason === piGone(pi.version),
+	): SubagentRunOutcome => {
 		if (record.deliveryMode === "background" && !deps.reports.awaited(record.runId)) deps.notStarted(reason);
-		const missingPi = pi !== undefined && reason === piGone(pi.version);
 		return {
 			status: launch.sessionFile && !missingPi ? "closed" : "failed",
 			summaryText: "",
@@ -596,13 +598,16 @@ export async function executeRpcRun(
 		}
 	}
 	const key = runQueueKey(record.runId, record.generation);
-	if (recovered && !taken && (!pi || readPiInstall(pi.root)?.version !== pi.version)) {
-		await deps.slots.release(key).catch(() => {});
-		return didNotStart(pi ? piGone(pi.version) : "its pi installation was not recorded");
+	if (recovered && !taken) {
+		const checked = pi && checkPiInstall(pi);
+		if (!checked?.ok) {
+			await deps.slots.release(key).catch(() => {});
+			return didNotStart(checked?.reason ?? "its pi installation was not recorded", true);
+		}
 	}
 	const generationStartedAt = recovered ? (record.startedAt ?? Date.now()) : Date.now();
 	const desired = recovered && !taken ? recoveredLaunch(record, launch, spec) : spec;
-	const host = prepareRpcHost(launch.runDir, desired, pi);
+	const host = prepareRpcHost({ runDir: launch.runDir, spec: desired, pi });
 	const turn = taken
 		? { hostPid: taken }
 		: await startInTurn(
@@ -630,7 +635,8 @@ export async function executeRpcRun(
 	}
 	if (!("hostPid" in turn)) {
 		if ("refused" in turn) return didNotStart(turn.refused);
-		if (pi && readPiInstall(pi.root)?.version !== pi.version) return didNotStart(piGone(pi.version));
+		const checked = pi && checkPiInstall(pi);
+		if (checked && !checked.ok) return didNotStart(checked.reason, true);
 		return didNotStart(`the daemon could not start it (${turn.error})`);
 	}
 	const now = () => generationState(launch.runDir, record.generation, turn.hostPid);

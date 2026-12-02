@@ -6,6 +6,14 @@ const PS_RUNNING_ANSWER_TTL_MS = 1000;
 export const PS_TIMEOUT_MS = 2000;
 const foundRunning = new Map<number, number>();
 
+export function signalUnlessExited(target: number, signal: NodeJS.Signals): void {
+	try {
+		process.kill(target, signal);
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+	}
+}
+
 /** Whether signal 0 reaches `target`, a pid or a negated group id. EPERM says it does, to another user's. */
 function signalled(target: number): boolean {
 	try {

@@ -188,6 +188,11 @@ describe("agent view needs tmux", () => {
 		expect(view.notes).toEqual([needsTmux, needsTmux, needsTmux]);
 	});
 
+	it("accepts a supported tmux development build", () => {
+		vi.stubEnv("PATH", pathWith("next-3.6"));
+		expect(Tmux.available()).toBe(true);
+	});
+
 	it("BLUCLAWD_TMUX=0 no longer turns tmux off", () => {
 		vi.stubEnv("PATH", pathWith("3.5"));
 		vi.stubEnv("BLUCLAWD_TMUX", "0");

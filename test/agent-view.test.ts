@@ -1546,7 +1546,12 @@ describe("daemon runtime identity", () => {
 		const client = new OrchestratorClient();
 		onTestFinished(async () => {
 			try {
-				if (await client.isRunning()) expect(await client.shutdownDaemon()).toEqual({ ok: true });
+				const info = await client.getDaemonInfo();
+				if (info.running) {
+					expect(info.buildId).toEqual(expect.any(String));
+					await client.request({ type: "shutdown", openerBuildId: info.buildId, mode: "stop" });
+					await waitFor(async () => expect(await client.isRunning()).toBe(false));
+				}
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}

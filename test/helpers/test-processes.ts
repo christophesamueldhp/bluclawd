@@ -116,7 +116,7 @@ export function stopPrivateTmux(base: string): number[] {
 		if (!lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) continue;
 		const listed = spawnSync("tmux", ["-S", socket, "list-panes", "-a", "-F", "#{pane_pid}"], {
 			encoding: "utf8",
-			timeout: 5000,
+			timeout: readinessMs,
 		});
 		if (listed.error) throw listed.error;
 		const pids = (listed.stdout ?? "")
@@ -125,7 +125,7 @@ export function stopPrivateTmux(base: string): number[] {
 			.filter((pid) => pid > 1);
 		killAll(pids);
 		groups.push(...pids);
-		const stopped = spawnSync("tmux", ["-S", socket, "kill-server"], { stdio: "ignore", timeout: 5000 });
+		const stopped = spawnSync("tmux", ["-S", socket, "kill-server"], { stdio: "ignore", timeout: readinessMs });
 		if (stopped.error) throw stopped.error;
 	}
 	return groups;

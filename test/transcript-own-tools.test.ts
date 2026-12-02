@@ -173,9 +173,9 @@ describe("the subagent tools", () => {
 });
 
 describe("subagent_resume", () => {
-	it("shows the run and background status, with the generation details on expansion", () => {
+	it.each([" with its earlier context", ""])("shows background status with context suffix %j", (context) => {
 		const status = 'Resuming "auth-scan" (sub_1) in the background';
-		const output = `${status} with its earlier context, as its generation 2 on faux/faux-main at thinking low.\nIts report will follow.`;
+		const output = `${status}${context}, as its generation 2 on faux/faux-main at thinking low.\nIts report will follow.`;
 		const call = { args: { agent: "auth-scan", task: "Check another path" }, result: text(output) };
 		const header = `${DOT} SubagentResume(auth-scan)`;
 		expect(row("subagent_resume", call)).toBe(`${header}\n  ⎿  ${status}`);

@@ -230,7 +230,7 @@ const answers = (title: string, key?: string): OwnLook => ({
 
 const subagent_resume: OwnLook = {
 	...answers("SubagentResume", "agent"),
-	summary: (result) => firstLine(result).replace(/ with its earlier context,.*$/, ""),
+	summary: (result) => firstLine(result).replace(/(?: with its earlier context)?, as its generation .*$/, ""),
 };
 
 const collaborator_message: OwnLook = {
