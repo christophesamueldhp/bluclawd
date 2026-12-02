@@ -77,8 +77,9 @@ const MAX_STATUS_RUNS = 30;
 const timedTmux = (): Tmux => new Tmux(undefined, undefined, { timeoutMs: 2000 });
 const SUBAGENT_DESCRIPTION_LEAD = "Delegate a task to a child agent";
 const RPC_DELEGATION = [
-	`${SUBAGENT_DESCRIPTION_LEAD}: a pi of its own with a fresh context window and only the tools its role is granted. Runs with the subagent tool can delegate within the depth limit.`,
+	`${SUBAGENT_DESCRIPTION_LEAD}: a pi of its own with only the tools it is granted. Runs with the subagent tool can delegate within the depth limit.`,
 	"",
+	"Name a role with `agent` to start fresh from the brief. Omit `agent` to fork your conversation and inherit your model and thinking level. A fork can narrow its tools with `tools` or `disallowedTools`. A forked run can launch roles but cannot fork again.",
 	"Do small work yourself: a lookup, a one-file edit, or anything quicker to do than to describe. Delegate only when it helps:",
 	"- Independent pieces that can run side by side: give them together as `tasks` in one call, which returns one combined report once all have finished; its manifest lists every member's status meanwhile.",
 	"- Dependent steps, such as an edit, then an independent review, then a repair: give them as `chain` in one call, which runs them one after another in one worktree.",

@@ -156,6 +156,7 @@ async function setup(
 		model: faux.getModel("faux-main"),
 		modelRegistry: registry,
 		isProjectTrusted: () => false,
+		getSystemPrompt: () => "",
 		sessionManager,
 	};
 	const admission = createRunAdmission(deps);

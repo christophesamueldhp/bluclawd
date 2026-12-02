@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { processAlive, processGroupAlive, processStarted } from "../../daemon/processes.ts";
 import { type RunOwner, runOwnerSchema } from "./nested-runtime.ts";
@@ -214,6 +215,18 @@ export function movePane(runDir: string, generation: number, parent: string): bo
 	return true;
 }
 
+const forkLaunchSchema = Type.Object({
+	systemPrompt: Type.String(),
+	full: Type.Optional(Type.Object({ source: Type.String(), version: Type.String(), task: Type.String() })),
+});
+const promptImagesSchema = Type.Array(
+	Type.Object({
+		type: Type.Literal("image"),
+		mimeType: Type.String(),
+		data: Type.String(),
+	}),
+);
+
 function validateUntrustedRpcHostSpec(value: unknown): value is RpcHostSpec {
 	const spec = value as Partial<RpcHostSpec> | null;
 	const text = (field: unknown) => typeof field === "string";
@@ -225,12 +238,14 @@ function validateUntrustedRpcHostSpec(value: unknown): value is RpcHostSpec {
 		text(spec.cwd) &&
 		text(spec.agentDir) &&
 		text(spec.prompt) &&
+		(spec.promptImages === undefined || Value.Check(promptImagesSchema, spec.promptImages)) &&
 		text(spec.model?.provider) &&
 		text(spec.model?.id) &&
 		text(spec.model?.thinkingLevel) &&
 		Number.isInteger(spec.generation) &&
 		(spec.generation ?? -1) >= 0 &&
 		(spec.sessionFile === undefined || text(spec.sessionFile)) &&
+		(spec.fork === undefined || Value.Check(forkLaunchSchema, spec.fork)) &&
 		(spec.owner === undefined || Value.Check(runOwnerSchema, spec.owner)) &&
 		(spec.pane === undefined || (text(spec.pane?.session) && text(spec.pane?.parent)))
 	);
@@ -271,8 +286,9 @@ export function claimGeneration(runDir: string, hostPid = process.pid): HostSeat
 		save();
 		if (spec.pane) dropEarlierPaneChildState(runDir);
 	}
+	const task = state.fullFork && spec.fork?.full?.task;
 	return {
-		spec,
+		spec: task ? { ...spec, prompt: task, promptImages: undefined } : spec,
 		save: (patch) => {
 			Object.assign(state, patch);
 			save();

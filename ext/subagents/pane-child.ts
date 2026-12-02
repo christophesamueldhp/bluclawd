@@ -63,10 +63,13 @@ export default function paneChild(pi: ExtensionAPI): void {
 		runDir,
 		spec,
 		link: {
-			give: async (text) => {
+			give: async (text, images) => {
 				if (!ctx) return {};
 				try {
-					pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
+					pi.sendUserMessage(
+						images ? [{ type: "text", text }, ...images] : text,
+						ctx.isIdle() ? undefined : { deliverAs: "steer" },
+					);
 				} catch {
 					return {};
 				}

@@ -402,6 +402,7 @@ export function workspaceInstructions(
 	writes = true,
 	shell = false,
 	contained = true,
+	includeLocation = true,
 ): string {
 	if (!writes) {
 		return [
@@ -413,7 +414,10 @@ export function workspaceInstructions(
 	return [
 		"",
 		"## Your workspace",
-		`You work in an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when you were admitted, its uncommitted changes included and its ignored files left out. You may change files only inside it, never its .git. Your changes stay there for your orchestrator to review; later changes in its checkout do not reach you.`,
+		(includeLocation
+			? `You work in an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when you were admitted, its uncommitted changes included and its ignored files left out.`
+			: "You work in an isolated Git worktree.") +
+			" You may change files only inside it, never its .git. Your changes stay there for your orchestrator to review; later changes in its checkout do not reach you.",
 		!shell
 			? "You have no shell."
 			: contained

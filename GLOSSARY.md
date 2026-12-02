@@ -19,7 +19,7 @@ A run that launched runs of its own. When its pi is idle and those runs are stil
 _Avoid_: parent run, parent agent
 
 **Forked run**:
-A run launched without a role, which starts with its orchestrator's conversation, prompt, tools and model instead of a brief. The conversation is whole where the provider can serve it from the orchestrator's prompt cache, and otherwise stripped to the messages the orchestrator received and its replies. A forked run cannot fork.
+A run launched without a role. It starts with its orchestrator's conversation, system prompt, model, and thinking level, and can narrow its tools at launch. A full fork on Anthropic with matching pi versions can reuse the orchestrator's prompt cache. A stripped fork carries recent user messages and final replies. A forked run cannot fork.
 _Avoid_: fork (pi's `/fork` of a session), clone, context copy
 
 **Run workspace**:

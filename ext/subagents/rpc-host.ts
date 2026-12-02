@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
 import { type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
@@ -37,9 +38,11 @@ export interface RpcHostSpec {
 	cwd: string;
 	agentDir: string;
 	prompt: string;
+	promptImages?: ImageContent[];
 	model: { provider: string; id: string; thinkingLevel: string };
 	generation: number;
 	sessionFile?: string;
+	fork?: { systemPrompt: string; full?: { source: string; version: string; task: string } };
 	orchestrates?: true;
 	owner?: RunOwner;
 	contained?: true;
@@ -51,6 +54,7 @@ export interface RpcHostState {
 	generation?: number;
 	hostStarted?: string;
 	childPid?: number;
+	fullFork?: true;
 	/** The run's session; pi writes the file only once it holds a message. */
 	sessionFile?: string;
 	sessionId?: string;
@@ -86,14 +90,26 @@ export function prepareRpcHost(runDir: string, spec: RpcHostSpec): RunHostLaunch
 	return { runDir, env, ...(spec.pane ? { pane: spec.pane.session } : {}) };
 }
 
-function piEntry(): string {
+function piRuntime(): { entry: string; version: string | undefined } {
 	const root =
 		process.env.PI_PACKAGE_ROOT ??
 		piPackageRoot(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
 	if (!root) throw new Error("pi's install was not found");
-	const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin?: { pi?: unknown } };
-	if (typeof bin?.pi !== "string") throw new Error(`${root} names no pi to start`);
-	return join(root, bin.pi);
+	const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+	if (
+		!manifest ||
+		typeof manifest !== "object" ||
+		!("bin" in manifest) ||
+		!manifest.bin ||
+		typeof manifest.bin !== "object" ||
+		!("pi" in manifest.bin) ||
+		typeof manifest.bin.pi !== "string"
+	)
+		throw new Error(`${root} names no pi to start`);
+	return {
+		entry: join(root, manifest.bin.pi),
+		version: "version" in manifest && typeof manifest.version === "string" ? manifest.version : undefined,
+	};
 }
 
 const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
@@ -228,8 +244,19 @@ async function host(runDir: string): Promise<void> {
 			process.kill(process.pid, "SIGTERM");
 		}, 500);
 	try {
-		if (spec.pane) await paneHost(runDir, seat, spec.pane);
-		else await rpcHost(runDir, seat);
+		const pi = piRuntime();
+		const full = spec.fork?.full?.version === pi.version ? spec.fork?.full : undefined;
+		const command = [
+			pi.entry,
+			...spec.args,
+			...(full ? ["--fork", full.source] : spec.fork ? ["--system-prompt", spec.fork.systemPrompt] : []),
+		];
+		if (spec.pane) {
+			if (full) seat.save({ fullFork: true });
+			await paneHost(runDir, seat, spec.pane, command);
+		} else {
+			await rpcHost(runDir, seat, command, full ? { ...spec, prompt: full.task, promptImages: undefined } : spec);
+		}
 	} finally {
 		clearInterval(checkOwner);
 		if (spec.orchestrates) {
@@ -240,9 +267,8 @@ async function host(runDir: string): Promise<void> {
 	}
 }
 
-async function rpcHost(runDir: string, seat: HostSeat): Promise<void> {
-	const { spec } = seat;
-	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
+async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: RpcHostSpec): Promise<void> {
+	const child = spawn(process.execPath, command, {
 		cwd: spec.cwd,
 		env: childEnv(process.env, runDir, spec),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
@@ -296,8 +322,8 @@ async function rpcHost(runDir: string, seat: HostSeat): Promise<void> {
 			 * A prompt steers pi at its next safe point when it works and starts it when it is idle, because a bare steer would
 			 * wait on an idle pi for a prompt that never comes.
 			 */
-			give: async (text) => {
-				const reply = await request({ type: "prompt", message: text, streamingBehavior: "steer" });
+			give: async (text, images) => {
+				const reply = await request({ type: "prompt", message: text, images, streamingBehavior: "steer" });
 				return reply.success ? true : { refused: reply.error === undefined ? undefined : String(reply.error) };
 			},
 			quiet: async () => {
@@ -379,7 +405,12 @@ async function rpcHost(runDir: string, seat: HostSeat): Promise<void> {
 	seat.save({ exit });
 }
 
-async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHostSpec["pane"]>): Promise<void> {
+async function paneHost(
+	runDir: string,
+	seat: HostSeat,
+	pane: NonNullable<RpcHostSpec["pane"]>,
+	command: string[],
+): Promise<void> {
 	const { spec } = seat;
 	// Ctrl+C reaches the pane's process group while its pi does not hold the terminal, so it is not the host's to act on.
 	process.on("SIGINT", () => {});
@@ -406,7 +437,7 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 		return;
 	}
 	const saidBefore = stderrSize(runDir);
-	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
+	const child = spawn(process.execPath, command, {
 		cwd: spec.cwd,
 		env: paneChildEnv(launched, process.env, runDir, pane, spec),
 		stdio: "inherit",

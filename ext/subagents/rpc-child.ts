@@ -57,6 +57,7 @@ const rootOrchestratorSchema = Type.Object({
 
 export interface RunPolicy {
 	depth?: number;
+	forked?: true;
 	rootOrchestrator?: Static<typeof rootOrchestratorSchema>;
 	tools: string[];
 	deny: RpcDenyRules[];
@@ -86,6 +87,7 @@ export function worktreeDenyRules({ deny, workspace }: RunPolicy): RpcDenyRules[
 
 const runPolicySchema = Type.Object({
 	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+	source: Type.Optional(Type.String()),
 	rootOrchestrator: Type.Optional(rootOrchestratorSchema),
 	tools: Type.Array(Type.String()),
 	deny: Type.Array(
@@ -106,12 +108,13 @@ function readRunPolicy(path: unknown): RunPolicy | undefined {
 		if (typeof path !== "string") return undefined;
 		const data: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (!Value.Check(runPolicySchema, data)) return undefined;
-		const { depth, rootOrchestrator, tools, deny, workspace, shell, sandbox } = data;
+		const { depth, source, rootOrchestrator, tools, deny, workspace, shell, sandbox } = data;
 		if (sandbox !== undefined && !isRunSandboxInputs(sandbox)) return undefined;
 		return {
 			tools,
 			deny,
 			depth,
+			...(source === "fork" && { forked: true }),
 			rootOrchestrator,
 			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
 			...(shell && { shell }),
