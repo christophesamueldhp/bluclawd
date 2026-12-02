@@ -20,6 +20,8 @@ To check a change to `daemon/remote/web/` in a browser, run `node scripts/remote
 
 Other projects push this machine's load past 100, and the subagent/run tests then time out on load alone. Run `scripts/wait-for-quiet.sh` before a full `npm test`; the pre-push hook, `linux-check.sh` and `stress-test.sh` wait on their own. `BLUCLAWD_MAX_LOAD` sets the threshold (default 12, `off` skips).
 
+To check a fixed commit in a temporary worktree, run `scripts/check-at.sh <commit> [vitest args...]`.
+
 ### Real-pi tool errors
 
 A real-pi test fails at once on a tool error that its faux step does not mark `expectError: true`. To list every such error without failing, run the tests with `BLUCLAWD_LIST_TOOL_ERRORS=<file>`.
@@ -27,6 +29,8 @@ A real-pi test fails at once on a tool error that its faux step does not mark `e
 ### Flaky tests
 
 To reproduce a test that fails only under load, run `scripts/stress-test.sh <test file> [-t <name>]`. It runs vitest 16-wide and counts the failed runs, and the failed tests per title.
+
+To rerun the failures in `.vitest/last-run.json` or another Vitest report, run `scripts/rerun-failed.sh [report.json]`.
 
 ### Linux
 
