@@ -23,9 +23,11 @@ import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions
 import { fileToolRule } from "../permissions/rules.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
 import { generationSlot } from "./generation-slot.ts";
+import { runDefinitionLocation } from "./generation-state.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
+import { noteProcessCleanupUncertain } from "./run-process-reaper.ts";
 import {
 	defaultRunSandboxInputs,
 	isRunSandboxInputs,
@@ -256,15 +258,18 @@ export function registerRunTools(pi: ExtensionAPI) {
 		},
 	);
 	pi.on("session_start", (_event, ctx) => {
-		const path = pi.getFlag(RUN_DEFINITION_FLAG);
+		const location = runDefinitionLocation(pi.getFlag(RUN_DEFINITION_FLAG));
 		const admitted = currentPolicy();
-		if (typeof path !== "string" || !admitted) return;
-		const dir = dirname(path);
-		const runDir = basename(dir) === "generations" ? dirname(dir) : dir;
+		if (!location || !admitted) return;
+		const { runDir, generation } = location;
 		const agentDir = getAgentDir();
 		const sandbox = shell.configure(
 			{ runId: basename(runDir), runDir, cwd: ctx.cwd, workspace: admitted.workspace, deny: admitted.deny },
-			{ agentDir, sandbox: admitted.sandbox },
+			{
+				agentDir,
+				sandbox: admitted.sandbox,
+				processCleanupUncertain: () => noteProcessCleanupUncertain(runDir, generation),
+			},
 		);
 		const inputs = admitted.sandbox ?? defaultRunSandboxInputs;
 		const state = inputs.state;

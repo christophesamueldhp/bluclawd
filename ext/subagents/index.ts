@@ -802,7 +802,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			exposure: "model-only",
 			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 			description:
-				'Stop a subagent by name or run ID, every member of a batch or chain by its ID (batch_… or chain_…), or every one with "all". This cancels their queued and running work, including their nested runs. The call returns once their processes stop. Their sessions, Reports and files are kept. Only subagent_resume continues a stopped run.',
+				'Stop a subagent by name or run ID, every member of a batch or chain by its ID (batch_… or chain_…), or every one with "all". Stop cancels queued and running work, including nested runs, and reports if process cleanup is uncertain. Their sessions, Reports and files are kept. Only subagent_resume continues a stopped run.',
 			parameters: Type.Object(
 				{ agent: Type.String({ description: 'A subagent name or run ID, a batch or chain ID, or "all".' }) },
 				{ additionalProperties: false },

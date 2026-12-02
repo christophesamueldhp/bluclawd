@@ -62,6 +62,7 @@ import {
 	sealedRunInbox,
 	sealRunInbox,
 } from "./run-mailbox.ts";
+import { PROCESS_CLEANUP_UNCERTAIN, processCleanupUncertain } from "./run-process-reaper.ts";
 import { endHostGroup, stopRpcHost, until } from "./run-processes.ts";
 import { needsRunContainment, type RunSandboxInputs, type RunSandboxState } from "./run-sandbox-inputs.ts";
 import { RUN_SANDBOX_RUNTIME_TOOLS, runShellTmp } from "./run-shell.ts";
@@ -643,8 +644,12 @@ export async function executeRpcRun(
 	if (deps.handOff.aborted) return handedOff();
 	const last = now();
 	const hostPid = hostOf(last);
+	const off = launch.definition.sandbox?.state?.kind === "off";
+	const sawUncertainCleanup = () => off && processCleanupUncertain(launch.runDir, record.generation);
 	if (!ended(last)) stopRpcHost(hostPid);
-	const terminated = gone ? !contained || (await endRunProcesses(contained)) : await endHostGroup(hostPid, contained);
+	const terminated = gone
+		? !contained || (await endRunProcesses(contained))
+		: await endHostGroup(hostPid, contained, () => sawUncertainCleanup() && now().at === "ended");
 	if (deps.handOff.aborted) return handedOff();
 	const childSession = spec.orchestrates ? nestedSessionId(launch.runDir, record.generation) : undefined;
 	if (childSession && !(await stopNestedRuns(launch.agentDir, childSession))) {
@@ -655,16 +660,17 @@ export async function executeRpcRun(
 			transcriptPath: stored(now())?.sessionFile,
 		};
 	}
-	if (terminated && contained) rmSync(runShellTmp(launch.agentDir, record.runId), { recursive: true, force: true });
-	const notStarted = terminated ? stored(now())?.notStarted : undefined;
-	if (notStarted) return didNotStart(notStarted);
-	if (workspace && terminated && !launch.keepWorktree && !(signal.aborted && spec.owner)) {
-		await releaseUnchangedWorktree(workspace, worktreeOwner(workspace, launch.agentDir, record.parentSessionId));
-	}
-	relay();
 	const final = now();
 	const state = stored(final);
 	const exited = final.at === "ended" ? final : undefined;
+	const cleanupUncertain = off && (!terminated || (state?.childPid !== undefined && !exited) || sawUncertainCleanup());
+	if (terminated && contained) rmSync(runShellTmp(launch.agentDir, record.runId), { recursive: true, force: true });
+	const notStarted = terminated ? state?.notStarted : undefined;
+	if (notStarted) return didNotStart(notStarted);
+	if (workspace && terminated && !cleanupUncertain && !launch.keepWorktree && !(signal.aborted && spec.owner)) {
+		await releaseUnchangedWorktree(workspace, worktreeOwner(workspace, launch.agentDir, record.parentSessionId));
+	}
+	relay();
 	const entries = state?.sessionFile ? sessionFileEntries(state.sessionFile) : undefined;
 	const usage = entries && sessionUsage(entries);
 	if (usage) {
@@ -678,7 +684,17 @@ export async function executeRpcRun(
 	const workspaceLines = evidence.workspace?.lines ?? [];
 	const workspaceNote = workspaceLines.length ? `\n${workspaceLines.join("\n")}` : "";
 	const confirmedReport = state?.reportSeq === undefined ? undefined : evidence.report;
-	if (!terminated) {
+	if (cleanupUncertain && (signal.aborted || !exited || (!confirmedReport && !exited.idle))) {
+		sealRunInbox(launch.runDir, record.generation);
+		return {
+			status: signal.aborted ? "cancelled" : "failed",
+			summaryText: confirmedReport?.text ?? "",
+			processCleanupUncertain: true,
+			errorMessage: `${PROCESS_CLEANUP_UNCERTAIN}${workspaceNote}`,
+			transcriptPath: state?.sessionFile,
+		};
+	}
+	if (!terminated && !cleanupUncertain) {
 		sealRunInbox(launch.runDir, record.generation);
 		return {
 			status: "failed",
@@ -690,7 +706,12 @@ export async function executeRpcRun(
 	if (exited?.idle) {
 		sealRunInbox(launch.runDir, record.generation);
 		const earlier = readRunReports(launch.runDir, 0).at(-1)?.text ?? "";
-		return { status: "closed", summaryText: earlier, transcriptPath: exited.sessionFile };
+		return {
+			status: "closed",
+			summaryText: earlier,
+			transcriptPath: exited.sessionFile,
+			...(cleanupUncertain ? { processCleanupUncertain: true, errorMessage: PROCESS_CLEANUP_UNCERTAIN } : {}),
+		};
 	}
 	if (!exited || !confirmedReport) {
 		sealRunInbox(launch.runDir, record.generation);
@@ -732,6 +753,7 @@ export async function executeRpcRun(
 	const integration =
 		!evidence.workspace ||
 		!settledWithoutError(outcome) ||
+		cleanupUncertain ||
 		launch.keepWorktree ||
 		!existsSync(evidence.workspace.root)
 			? undefined
@@ -745,7 +767,7 @@ export async function executeRpcRun(
 	const runtime = [
 		"---",
 		`Outcome: ${outcome.status}${settledWithoutError(outcome) ? ": its pi settled its work without an error. What the run says above is its own claim; the runtime verified none of it." : `: ${cutReason(outcome.error)}.`}`,
-		`Process: exited with ${exited.exit.signal ? `signal ${exited.exit.signal}` : `code ${exited.exit.code}`}, after its Report was stored: ${NOTHING_TO_CLOSE}`,
+		`Process: exited with ${exited.exit.signal ? `signal ${exited.exit.signal}` : `code ${exited.exit.code}`}, after its Report was stored: ${cleanupUncertain ? PROCESS_CLEANUP_UNCERTAIN : NOTHING_TO_CLOSE}`,
 		...checksLines(launch.tools, "ran" in evidence.commands ? evidence.commands.ran : []),
 		...(evidence.workspace ? workspaceLines : ["Changes: none: it had no tool that changes files."]),
 		...(integration ? [integration] : []),
@@ -777,7 +799,11 @@ export async function executeRpcRun(
 		status: signal.aborted && !settledWithoutError(outcome) ? "cancelled" : "closed",
 		summaryText: confirmedReport.text,
 		transcriptPath: exited.sessionFile,
-		...(settledWithoutError(outcome) ? {} : { errorMessage: `${cutReason(outcome.error)}${workspaceNote}` }),
+		...(cleanupUncertain
+			? { processCleanupUncertain: true, errorMessage: `${PROCESS_CLEANUP_UNCERTAIN}${workspaceNote}` }
+			: settledWithoutError(outcome)
+				? {}
+				: { errorMessage: `${cutReason(outcome.error)}${workspaceNote}` }),
 	};
 }
 
