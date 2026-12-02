@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Value } from "typebox/value";
 import { processAlive, processGroupAlive, processStarted } from "../../daemon/processes.ts";
 import { type RunOwner, runOwnerSchema } from "./nested-runtime.ts";
@@ -18,6 +18,15 @@ const claimPath = (runDir: string, generation: number) => join(runDir, "hosts", 
 
 export function runDefinitionPath(runDir: string, generation: number): string {
 	return generation ? join(runDir, "generations", `${generation}.json`) : join(runDir, "definition.json");
+}
+
+export function runDefinitionLocation(path: unknown): { runDir: string; generation: number } | undefined {
+	if (typeof path !== "string") return undefined;
+	const dir = dirname(path);
+	if (basename(path) === "definition.json") return { runDir: dir, generation: 0 };
+	const generation = Number(/^([1-9]\d*)\.json$/.exec(basename(path))?.[1]);
+	if (basename(dir) !== "generations" || !Number.isSafeInteger(generation)) return undefined;
+	return { runDir: dirname(dir), generation };
 }
 
 function readJson(path: string): unknown {

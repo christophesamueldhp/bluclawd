@@ -65,6 +65,48 @@ describe.skipIf(!hasTmux)("an approval an RPC run needs", () => {
 	});
 
 	it(
+		"asks in the user's session for a nested RPC run and shows its path",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			const agent = {
+				name: "relay",
+				description: "Delegates research.",
+				instructions: "Delegate.",
+				tools: ["subagent", "read"],
+			};
+			real.script("main", [
+				{ tool: "subagent", args: { agent, name: "fixer", task: "Ask a reviewer." } },
+				{ text: "Done." },
+			]);
+			real.script("fixer", [launch("reviewer"), { text: "Waiting." }, { text: "Reviewed." }]);
+			real.script("reviewer", [{ tool: "read", args: { path: "notes.gated" } }, { text: "Finished." }]);
+			const root = real.start(["--approve", "--", "delegate"]);
+			await real.waitForRequests("reviewer", 1);
+			await waitFor(() => expect(unwrapped(real, root)).toContain(squeezed("reviewer ← fixer ← you")));
+			expect(real.requests("reviewer")).toHaveLength(1);
+			real.tmux.sendKeys(root, ["Enter"]);
+			const [, read] = await real.waitForRequests("reviewer", 2);
+			expect(lastToolResult(read)).toContain("HERON");
+		},
+	);
+
+	it("returns the user's selection to an RPC run", { timeout: piStartsTimeout(2) }, async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		writeFileSync(join(real.cwd, "notes.choice"), "TERN\n");
+		real.script("main", [launch("asked"), { text: "Waiting." }, { text: "Done." }]);
+		real.script("asked", [{ tool: "read", args: { path: "notes.choice" } }, { text: "Read it." }]);
+		const root = real.start(["--", "delegate"]);
+		await waitFor(() => expect(unwrapped(real, root)).toContain(squeezed("asked ← you")));
+		expect(unwrapped(real, root)).toContain(squeezed("Read a protected path?"));
+		real.tmux.sendKeys(root, ["Down", "Down", "Enter"]);
+		const [, read] = await real.waitForRequests("asked", 2);
+		expect(lastToolResult(read)).toContain("TERN");
+	});
+
+	it(
 		"asks the user in its orchestrator, naming the run, action and target, before the action runs; a yes holds for the same action of another run, not for another target",
 		{ timeout: piStartsTimeout(2) },
 		async () => {

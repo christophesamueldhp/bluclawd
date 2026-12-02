@@ -10,8 +10,10 @@ import { type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, type HostSeat, runOwnerAlive } from "./generation-state.ts";
 import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, type RunOwner } from "./nested-runtime.ts";
 import {
+	APPROVAL_CHECK_MS,
 	dialogAnswer,
-	type RunApprovalAnswer,
+	ORCHESTRATOR_ABSENT_AFTER_MS,
+	type RunQuestionAnswer,
 	runApprovalAnswer,
 	runApprovalAsked,
 	runApprovalSeenAt,
@@ -61,8 +63,8 @@ export const PANE_ENDED = "its pane was ended";
 const stderrPath = (runDir: string) => join(runDir, "rpc-child.stderr");
 export const noteRunError = (runDir: string, text: string): void =>
 	appendFileSync(stderrPath(runDir), `${text}\n`, { mode: 0o600 });
-const APPROVAL_CHECK_MS = 50;
-export const ORCHESTRATOR_ABSENT_AFTER_MS = 5000;
+export { ORCHESTRATOR_ABSENT_AFTER_MS } from "./run-approvals.ts";
+
 const DIALOGS = ["select", "confirm", "input", "editor"];
 const HOST_FILE = fileURLToPath(import.meta.url);
 
@@ -233,7 +235,7 @@ async function rpcHost(runDir: string, seat: HostSeat): Promise<void> {
 	diag(spec.agentDir, "host.spawned", { run: basename(runDir), child: child.pid });
 
 	const approvals = new Map<string, number>();
-	const answerDialog = (id: string, answer: RunApprovalAnswer | undefined) => {
+	const answerDialog = (id: string, answer: RunQuestionAnswer | undefined) => {
 		approvals.delete(id);
 		child.stdin?.write(`${JSON.stringify({ type: "extension_ui_response", id, ...dialogAnswer(answer) })}\n`);
 	};
