@@ -595,7 +595,7 @@ const agentView: InlineExtension = {
 			offSubagents?.();
 			offSubagents = undefined;
 			stopUi = undefined;
-			if (event.reason !== "quit" || ctx.mode !== "tui" || !pane) return;
+			if (event.reason !== "quit" || ctx.mode !== "tui" || !pane || process.env[RUN_PANE_ENV]) return;
 			const outgoing = captureOutgoing(ctx);
 			if (outgoing) spawnDetachedRowSaver(outgoing);
 		});

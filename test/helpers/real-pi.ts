@@ -7,11 +7,12 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, vi } from "vitest";
 import { type InstanceSummary, OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
 import { Tmux } from "../../daemon/tmux.ts";
@@ -35,6 +36,23 @@ export const FAUX = fileURLToPath(new URL("../fixtures/real-pi/faux.ts", import.
 export const FAUX_ANTHROPIC = fileURLToPath(new URL("../fixtures/real-pi/faux-anthropic.ts", import.meta.url));
 export const DEFAULT_EXTENSIONS = ["agent-view", "subagents"];
 export const RUN_READER_FLAGS = ["+grep", "+find", "+ls"];
+
+export function fixturePiCli(dir: string, version: string): string {
+	mkdirSync(dir);
+	const bin = "cli.mjs";
+	writeFileSync(
+		join(dir, "package.json"),
+		JSON.stringify({
+			name: "@earendil-works/pi-coding-agent",
+			version,
+			bin: { pi: bin },
+		}),
+	);
+	const cli = join(dir, bin);
+	writeFileSync(cli, `import ${JSON.stringify(pathToFileURL(PI_CLI).href)};`);
+	symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
+	return cli;
+}
 
 export interface FauxMessage {
 	role: "system" | "user" | "assistant" | "toolResult";
@@ -153,7 +171,7 @@ export interface RealPi {
 	script(session: string, steps: FauxStep[]): void;
 	requests(session: string): FauxRequest[];
 	waitForRequests(session: string, count: number): Promise<FauxRequest[]>;
-	start(args?: string[]): string;
+	start(args?: string[], cli?: string): string;
 	rows(): Promise<InstanceSummary[]>;
 	screens(): string;
 	attach(pane: string): void;
@@ -178,7 +196,13 @@ function killPanePisWithoutHandOff(tmux: Tmux): number[] {
 }
 
 export async function startRealPi(
-	options: { extensions?: string[]; runsInPanes?: boolean; defaultTools?: string[]; fauxAnthropic?: true } = {},
+	options: {
+		extensions?: string[];
+		runsInPanes?: boolean;
+		defaultTools?: string[];
+		fauxAnthropic?: true;
+		daemonPiRoot?: (base: string) => string;
+	} = {},
 ): Promise<RealPi> {
 	const base = mkdtempSync(join(tmpdir(), "bc-real-"));
 	const serverDir = join(base, "s");
@@ -193,6 +217,7 @@ export async function startRealPi(
 	vi.stubEnv("BLUCLAWD_DIAG", "1");
 	watchRealPi(agentDir);
 	stubDaemonBuildIdentity();
+	if (options.daemonPiRoot) vi.stubEnv("PI_PACKAGE_ROOT", options.daemonPiRoot(base));
 	const provider = options.fauxAnthropic ? "anthropic" : "faux";
 	const fixture = options.fauxAnthropic ? FAUX_ANTHROPIC : FAUX;
 	const extensions = (options.extensions ?? DEFAULT_EXTENSIONS).map((name) => join(root, "ext", name, "index.ts"));
@@ -275,11 +300,11 @@ export async function startRealPi(
 			}
 			return requests(session);
 		},
-		start: (args = []) =>
+		start: (args = [], cli = PI_CLI) =>
 			tmux.newSession({
 				cwd,
 				args: ["--model", `${provider}/faux-1`, ...args],
-				command: [process.execPath, PI_CLI],
+				command: [process.execPath, cli],
 			}),
 		rows: () => client.list(),
 		screens,

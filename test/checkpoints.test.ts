@@ -634,8 +634,8 @@ describe("/rewind", () => {
 		expect(notices.at(-1)?.type).toBe("error");
 	});
 
-	it("Never mind leaves the tree alone and appends no entry", async () => {
-		const { dir, exec, write, read } = await makeRepo();
+	it("Never mind leaves the tree and its saved checkpoints alone", async () => {
+		const { dir, exec, git, write, read } = await makeRepo();
 		await write("a.txt", "v1\n");
 		const sha = await capture(dir, exec);
 		const entries = [userEntry("u1", "make v1"), checkpointEntry(sha, "u1", "make v1")];
@@ -647,6 +647,9 @@ describe("/rewind", () => {
 
 		expect(await read("a.txt")).toBe("v2\n");
 		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
+		expect(
+			(await git("for-each-ref", "--format=%(objectname)", `refs/bluclawd/checkpoints/${SESSION}/`)).trim(),
+		).toBe(sha);
 		expect(navigated).toEqual([]);
 	});
 

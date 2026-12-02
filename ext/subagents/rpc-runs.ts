@@ -6,6 +6,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
+import { type PiInstall, piGone, readPiInstall } from "../../daemon/pi-install.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { type RunHostLaunch, runPaneSession, runQueueKey, type SlotClaim } from "../../daemon/run-queue.ts";
 import { diag } from "../_shared/diag.ts";
@@ -142,6 +143,7 @@ export interface RunDefinition extends AgentDefinition {
 	cwd: string;
 	projectTrusted: boolean;
 	admitted: { provider: string; modelId: string; thinkingLevel: string };
+	pi?: PiInstall;
 	workspace?: IsolatedWorkspace;
 	shell?: { runId: string; runDir: string };
 	sandbox?: RunSandboxInputs;
@@ -498,6 +500,7 @@ export async function executeRpcRun(
 	deps: RpcRunDeps,
 ): Promise<SubagentRunOutcome> {
 	const { workspace, recovered } = launch;
+	const { pi } = launch.definition;
 	const spec = prepareGeneration(record, launch);
 	let relayed = relayedRunOutbox(launch.runDir, record.generation);
 	const handed = new Map<number, HeldForGood>();
@@ -523,8 +526,8 @@ export async function executeRpcRun(
 		relayed = held;
 		markRunOutboxRelayed(launch.runDir, record.generation, relayed);
 	};
-	const sealUnstartedGeneration = () => {
-		if (workspace && !launch.sessionFile && !launch.worktreeMade) {
+	const sealUnstartedGeneration = (keepWorktree = false) => {
+		if (workspace && !launch.sessionFile && !launch.worktreeMade && !keepWorktree) {
 			discardWorktree(workspace, { agentDir: launch.agentDir, runId: record.runId, runDir: launch.runDir });
 		}
 		const untaken = sealRunInbox(launch.runDir, record.generation).length;
@@ -532,14 +535,17 @@ export async function executeRpcRun(
 	};
 	const didNotStart = (reason: string): SubagentRunOutcome => {
 		if (record.deliveryMode === "background" && !deps.reports.awaited(record.runId)) deps.notStarted(reason);
+		const missingPi = pi !== undefined && reason === piGone(pi.version);
 		return {
-			status: launch.sessionFile ? "closed" : "failed",
+			status: launch.sessionFile && !missingPi ? "closed" : "failed",
 			summaryText: "",
-			errorMessage: `It did not start: ${reason}${sealUnstartedGeneration()}`,
+			errorMessage: `It did not start: ${reason}${sealUnstartedGeneration(missingPi)}`,
+			...(missingPi && { startFailure: "pi-gone" }),
+			...(missingPi && launch.sessionFile && { transcriptPath: launch.sessionFile }),
 		};
 	};
 	let contained: RunContainment | undefined;
-	const host = prepareRpcHost(launch.runDir, spec);
+	const host = prepareRpcHost(launch.runDir, spec, pi);
 	if (
 		needsRunContainment(launch.definition.sandbox?.state) &&
 		launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))
@@ -579,11 +585,16 @@ export async function executeRpcRun(
 			);
 		}
 	}
+	const key = runQueueKey(record.runId, record.generation);
+	if (recovered && !taken && (!pi || readPiInstall(pi.root)?.version !== pi.version)) {
+		await deps.slots.release(key).catch(() => {});
+		return didNotStart(pi ? piGone(pi.version) : "its pi installation was not recorded");
+	}
 	const generationStartedAt = recovered ? (record.startedAt ?? Date.now()) : Date.now();
 	const turn = taken
 		? { hostPid: taken }
 		: await startInTurn(
-				runQueueKey(record.runId, record.generation),
+				key,
 				record.parentSessionId,
 				contained ? { ...host, contained: true } : host,
 				() =>
@@ -600,8 +611,9 @@ export async function executeRpcRun(
 		};
 	}
 	if (!("hostPid" in turn)) {
-		const reason = "refused" in turn ? turn.refused : `the daemon could not start it (${turn.error})`;
-		return didNotStart(reason);
+		if ("refused" in turn) return didNotStart(turn.refused);
+		if (pi && readPiInstall(pi.root)?.version !== pi.version) return didNotStart(piGone(pi.version));
+		return didNotStart(`the daemon could not start it (${turn.error})`);
 	}
 	controller.markRunning();
 	const now = () => generationState(launch.runDir, record.generation, turn.hostPid);

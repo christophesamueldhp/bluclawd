@@ -63,7 +63,7 @@ Removing a run workspace without deleting its transcript or reports. A workspace
 _Avoid_: stop, cancellation, deleting the session
 
 **Generation**:
-One launch or one resume of a run.
+One launch or one Resume of a run. It records the pi installation of the user's session at the root of the tree so recovery can start the same pi.
 _Avoid_: generation for the orchestrator's session being reloaded or replaced
 
 **Pane run**:
@@ -95,7 +95,7 @@ Independent orchestrator sessions the user linked, with `/collaborate` in one of
 _Avoid_: group chat, broadcast, peer discovery
 
 **Resume**:
-Continuing a saved run with an explicit instruction from the orchestrator or the user, as its next generation, with its earlier context. Starting another run with the same role is not a resume.
+Continuing a saved run with an explicit instruction from the orchestrator or the user, using the root session's current pi for the next generation. It keeps any saved conversation. If the earlier generation could not recover because its pi was removed before it started, the instruction begins the conversation.
 _Avoid_: restart, rerun
 
 **Waiting**:
@@ -135,7 +135,7 @@ An entry in `/tasks` and `task_stop`: a background shell, a monitor, a wake-up, 
 _Avoid_: task for the run itself inside `subagents`
 
 **Wake-up**:
-A turn a session's agent schedules for itself. It starts once, at a set time or as soon after it as the session can take it, with a prompt the agent wrote. It outlives its pi crashing, or being ended by a signal bluclawd did not send, such as a closed terminal or a kill, and the session is opened again to take it. Ending the session, a fork or a move in its tree, and deleting its row cancel it. The user's session schedules wake-ups, a run does not. A session may hold several at once.
+A turn a session's agent schedules for itself. It starts once, at a set time or as soon after it as the session can take it, with a prompt the agent wrote. It outlives its pi crashing, or being ended by a signal bluclawd did not send, such as a closed terminal or a kill, and the session is opened again to take it. Ending the session, forking, navigating with `/tree`, or deleting its row cancels it. Restoring the conversation with `/rewind` keeps it. The user's session schedules wake-ups, a run does not. A session may hold several at once.
 _Avoid_: timer, reminder, cron job, sleep, scheduled task
 
 ### Agent view

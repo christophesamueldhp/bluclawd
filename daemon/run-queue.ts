@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { HELD_REQUEST_TIMEOUT_MS } from "./ipc/protocol.ts";
+import { isPiInstall, type PiInstall, piGone, readPiInstall } from "./pi-install.ts";
 import { runMachMarker } from "./run-members.ts";
 
 /**
@@ -11,6 +12,7 @@ import { runMachMarker } from "./run-members.ts";
 export interface RunHostLaunch {
 	runDir: string;
 	env: Record<string, string>;
+	pi?: PiInstall;
 	/**
 	 * For a run with a shell, the processes its commands started, which the daemon finds by the run's marker
 	 * (daemon/run-members.ts), may have left the host's group, and its slot is held until they end too.
@@ -29,7 +31,7 @@ export interface SlotClaim {
 
 const CODE_INJECTION_ENV = ["NODE_OPTIONS", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD"];
 
-export function hostSafeEnv(env: Record<string, string>): Record<string, string> {
+export function hostSafeEnv<T extends string | undefined>(env: Record<string, T>): Record<string, T> {
 	return Object.fromEntries(
 		Object.entries(env).filter(([key]) => !CODE_INJECTION_ENV.includes(key) && key !== "PI_PACKAGE_ROOT"),
 	);
@@ -60,7 +62,7 @@ export function userMaxActiveRuns(agentDir: string, warn?: (message: string) => 
 
 export interface RunQueueDeps {
 	now: () => number;
-	spawn: (launch: RunHostLaunch) => number;
+	spawn: (launch: RunHostLaunch, pi?: PiInstall) => number;
 	running: (pid: number) => boolean;
 	groupPresent?: (pid: number) => boolean;
 	signal?: (pid: number, signal: "SIGTERM" | "SIGKILL") => void;
@@ -75,10 +77,13 @@ export interface ActiveRun {
 	pid: number;
 	contained?: boolean;
 	slot?: "waiting" | "waking";
+	pi?: PiInstall;
 }
 
 interface Entry {
 	parent: string;
+	parentRun?: string;
+	pi?: PiInstall;
 	state: "queued" | "granted" | "active" | NonNullable<ActiveRun["slot"]>;
 	answer?: (granted: boolean) => void;
 	claimedAt: number;
@@ -138,7 +143,7 @@ export class RunQueue {
 	constructor(deps: RunQueueDeps) {
 		this.deps = deps;
 		this.capacity = deps.capacity() ?? DEFAULT_CAPACITY;
-		for (const { run, parent, pid, contained, slot } of deps.store?.load() ?? []) {
+		for (const { run, parent, pid, contained, slot, pi } of deps.store?.load() ?? []) {
 			if (!this.holdsSlot(pid, markerOf(run, contained))) continue;
 			this.entriesInClaimOrder.set(run, {
 				parent,
@@ -146,6 +151,7 @@ export class RunQueue {
 				claimedAt: deps.now(),
 				pid,
 				contained,
+				...(isPiInstall(pi) && { pi }),
 			});
 		}
 		if (this.entriesInClaimOrder.size > 0) this.schedule();
@@ -158,11 +164,15 @@ export class RunQueue {
 	}
 
 	private save(): void {
-		const active = [...this.entriesInClaimOrder].flatMap(([run, { parent, state, pid, contained }]): ActiveRun[] => {
-			if (pid === undefined) return [];
-			const slot = state === "waiting" || state === "waking" ? state : undefined;
-			return [{ run, parent, pid, ...(contained ? { contained } : {}), ...(slot ? { slot } : {}) }];
-		});
+		const active = [...this.entriesInClaimOrder].flatMap(
+			([run, { parent, state, pid, contained, pi }]): ActiveRun[] => {
+				if (pid === undefined) return [];
+				const slot = state === "waiting" || state === "waking" ? state : undefined;
+				return [
+					{ run, parent, pid, ...(contained ? { contained } : {}), ...(slot ? { slot } : {}), ...(pi && { pi }) },
+				];
+			},
+		);
 		saveForNextDaemon(this.deps.store, active);
 	}
 
@@ -178,7 +188,7 @@ export class RunQueue {
 		const now = this.deps.now();
 		let entry = this.entriesInClaimOrder.get(run);
 		if (!entry) {
-			entry = { parent: root, state: "queued", claimedAt: now };
+			entry = { parent: root, parentRun, state: "queued", claimedAt: now };
 			this.entriesInClaimOrder.set(run, entry);
 		}
 		entry.claimedAt = now;
@@ -209,7 +219,7 @@ export class RunQueue {
 		if (active >= this.capacity) return { granted: false, active, capacity: this.capacity };
 		const now = this.deps.now();
 		const root = this.rootSession(parent, parentRun);
-		this.entriesInClaimOrder.set(run, { parent: root, state: "granted", claimedAt: now, grantedAt: now });
+		this.entriesInClaimOrder.set(run, { parent: root, parentRun, state: "granted", claimedAt: now, grantedAt: now });
 		this.served.set(root, ++this.sequence);
 		this.schedule();
 		return { granted: true, active: active + 1, capacity: this.capacity };
@@ -221,9 +231,20 @@ export class RunQueue {
 		if (entry?.state !== "granted") throw new Error(`run ${run} was not granted a slot`);
 		const invalid = invalidLaunch(run, host);
 		if (invalid) throw new Error(`run ${run} was not launched: ${invalid}`);
+		if (entry.parentRun !== undefined && host.pi !== undefined) {
+			throw new Error("a nested run cannot name a pi installation");
+		}
+		const requested = entry.parentRun === undefined ? host.pi : this.entriesInClaimOrder.get(entry.parentRun)?.pi;
+		if (requested !== undefined) {
+			if (!isPiInstall(requested)) throw new Error("the launch does not name a pi coding-agent package");
+			const pi = readPiInstall(requested.root);
+			if (!pi) throw new Error(`not a pi coding-agent package at ${requested.root}`);
+			if (pi.version !== requested.version) throw new Error(piGone(requested.version));
+			entry.pi = { root: pi.root, version: pi.version };
+		}
 		if (host.pane) entry.pane = { name: host.pane, env: hostSafeEnv(host.env) };
 		try {
-			entry.pid = this.deps.spawn(host);
+			entry.pid = this.deps.spawn(host, entry.pi);
 		} catch (error) {
 			this.entriesInClaimOrder.delete(run);
 			this.schedule();
