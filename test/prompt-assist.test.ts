@@ -1,10 +1,10 @@
-import { CustomEditor, initTheme } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, createEventBus, initTheme } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../daemon/ansi.ts";
 import { PasteEditor } from "../ext/paste/index.ts";
 import { attachSuggestions } from "../ext/prompt-assist/editor.ts";
-import promptAssist, { conversation } from "../ext/prompt-assist/index.ts";
+import promptAssist from "../ext/prompt-assist/index.ts";
 import {
 	DEFAULT_MODEL,
 	loadAssistEnabled,
@@ -95,7 +95,10 @@ function harness(
 	const stream = vi.fn((_model: unknown, _context: unknown, _options: unknown) => ({
 		result: () => response.promise,
 	}));
-	const entries = options.entries ?? [{ type: "message", message: { role: "user", content: "Fix login validation" } }];
+	const entries = options.entries ?? [
+		{ type: "custom", customType: "bluclawd:typed-prompt", data: "Fix login validation" },
+		{ type: "message", message: { role: "user", content: "Fix login validation" } },
+	];
 	const ctx = {
 		mode: options.mode ?? "tui",
 		hasUI: true,
@@ -121,6 +124,7 @@ function harness(
 		sessionManager: { getBranch: () => entries, getEntries: () => entries, getSessionId: () => "session-1" },
 	};
 	const pi = {
+		events: createEventBus(),
 		registerCommand: (name: string, command: unknown) => commands.set(name, command),
 		on: (event: string, handler: (...args: any[]) => any) => {
 			handlers.set(event, handler);
@@ -132,12 +136,23 @@ function harness(
 		}),
 	};
 	promptAssist(pi as never);
-	const emit = (event: string, data = { prompt: "Fix login validation" } as any) => handlers.get(event)?.(data, ctx);
+	const emit = (event: string, data: unknown = { reason: "startup" }) => handlers.get(event)?.(data, ctx);
 	emit("session_start", { reason: options.reason ?? "startup" });
+	const submitPrompt = (text = "Fix login validation") => {
+		const editor = factory?.(tui, theme, keys);
+		if (!editor) return;
+		editor.onSubmit = (prompt: string) => {
+			emit("input", { text: prompt, source: "interactive" });
+			emit("before_agent_start", { messageType: "user", prompt });
+		};
+		editor.setText(text);
+		editor.handleInput("\r");
+	};
 	return {
 		ctx,
 		pi,
 		emit,
+		submitPrompt,
 		stream,
 		response,
 		factory: () => factory,
@@ -406,19 +421,19 @@ describe("next-prompt display and early naming", () => {
 
 	it("starts naming from the first prompt before the main response is complete", async () => {
 		const h = harness();
-		h.emit("before_agent_start", { messageType: "user", prompt: "Build a login form" });
+		h.submitPrompt("Build a login form");
 		h.emit("agent_start");
 		expect(h.stream).toHaveBeenCalledOnce();
 		expect((h.stream.mock.calls[0][1] as any).messages[0].content).toBe("Build a login form");
 		h.response.resolve(answer("Build Login Form"));
 		await waitFor(() => expect(h.pi.getSessionName()).toBe("Build Login Form"));
-		h.emit("before_agent_start", { messageType: "user", prompt: "Add tests too" });
+		h.submitPrompt("Add tests too");
 		expect(h.stream).toHaveBeenCalledOnce();
 	});
 
 	it("requests a 2-5 word topic title without cutting identifying names at 80 characters", async () => {
 		const h = harness();
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect((h.stream.mock.calls[0][1] as any).systemPrompt).toContain("2-5 words");
 		const title = `${"Component".repeat(12)} regression`;
 		h.response.resolve(answer(title));
@@ -474,7 +489,7 @@ describe("prompt assist enable/disable", () => {
 		const h = harness();
 		const editor = h.factory()(tui, theme, keys);
 		editor.handleInput("write tests");
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		h.emit("agent_settled");
 		await vi.advanceTimersByTimeAsync(700);
 		h.emit("session_start");
@@ -532,7 +547,7 @@ describe("prompt assist enable/disable", () => {
 
 	it("discards an in-flight automatic name when disabled", async () => {
 		const h = harness();
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		await h.command("off");
 		h.response.resolve(answer("Obsolete title"));
 		await new Promise((done) => setTimeout(done, 0));
@@ -543,7 +558,7 @@ describe("prompt assist enable/disable", () => {
 		vi.mocked(loadAssistEnabled).mockReturnValue(false);
 		const h = harness();
 		await h.command("custom/vendor/fast-model");
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect(saveAssistModel).toHaveBeenCalledWith(expect.any(String), "custom/vendor/fast-model");
 		expect(saveAssistEnabled).not.toHaveBeenCalled();
 		expect(h.stream).not.toHaveBeenCalled();
@@ -555,7 +570,7 @@ describe("prompt assist enable/disable", () => {
 			throw new Error("read-only");
 		});
 		await h.command("off");
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect(h.stream).not.toHaveBeenCalled();
 		expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("could not save"), "warning");
 	});
@@ -566,7 +581,7 @@ describe("prompt assist model selection", () => {
 		const h = harness();
 		await h.command("custom/vendor/fast-model");
 		expect(saveAssistModel).toHaveBeenCalledWith(expect.any(String), "custom/vendor/fast-model");
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect(h.ctx.modelRegistry.find).toHaveBeenCalledWith("custom", "vendor/fast-model");
 		expect(h.stream.mock.calls[0][2]).not.toHaveProperty("samplingParams");
 		h.response.resolve(answer("Custom model title"));
@@ -589,13 +604,25 @@ describe("prompt assist model selection", () => {
 	it("restores the saved model on session start and can reset to Haiku 5.5", async () => {
 		vi.mocked(loadAssistModel).mockReturnValue("custom/vendor/fast-model");
 		const h = harness();
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect(h.ctx.modelRegistry.find).toHaveBeenCalledWith("custom", "vendor/fast-model");
 		await h.command("default");
 		expect(saveAssistModel).toHaveBeenCalledWith(expect.any(String), DEFAULT_MODEL);
 		h.response.resolve(answer("Stale title"));
 		await new Promise((done) => setTimeout(done, 0));
 		expect(h.pi.setSessionName).not.toHaveBeenCalled();
+	});
+
+	it("saves the default model without OpenCode Go access and points to /login", async () => {
+		vi.mocked(loadAssistModel).mockReturnValue("custom/vendor/fast-model");
+		const h = harness();
+		h.ctx.modelRegistry.getAvailable.mockReturnValue([{ provider: "custom", id: "vendor/fast-model" }]);
+		await h.command("default");
+		expect(saveAssistModel).toHaveBeenCalledWith(expect.any(String), DEFAULT_MODEL);
+		expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+			expect.stringContaining("off until you sign in with /login"),
+			"info",
+		);
 	});
 
 	it("opens a picker and supports argument completion", async () => {
@@ -643,7 +670,7 @@ describe("prompt assist model selection", () => {
 			expect(h.ctx.modelRegistry.getAvailable).not.toHaveBeenCalled();
 			expect(saveAssistEnabled).toHaveBeenCalledWith(expect.any(String), !enabled);
 			expect(saveAssistModel).not.toHaveBeenCalled();
-			h.emit("before_agent_start");
+			h.submitPrompt();
 			expect(h.stream).toHaveBeenCalledTimes(enabled ? 0 : 1);
 			h.emit("session_shutdown");
 		},
@@ -684,7 +711,7 @@ describe("prompt assist model selection", () => {
 		});
 		await h.command("custom/vendor/fast-model");
 		expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("could not save"), "warning");
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect(h.ctx.modelRegistry.find).toHaveBeenCalledWith("custom", "vendor/fast-model");
 		h.emit("session_shutdown");
 		h.response.resolve(answer("Ignored"));
@@ -694,7 +721,7 @@ describe("prompt assist model selection", () => {
 describe("session assistance", () => {
 	it("names once in the background, uses Haiku 5.5 with session affinity, and allows subsequent manual rename", async () => {
 		const h = harness();
-		expect(h.emit("before_agent_start")).toBeUndefined();
+		h.submitPrompt();
 		expect(h.ctx.modelRegistry.find).toHaveBeenCalledWith("opencode-go", "claude-haiku-5-5");
 		expect(h.stream.mock.calls[0][2]).toMatchObject({
 			sessionId: "session-1",
@@ -705,14 +732,14 @@ describe("session assistance", () => {
 		h.response.resolve(answer("Fix Login Validation"));
 		await waitFor(() => expect(h.pi.setSessionName).toHaveBeenCalledWith("Fix Login Validation"));
 		h.pi.setSessionName("My custom title");
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		expect(h.pi.getSessionName()).toBe("My custom title");
 		expect(h.stream).toHaveBeenCalledTimes(1);
 	});
 
 	it("never overwrites a manual rename during generation", async () => {
 		const h = harness();
-		h.emit("before_agent_start");
+		h.submitPrompt();
 		h.pi.setSessionName("Manual title");
 		h.response.resolve(answer("Automatic title"));
 		await new Promise((done) => setTimeout(done, 0));
@@ -723,7 +750,7 @@ describe("session assistance", () => {
 	it("skips named sessions and previously cleared names", () => {
 		for (const options of [{ name: "Existing" }, { entries: [{ type: "session_info", name: "" }] }]) {
 			const h = harness(options);
-			h.emit("before_agent_start");
+			h.submitPrompt();
 			expect(h.stream).not.toHaveBeenCalled();
 		}
 	});
@@ -731,7 +758,7 @@ describe("session assistance", () => {
 	it("discards naming after switching sessions or shutting down", async () => {
 		for (const event of ["session_start", "session_shutdown"]) {
 			const h = harness();
-			h.emit("before_agent_start");
+			h.submitPrompt();
 			h.emit(event);
 			h.response.resolve(answer("Old session title"));
 			await new Promise((done) => setTimeout(done, 0));
@@ -757,7 +784,8 @@ describe("session assistance", () => {
 		expect(harness({ mode: "json" }).factory()).toBeUndefined();
 	});
 
-	it("keeps tool output, thinking, and images out of the bounded conversation", () => {
+	it("uses only recorded typed text for suggestions", async () => {
+		vi.useFakeTimers();
 		const h = harness({
 			entries: [
 				{
@@ -765,12 +793,17 @@ describe("session assistance", () => {
 					message: { role: "toolResult", content: [{ type: "text", text: "secret tool output" }] },
 				},
 				{
+					type: "custom",
+					customType: "bluclawd:typed-prompt",
+					data: "hello",
+				},
+				{
 					type: "message",
 					message: {
 						role: "user",
 						content: [
 							{ type: "image", data: "bytes" },
-							{ type: "text", text: "hello" },
+							{ type: "text", text: "expanded prompt" },
 						],
 					},
 				},
@@ -786,14 +819,20 @@ describe("session assistance", () => {
 				},
 			],
 		});
-		expect(conversation(h.ctx as never)).toBe("user: hello\nassistant: hi");
+		h.factory()(tui, theme, keys);
+		h.emit("agent_settled");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.stream.mock.calls[0][1]).toMatchObject({
+			messages: [{ role: "user", content: JSON.stringify({ conversation: "user: hello", draft: "" }) }],
+		});
+		h.emit("session_shutdown");
 	});
 
 	it("fails softly without model access and warns only once", () => {
 		const h = harness();
 		h.ctx.modelRegistry.find.mockReturnValue(undefined);
-		h.emit("before_agent_start");
-		h.emit("before_agent_start");
+		h.submitPrompt();
+		h.submitPrompt();
 		expect(h.stream).not.toHaveBeenCalled();
 		expect(h.ctx.ui.notify).toHaveBeenCalledOnce();
 	});
