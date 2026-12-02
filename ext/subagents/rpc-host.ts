@@ -282,7 +282,6 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 		env: childEnv(process.env, runDir, spec),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
-	child.stdin?.on("error", () => {});
 	const processes = generationProcesses(runDir, spec.generation, child);
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 		child.on("exit", (code, signal) => resolve({ code, signal }));
