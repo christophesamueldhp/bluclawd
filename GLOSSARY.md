@@ -173,19 +173,21 @@ A session whose pi finished a turn since its Chat was last opened on this phone.
 _Avoid_: unread, new
 
 **Daemon lifetime**:
-The marker of one daemon process, given to the phone with each prompt it accepts. Asked about a prompt it has no record of, under an earlier lifetime, the daemon answers lost because it restarted, when the row's pane reports outcomes.
+The marker of one daemon process, given to the phone with each prompt it accepts. After a restart, the daemon records taken and queued prompts reported by a pane for its row. If the phone asks about a prompt from an earlier lifetime that the daemon still has no record of, it answers lost once the row's pane reports outcomes.
 _Avoid_: build id, version, generation
 
 **Prompt outcome**:
-What became of a prompt or slash command a phone sent, reported back by the id the phone gave it. It is taken, queued, refused with a reason, or lost with a reason. Taken means pi started a turn with it, or Enter was pressed for the command. Queued means pi queued it behind the turn in progress. Refused means the pane did not hand it to pi, for one of these reasons: busy, draft or dialog for a command; compacting; session changed. Lost means one of these: its pane went with it still queued, in its inbox or in pi; pi dropped it from its queue, as a stopped turn, the dequeue key or its session reloading or switching does, or it was queued and never seen in pi's queue by the time pi fell quiet, or its session ended other than by a quit with it queued; or the daemon restarted. A Silent pane loses what is still in its inbox at once, while what pi holds waits on its report. The daemon's prompt delivery keeps each one's journey, from the pane's inbox to the outcome its pane reports, and the phone puts a refused or lost one back in its composer. A pane from an older build reports none, and the phone guesses for it.
+What became of a prompt or slash command a phone sent, reported back by the id the phone gave it. Taken means pi started a turn with it, or the pane pressed Enter for the command. Queued means pi queued it behind the turn in progress. The pane can refuse a prompt or command when pi is compacting or the session changed. It can refuse a command if pi is busy, the composer holds a draft, a dialog has the keyboard, or tmux cannot press Enter in the pane (unreachable). It refuses a prompt if the selected skills no longer load (invalid skills).
+
+A prompt is lost if its pane goes away while it is still in the inbox or queued in pi, or if pi drops it from its queue. Stopping a turn, using the dequeue key, or ending a session can drop queued prompts. Pi going quiet without the prompt ever appearing in its queue also counts as a drop. A Silent pane loses what is still in its inbox at once, while what pi holds waits on its report. After a daemon restart, the phone gets taken or queued again if the pane reports that outcome. The daemon answers lost for an earlier lifetime only when the pane reports outcomes and the daemon still has no record of the prompt. The phone puts refused and lost prompts back in its composer. A pane from an older build reports no outcomes, and the phone estimates what happened for that pane.
 _Avoid_: PhoneOutcome (phone control's decision), delivered (the pane's heartbeat took it, nothing more)
 
 **Delete**:
-Removing a session's row from agent view and the phone's list. Its pi ends if it still runs, its session file stays on the Mac, resumable with `/resume`, and the row does not come back by itself: not with a late heartbeat, a quit's save or a daemon restart. A `/resume` from another window lists it again, as a new row.
+Removing a session's row from agent view and the phone's list. Deleting a live row ends its pi. The session file stays on the Mac. The daemon keeps a delete mark across restarts and ignores late saves while the mark is active. If the deleted pane still runs and sends a heartbeat, the daemon ends it. A `/resume` from another window lists the session as a new row.
 _Avoid_: close, stop, forget
 
 **Silent pane**:
-A pane the daemon reaped for missing its heartbeat while tmux still has its session. Its pi may only be held up, as when the Mac slept. It stays listed as its row, alive, and its session is not started again elsewhere; it goes on as that row when it beats again, and ends as any pane does once tmux no longer has it, it unregisters, or it beats on another session.
+A pane that missed its heartbeat while tmux still has its session. Its pi may be held up, as when the Mac slept. The daemon keeps the row across restarts while the pane exists. Opening the row switches to that pane. The pane goes on as that row when it beats again. The Silent mark ends once tmux no longer has the pane, the pane unregisters, or it beats on another session.
 _Avoid_: dead pane, stale pane
 
 **Session changed**:

@@ -72,8 +72,14 @@ export class CallsUnderWay {
 		this.calls.get(id)?.stop.abort();
 	}
 
-	stopAll(): void {
-		for (const { stop } of this.calls.values()) stop.abort();
+	stopAll(): { stoppedChains: string[] } {
+		const stoppedChains: string[] = [];
+		for (const [id, { kind, stop }] of this.calls) {
+			if (stop.signal.aborted) continue;
+			if (kind === "chain") stoppedChains.push(id);
+			stop.abort();
+		}
+		return { stoppedChains };
 	}
 }
 

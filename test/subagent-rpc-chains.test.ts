@@ -159,6 +159,7 @@ describe.skipIf(!hasTmux)("a chain of RPC runs", () => {
 			expect(review[0].text).toContain("Wrote v1.");
 			expect(review[0].text).toMatch(/Changes since its baseline: .*A pkg\/new\.txt/);
 			expect(review[0].text).not.toContain("WORKER-TASK");
+			expect(review[0].text).not.toMatch(/\.jsonl\b/);
 			expect(toolResults(rev[2])).toEqual(["v1\n", "uncommitted\n"]);
 
 			const repair = conversation(w[2]).map(({ text }) => text);
@@ -166,6 +167,7 @@ describe.skipIf(!hasTmux)("a chain of RPC runs", () => {
 			expect(repair).toContain("Wrote v1.");
 			expect(repair.at(-1)).toContain("Fix what the review found.");
 			expect(repair.at(-1)).toContain("FINDING: new.txt says v1, it should say v2.");
+			expect(repair.at(-1)).not.toMatch(/\.jsonl\b/);
 
 			const [worker, reviewer] = [recordOf(real, "w"), recordOf(real, "rev")];
 			expect(worker).toMatchObject({ status: "closed", generation: 1 });
