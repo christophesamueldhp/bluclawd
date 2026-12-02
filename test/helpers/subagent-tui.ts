@@ -14,7 +14,7 @@ import {
 	type ExtensionUIContext,
 	initTheme,
 } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, EditorComponent } from "@earendil-works/pi-tui";
 import { vi } from "vitest";
 import { stripAnsi } from "../../daemon/ansi.ts";
 import { PANE_ENV, Tmux } from "../../daemon/tmux.ts";
@@ -97,7 +97,7 @@ export async function createSubagentTui(
 	let viewIsOverlay = false;
 	let editorText = "";
 	let editorFactory: ((...args: unknown[]) => typeof editor) | undefined;
-	let editor: Rendered & { getText(): string; setText(text: string): void } = {
+	let editor: Rendered & Pick<EditorComponent, "getText" | "setText" | "onSubmit"> = {
 		focused: true,
 		getText: () => editorText,
 		setText: (text) => {
@@ -186,6 +186,7 @@ export async function createSubagentTui(
 			editorFactory = factory;
 			const text = editor.getText();
 			editor = factory?.(tui, { borderColor: (t: string) => t, selectList: {} }, keybindings) ?? editor;
+			editor.onSubmit = (submitted) => session.prompt(submitted, { expandPromptTemplates: false });
 			editor.setText(text);
 			editor.focused = !focus;
 		},
