@@ -1,42 +1,83 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionUIContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 import { RUN_PANE_ENV } from "../../daemon/tmux.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { writeAtomicPrivateFile } from "./storage.ts";
 
 export const paneApprovalsUnanswerable = sharedRef<AbortSignal | undefined>("run-pane-unanswerable", undefined);
 
-export interface RunApprovalAsk {
-	action: string;
-	target: string;
-}
+const approval = Type.Object({
+	kind: Type.Optional(Type.Literal("approval")),
+	action: Type.String(),
+	target: Type.String(),
+});
+const selection = Type.Object({
+	kind: Type.Literal("selection"),
+	title: Type.String(),
+	options: Type.Array(Type.String(), { minItems: 1 }),
+});
+const question = Type.Union([approval, selection]);
+const storedRequest = Type.Intersect([
+	question,
+	Type.Object({ id: Type.String(), path: Type.Optional(Type.Array(Type.String())) }),
+]);
 
-export interface RunApprovalRequest extends RunApprovalAsk {
-	/** pi's id for the dialog, which only the dialog's answer carries. */
-	id: string;
-}
+type RunApprovalAsk = Static<typeof approval>;
+type RunQuestion = Static<typeof question>;
+export type RunApprovalRequest = Static<typeof storedRequest>;
 
 export const NETWORK_ACCESS = "network access to";
+export const APPROVAL_CHECK_MS = 50;
+export const ORCHESTRATOR_ABSENT_AFTER_MS = 5000;
 
-export type RunApprovalAnswer = "allow" | "deny" | "blocked";
+type RunApprovalAnswer = "allow" | "deny" | "blocked";
+export type RunQuestionAnswer = RunApprovalAnswer | { value: string };
 
 /** The title of an approval's dialog in a run's pi is the request itself, which the host reads back. */
 const TITLE_PREFIX = "bluclawd-run-approval:";
 const ALLOW = "allow";
 const DENY = "deny";
 
+function selectInRun(
+	ui: Pick<ExtensionUIContext, "select">,
+	question: RunQuestion,
+	signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+	const inPane = Boolean(process.env[RUN_PANE_ENV]);
+	const unanswerable = inPane ? paneApprovalsUnanswerable.get() : undefined;
+	const ends = [signal, unanswerable].filter((ending): ending is AbortSignal => ending !== undefined);
+	const title = inPane
+		? question.kind === "selection"
+			? question.title
+			: `Allow this subagent ${question.action} ${question.target}?`
+		: `${TITLE_PREFIX}${JSON.stringify(question)}`;
+	const options = question.kind === "selection" ? question.options : [ALLOW, DENY];
+	return ui.select(title, options, { signal: ends.length ? AbortSignal.any(ends) : undefined });
+}
+
+export async function askRunSelection(
+	ui: Pick<ExtensionUIContext, "select">,
+	title: string,
+	options: readonly string[],
+	signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+	const choices = [...options];
+	const answer = await selectInRun(ui, { kind: "selection", title, options: choices }, signal);
+	return answer !== undefined && choices.includes(answer) ? answer : undefined;
+}
+
 export async function askRunApproval(
 	ui: Pick<ExtensionUIContext, "select">,
 	ask: RunApprovalAsk,
 	signal: AbortSignal | undefined,
 ): Promise<ToolCallEventResult | undefined> {
-	const title = process.env[RUN_PANE_ENV]
-		? `Allow this subagent ${ask.action} ${ask.target}?`
-		: `${TITLE_PREFIX}${JSON.stringify({ action: ask.action, target: ask.target })}`;
-	const unanswerable = process.env[RUN_PANE_ENV] ? paneApprovalsUnanswerable.get() : undefined;
-	const ends = [signal, unanswerable].filter((ending): ending is AbortSignal => ending !== undefined);
-	const answer = await ui.select(title, [ALLOW, DENY], { signal: ends.length ? AbortSignal.any(ends) : undefined });
+	const { action, target } = ask;
+	const answer = await selectInRun(ui, { action, target }, signal);
 	if (answer === ALLOW) return undefined;
 	if (answer === DENY) return { block: true, reason: `Refused: the user did not allow ${ask.action} ${ask.target}.` };
 	return {
@@ -45,23 +86,29 @@ export async function askRunApproval(
 	};
 }
 
-export function runApprovalAsked(title: unknown): RunApprovalAsk | undefined {
+export function runApprovalAsked(title: unknown): RunQuestion | undefined {
 	if (typeof title !== "string" || !title.startsWith(TITLE_PREFIX)) return undefined;
 	try {
-		const { action, target } = JSON.parse(title.slice(TITLE_PREFIX.length));
-		return typeof action === "string" && typeof target === "string" ? { action, target } : undefined;
+		const ask: unknown = JSON.parse(title.slice(TITLE_PREFIX.length));
+		if (!Value.Check(question, ask)) return undefined;
+		return ask.kind === "selection"
+			? { kind: ask.kind, title: ask.title, options: ask.options }
+			: { action: ask.action, target: ask.target };
 	} catch {
 		return undefined;
 	}
 }
 
-export const dialogAnswer = (answer: RunApprovalAnswer | undefined) =>
-	answer === "allow" ? { value: ALLOW } : answer === "deny" ? { value: DENY } : { cancelled: true };
+export const dialogAnswer = (answer: RunQuestionAnswer | undefined) => {
+	if (typeof answer === "object") return answer;
+	return answer === "allow" ? { value: ALLOW } : answer === "deny" ? { value: DENY } : { cancelled: true };
+};
 
 const dir = (runDir: string, generation: number) => join(runDir, "approvals", String(generation));
 const file = (runDir: string, generation: number, id: string, ending: string) =>
 	join(dir(runDir, generation), `${id}.${ending}`);
 const isSafeFileName = (id: string) => /^[\w-]+$/.test(id);
+const selected = Type.Object({ value: Type.String() });
 
 export function storeRunApprovalRequest(runDir: string, generation: number, request: RunApprovalRequest): boolean {
 	if (!isSafeFileName(request.id)) return false;
@@ -78,9 +125,10 @@ export function openRunApprovalRequests(runDir: string, generation: number): Run
 	}
 	return files.flatMap((name) => {
 		const id = name.endsWith(".json") ? name.slice(0, -".json".length) : undefined;
-		if (!id || files.includes(`${id}.answer`) || files.includes(`${id}.withdrawn`)) return [];
+		if (!id || !isSafeFileName(id) || files.includes(`${id}.answer`) || files.includes(`${id}.withdrawn`)) return [];
 		try {
-			return [JSON.parse(readFileSync(join(dir(runDir, generation), name), "utf8")) as RunApprovalRequest];
+			const request: unknown = JSON.parse(readFileSync(join(dir(runDir, generation), name), "utf8"));
+			return Value.Check(storedRequest, request) && request.id === id ? [request] : [];
 		} catch {
 			return [];
 		}
@@ -98,13 +146,18 @@ export function runApprovalSeenAt(runDir: string, generation: number, id: string
 	}
 }
 
-export const answerRunApproval = (runDir: string, generation: number, id: string, answer: RunApprovalAnswer) =>
-	writeAtomicPrivateFile(file(runDir, generation, id, "answer"), answer);
+export const answerRunApproval = (runDir: string, generation: number, id: string, answer: RunQuestionAnswer) =>
+	writeAtomicPrivateFile(
+		file(runDir, generation, id, "answer"),
+		typeof answer === "string" ? answer : JSON.stringify(answer),
+	);
 
-export function runApprovalAnswer(runDir: string, generation: number, id: string): RunApprovalAnswer | undefined {
+export function runApprovalAnswer(runDir: string, generation: number, id: string): RunQuestionAnswer | undefined {
 	try {
 		const answer = readFileSync(file(runDir, generation, id, "answer"), "utf8");
-		return answer === "allow" || answer === "deny" || answer === "blocked" ? answer : undefined;
+		if (answer === "allow" || answer === "deny" || answer === "blocked") return answer;
+		const choice: unknown = JSON.parse(answer);
+		return Value.Check(selected, choice) ? { value: choice.value } : undefined;
 	} catch {
 		return undefined;
 	}
@@ -115,3 +168,31 @@ export const withdrawRunApproval = (runDir: string, generation: number, id: stri
 
 export const runApprovalWithdrawn = (runDir: string, generation: number, id: string) =>
 	existsSync(file(runDir, generation, id, "withdrawn"));
+
+type RunQuestionWithPath = RunQuestion & { path: string[] };
+
+export type RelayRunQuestion = (question: RunQuestionWithPath, signal: AbortSignal) => Promise<RunQuestionAnswer>;
+
+export async function relayRunQuestion(
+	location: { runDir: string; generation: number },
+	question: RunQuestionWithPath,
+	signal: AbortSignal,
+): Promise<RunQuestionAnswer> {
+	if (signal.aborted) return "blocked";
+	const { runDir, generation } = location;
+	const id = randomUUID();
+	const asked = Date.now();
+	storeRunApprovalRequest(runDir, generation, { ...question, id });
+	try {
+		while (!signal.aborted) {
+			const answer = runApprovalAnswer(runDir, generation, id);
+			if (answer) return answer;
+			if (Date.now() - Math.max(asked, runApprovalSeenAt(runDir, generation, id)) > ORCHESTRATOR_ABSENT_AFTER_MS)
+				break;
+			await delay(APPROVAL_CHECK_MS, undefined, { signal }).catch(() => {});
+		}
+		return "blocked";
+	} finally {
+		withdrawRunApproval(runDir, generation, id);
+	}
+}
