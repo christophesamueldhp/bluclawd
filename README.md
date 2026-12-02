@@ -244,14 +244,13 @@ cache holds.
 - Memory needs both the `memory` tool and `/memory` on. The Memory index and the guidance on keeping
   Memories reach the model only then. Without the tool, `/memory` still lists and deletes Memories,
   and says the tool is off.
+  Project Memory directories live in `bluclawd/memory/projects` under the pi agent directory.
+  Each name uses the Project path with slashes replaced by hyphens, then a hyphen and the first
+  eight hexadecimal digits of its SHA-256 hash. On first use, Bluclawd moves the old directory
+  to the new path if that path is free.
 - The first session that finds a pending wake-up without `schedule_wakeup`, or the Project's Memories
   without `memory` (and `/memory` on), tells you once, with the setting that turns the tool on; the
   model is not told.
-
-Each Project's Memory directory uses its path slug followed by the first eight hex digits of the
-path's SHA-256 hash. On first access after an upgrade, bluclawd moves the old directory to the new
-name if the new directory is absent. If two Projects shared the old directory, the first Project to
-move it keeps those Memories.
 
 When pi or the daemon reads wake-ups from a session log, bluclawd skips and logs entries with
 invalid wake-up IDs. The daemon writes these warnings to `~/.pi/server/wakeups.log` by default.
@@ -334,6 +333,10 @@ the session's next prompt. tmux runs with no prefix key and no status line, pass
 
 `/new` keeps the previous saved session as a stopped row and gives the new session its own row.
 Open the old row with enter or → to resume it.
+
+Press ctrl+x twice on a band header to delete its sessions. This skips the viewing session and
+sessions still starting. For each session you delete, the daemon asks its pane, RPC, and nested
+runs to stop. After five seconds it kills any remaining run hosts, then ends the session's pi.
 
 If a pane stops sending heartbeats, agent view keeps its row while the pane still exists.
 Opening that row switches to the pane, even after the daemon restarts. A deleted row stays

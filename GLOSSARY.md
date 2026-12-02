@@ -183,7 +183,7 @@ A prompt is lost if its pane goes away while it is still in the inbox or queued 
 _Avoid_: PhoneOutcome (phone control's decision), delivered (the pane's heartbeat took it, nothing more)
 
 **Delete**:
-Removing a session's row from agent view and the phone's list. Deleting a live row ends its pi. The session file stays on the Mac. The daemon keeps a delete mark across restarts and ignores late saves while the mark is active. If the deleted pane still runs and sends a heartbeat, the daemon ends it. A `/resume` from another window lists the session as a new row.
+Removing a session's row from agent view and the phone's list. The daemon stops its run tree before ending its pi. After five seconds it kills any run hosts that still run. The session file stays on the Mac. The daemon keeps a delete mark across restarts and ignores late saves while the mark is active. If the deleted pane still runs and sends a heartbeat, the daemon ends it. A `/resume` from another window lists the session as a new row.
 _Avoid_: close, stop, forget
 
 **Silent pane**:

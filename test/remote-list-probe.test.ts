@@ -213,7 +213,7 @@ describe("remote control's list", () => {
 		expect((await sessions()).find((s) => s.id === "s-a")).toMatchObject({ label: "renamed" });
 		supervisor.setInstanceMeta("pi-a", { pinned: true });
 		expect((await sessions()).find((s) => s.id === "pi-a")).toMatchObject({ band: "pinned" });
-		supervisor.deleteInstance("pi-b");
+		await supervisor.deleteInstance("pi-b");
 		expect((await sessions()).map((s) => s.id).sort()).toEqual(["pi-a", "s-a"]);
 	});
 

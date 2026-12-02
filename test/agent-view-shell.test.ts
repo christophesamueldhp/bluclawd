@@ -84,7 +84,6 @@ function setup(shells: ShellInfo[]) {
 		waitForView: async () => {},
 		end: () => {},
 		kill: (name) => calls.push(["kill", name]),
-		unlist: async () => {},
 		detach: () => {},
 		startShell: (cwd, command) => {
 			calls.push(["startShell", cwd, command]);

@@ -109,6 +109,10 @@ export function processAlive(pid: number): boolean {
 	return runs(pid, false, () => processStates(pid));
 }
 
+export function processGroupPresent(pid: number): boolean {
+	return signalled(-pid);
+}
+
 export function processGroupAlive(
 	pid: number,
 	{ fresh = false, leaderAliveJustChecked }: { fresh?: boolean; leaderAliveJustChecked?: boolean } = {},
