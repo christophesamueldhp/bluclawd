@@ -7,7 +7,7 @@ import { type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type StartedPi, startGeneration } from "./generation-protocol.ts";
-import { claimGeneration, type HostSeat } from "./generation-state.ts";
+import { claimGeneration, generationDefinition, type HostSeat } from "./generation-state.ts";
 import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import {
 	APPROVAL_CHECK_MS,
@@ -21,6 +21,7 @@ import {
 	withdrawRunApproval,
 } from "./run-approvals.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
+import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-reaper.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
 
@@ -183,6 +184,23 @@ function setSessionCwd({ cwd, sessionFile }: RpcHostSpec): void {
 	writeAtomicPrivateFile(sessionFile, JSON.stringify({ ...header, cwd }) + transcript.slice(end));
 }
 
+function generationProcesses(runDir: string, generation: number, child: ChildProcess) {
+	const off = generationDefinition(runDir, generation)?.sandbox?.state?.kind === "off";
+	const reaper = off ? watchRunProcesses(child) : undefined;
+	return {
+		async signal(signal: NodeJS.Signals) {
+			if (reaper) await reaper.capture();
+			child.kill(signal);
+		},
+		async capture() {
+			await reaper?.capture();
+		},
+		async reap() {
+			if (reaper && !(await reaper.reap())) noteProcessCleanupUncertain(runDir, generation);
+		},
+	};
+}
+
 async function host(runDir: string): Promise<void> {
 	const seat = claimGeneration(runDir);
 	if (!seat) return;
@@ -201,6 +219,7 @@ async function host(runDir: string): Promise<void> {
 		env: childEnv(process.env, runDir, spec),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
+	const processes = generationProcesses(runDir, spec.generation, child);
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 		child.on("exit", (code, signal) => resolve({ code, signal }));
 		// A pi that could not be spawned never exits, so the reason goes where its stderr would have gone.
@@ -274,7 +293,7 @@ async function host(runDir: string): Promise<void> {
 		work.stop();
 		withdrawApprovals();
 		// pi ends its work in order on a SIGTERM, its shell commands included.
-		child.kill("SIGTERM");
+		void processes.signal("SIGTERM");
 	});
 	void exited.then((exit) =>
 		work.end(
@@ -324,8 +343,11 @@ async function host(runDir: string): Promise<void> {
 	await stored;
 	clearInterval(watching);
 	withdrawApprovals();
+	await processes.capture();
 	child.stdin?.end();
-	seat.save({ exit: await exited });
+	const exit = await exited;
+	await processes.reap();
+	seat.save({ exit });
 }
 
 async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHostSpec["pane"]>): Promise<void> {
@@ -335,11 +357,11 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 	// Its pane ended from outside, as by tmux kill-session, hangs its process group up. The hang-up may reach the host
 	// alone, its pane's session leader, so its pi is passed it.
 	let paneEnded = false;
-	let running: ChildProcess | undefined;
+	let processes: ReturnType<typeof generationProcesses> | undefined;
 	process.on("SIGHUP", () => {
 		paneEnded = true;
-		running?.kill("SIGHUP");
-		setTimeout(() => running?.kill("SIGKILL"), STOP_GRACE_MS).unref();
+		void processes?.signal("SIGHUP");
+		setTimeout(() => void processes?.signal("SIGKILL"), STOP_GRACE_MS).unref();
 	});
 	let launched: Record<string, string>;
 	try {
@@ -360,7 +382,7 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 		env: paneChildEnv(launched, process.env, runDir, pane, spec),
 		stdio: "inherit",
 	});
-	running = child;
+	processes = generationProcesses(runDir, spec.generation, child);
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 		child.on("exit", (code, signal) => resolve({ code, signal }));
 		child.on("error", (error) => {
@@ -374,9 +396,10 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 	process.on("SIGTERM", () => {
 		stopped = true;
 		sealRunInbox(runDir, spec.generation);
-		child.kill("SIGTERM");
+		void processes?.signal("SIGTERM");
 	});
 	const exit = await exited;
+	await processes.reap();
 	const stored = seat.takeChild();
 	let failed: Pick<RpcHostState, "outcome" | "reportSeq"> = {};
 	if (stored.reportSeq === undefined && !stored.idle) {

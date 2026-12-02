@@ -2,8 +2,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { processAlive } from "../daemon/processes.ts";
 import { runPaneSession } from "../daemon/run-queue.ts";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
 import {
@@ -11,6 +13,7 @@ import {
 	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
+	type FauxStep,
 	hasTmux,
 	type RealPi,
 	startRealPi,
@@ -21,6 +24,8 @@ import { piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 const contained = process.platform === "darwin" || process.platform === "linux";
+const DETACHED_LINGERER = fileURLToPath(new URL("./fixtures/real-pi/detached-lingerer.ts", import.meta.url));
+const NO_PROCESS_TABLE = fileURLToPath(new URL("./fixtures/real-pi/no-process-table.ts", import.meta.url));
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8"));
@@ -84,6 +89,76 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 	afterEach(async () => {
 		await pi?.stop();
 		pi = undefined;
+	});
+
+	it("keeps the run's extension helper through a command and ends it with the generation", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, DETACHED_LINGERER].join(":"));
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "general-purpose", name: "worker", task: "Check the helper." } },
+			{ text: "Done." },
+		]);
+		real.script("worker", [
+			{ tool: "bash", args: { command: "echo first" } },
+			{ tool: "bash", args: { command: 'kill -0 "$(cat lingerer.pid)" && echo alive' } },
+			{ text: "Finished." },
+		]);
+		real.start(["--", "delegate"]);
+		const pidFile = await waitFor(() => {
+			const path = join(worktreeOf(real, "worker"), "lingerer.pid");
+			return existsSync(path) && path;
+		});
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		expect(pid).toBeGreaterThan(1);
+		try {
+			const main = await real.waitForRequests("main", 2);
+			expect(toolResults(real.requests("worker")[2])).toEqual(["first\n", "alive\n"]);
+			expect(toolResults(main[1]).at(-1)).toContain("Outcome: completed");
+			expect(processAlive(pid)).toBe(false);
+		} finally {
+			if (processAlive(pid)) process.kill(pid, "SIGKILL");
+		}
+	});
+
+	it.each(["Report", "Stop"])("reports process cleanup uncertainty in %s when the walk fails", async (delivery) => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, NO_PROCESS_TABLE].join(":"));
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
+		const stopping = delivery === "Stop";
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: { agent: "general-purpose", name: "worker", task: "Run a command.", background: stopping },
+			},
+			...(stopping
+				? ([
+						{ text: "Waiting." },
+						{ tool: "subagent_stop", args: { agent: "worker" }, expectError: true },
+					] satisfies FauxStep[])
+				: []),
+			{ text: "Done." },
+		]);
+		real.script("worker", [
+			{ tool: "bash", args: { command: "echo ran" } },
+			{ text: "Finished.", ...(stopping ? { until: join(real.cwd, "never") } : {}) },
+		]);
+		const pane = real.start(["--", "delegate"]);
+		if (stopping) {
+			await real.waitForRequests("worker", 2);
+			await waitFor(() => expect(real.tmux.capture(pane, 80).join("\n")).toContain("Waiting."));
+			real.tmux.sendKeys(pane, ["Stop the worker", "Enter"]);
+		}
+		const main = await real.waitForRequests("main", stopping ? 4 : 2);
+		expect(toolResults(main.at(-1) ?? main[0]).at(-1)).toContain("Process cleanup is uncertain");
 	});
 
 	it("runs commands in its own worktree's sandbox: it writes there, reaches neither its checkout nor the daemon, and nothing it started outlives a command", async () => {

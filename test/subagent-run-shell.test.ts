@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { processAlive } from "../daemon/processes.ts";
 import { runMachMarker } from "../daemon/run-members.ts";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { endRunProcesses, prepareRunContainment, runProcesses } from "../ext/sandbox/run-containment.ts";
@@ -103,6 +104,61 @@ it("runs unconfined with the orchestrator's environment except run and pane plum
 		expect(output).toBe(`outside\n[fixture-token|${dir}||||]`);
 		expect(readFileSync(outside, "utf8")).toBe("changed");
 	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("ends an unconfined command's remaining processes before returning its result", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-off-")));
+	const beats = join(dir, "command.jsonl");
+	const shell = createRunShell(
+		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
+		{ agentDir: dir, ask: async () => false, sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } } },
+	);
+	try {
+		const result = await shell.exec(
+			`${leavingBehind(descendantCommand("inherited-stdio", beats, "off-command", 4 * readinessMs), beats)}; exit 7`,
+			dir,
+			{ onData: () => {}, timeout: (2 * readinessMs) / 1000 },
+		);
+		expect(result.exitCode).toBe(7);
+		const [child] = readHeartbeats(beats);
+		if (!child) throw new Error("The command's child never started");
+		expect(processAlive(child.pid)).toBe(false);
+	} finally {
+		const [child] = readHeartbeats(beats);
+		if (child && processAlive(child.pid)) {
+			for (const pid of [child.pid, child.ppid]) {
+				if (pid > 1) {
+					try {
+						process.kill(pid, "SIGKILL");
+					} catch {}
+				}
+			}
+		}
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("ends an unconfined Bash job in its own process group", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-job-")));
+	const shell = createRunShell(
+		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
+		{ agentDir: dir, ask: async () => false, sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } } },
+	);
+	let output = "";
+	try {
+		await shell.exec(`set -m; sleep ${(4 * readinessMs) / 1000} >/dev/null 2>&1 & echo $!`, dir, {
+			onData: (data) => {
+				output += data.toString();
+			},
+		});
+		const pid = Number(output.trim());
+		expect(pid).toBeGreaterThan(1);
+		expect(processAlive(pid)).toBe(false);
+	} finally {
+		const pid = Number(output.trim());
+		if (pid > 1 && processAlive(pid)) process.kill(pid, "SIGKILL");
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
