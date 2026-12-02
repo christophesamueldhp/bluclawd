@@ -1,11 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runPaneSession } from "../daemon/run-queue.ts";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
 import {
 	conversation,
+	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
 	hasTmux,
@@ -50,9 +53,9 @@ async function quietAfterBeats(path: string): Promise<{ started: boolean; quiet:
 	return { started: before > 0, quiet: readHeartbeats(path).length === before };
 }
 
-async function startOrchestrator(): Promise<RealPi> {
+async function startOrchestrator(options?: Parameters<typeof startRealPi>[0]): Promise<RealPi> {
 	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
-	const real = await startRealPi();
+	const real = await startRealPi(options);
 	writeFileSync(join(real.cwd, "a.txt"), "one\n");
 	git(real.cwd, "init", "-q");
 	git(real.cwd, "add", ".");
@@ -487,4 +490,54 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		const [, fetched] = await real.waitForRequests("gp", 2);
 		expect(toolResults(fetched).at(-1)).not.toMatch(/^200/);
 	});
+
+	it.each(["RPC", "pane"])(
+		"asks for network access for a nested %s run",
+		{ timeout: piStartsTimeout(4) },
+		async (kind) => {
+			const server = createServer((_request, response) => response.end("LOCAL RESPONSE"));
+			await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+			try {
+				const address = server.address();
+				if (!address || typeof address === "string") throw new Error("The HTTP fixture has no TCP address");
+				const target = `127.0.0.1:${address.port}`;
+				const runsInPanes = kind === "pane";
+				const real = await startOrchestrator({ runsInPanes, extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
+				pi = real;
+				const settings = join(real.agentDir, "settings.json");
+				writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: true } }));
+				const launch = (name: string) => ({
+					tool: "subagent",
+					args: { agent: "general-purpose", name, task: `Run ${name}.` },
+				});
+				const fetch = { tool: "bash", args: { command: `curl --noproxy '' -fsS --max-time 30 http://${target}/` } };
+				real.script("main", [launch("fixer"), ...(runsInPanes ? [] : [launch("second")]), { text: "Done." }]);
+				real.script("fixer", [launch("reviewer"), { text: "Reviewed." }]);
+				real.script("reviewer", [fetch, { text: "Fetched." }]);
+				real.script("second", [fetch, { text: "Fetched with the shared approval." }]);
+				const root = real.start(["--", "delegate"]);
+				await real.waitForRequests("reviewer", 1);
+				const asking = runsInPanes ? runPaneSession(recordOf(real, "reviewer").runId, 0) : root;
+				const screen = () => unwrapped(real, asking);
+				const question = squeezed(`network access to ${target}`);
+				await waitFor(() => expect(screen()).toContain(question));
+				if (runsInPanes) {
+					expect(screen()).toContain(squeezed("Allow this subagent"));
+					expect(unwrapped(real, root)).not.toContain(question);
+				} else {
+					expect(screen()).toContain(squeezed("reviewer ← fixer ← you"));
+				}
+				expect(real.requests("reviewer")).toHaveLength(1);
+				real.tmux.sendKeys(asking, ["Enter"]);
+				const [, fetched] = await real.waitForRequests("reviewer", 2);
+				expect(toolResults(fetched).at(-1)).toBe("LOCAL RESPONSE");
+				if (!runsInPanes) {
+					const [, again] = await real.waitForRequests("second", 2);
+					expect(toolResults(again).at(-1)).toBe("LOCAL RESPONSE");
+				}
+			} finally {
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+			}
+		},
+	);
 });
