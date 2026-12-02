@@ -600,7 +600,7 @@ describe("prompt delivery, fed by the row table", () => {
 		],
 	])("ends what its row's inbox and its pane hold when its pane ends: %s", async (_, ends, outcomes) => {
 		const f = await delivering();
-		ends(f);
+		await ends(f);
 		expect(f.outcomes()).toEqual(outcomes);
 	});
 

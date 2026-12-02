@@ -1,5 +1,7 @@
 import type { AgentActivity } from "./activity.ts";
+import { isNewerDaemonBuild } from "./build.ts";
 import type { Collaborations } from "./collaborations.ts";
+import { BUILD_ID } from "./config.ts";
 import type {
 	CollaborationRequest,
 	CollaborationResponse,
@@ -247,8 +249,8 @@ const handlers: {
 
 	collaboration: (request, { collaborations }) => handleCollaboration(collaborations, request),
 
-	delete: (request, { supervisor }) =>
-		supervisor.deleteInstance(request.instanceId)
+	delete: async (request, { supervisor }) =>
+		(await supervisor.deleteInstance(request.instanceId))
 			? { type: "ack", ok: true }
 			: unknownInstanceError(request.instanceId),
 
@@ -312,7 +314,10 @@ const handlers: {
 		return { type: "ack", ok: true };
 	},
 
-	shutdown: (_request, { shutdown }) => {
+	shutdown: ({ openerBuildId }, { shutdown }) => {
+		if (openerBuildId !== undefined && !isNewerDaemonBuild({ opener: openerBuildId, running: BUILD_ID })) {
+			return { type: "shutdown_result", ok: true, restarting: false };
+		}
 		if (!shutdown) return { type: "error", ok: false, error: "shutdown is not available in this process" };
 		setTimeout(shutdown, SHUTDOWN_AFTER_REPLY_MS);
 		return { type: "shutdown_result", ok: true };

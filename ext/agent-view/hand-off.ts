@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isNewerDaemonBuild } from "../../daemon/build.ts";
 import { currentDaemonBuildId, OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
 
 export interface BackgroundableSession {
@@ -39,7 +40,10 @@ async function main(pid: number, outgoing: BackgroundableSession): Promise<void>
 	const client = new OrchestratorClient();
 	if (!(await client.ensureDaemon())) return;
 	const info = await client.getDaemonInfo();
-	if (info.buildId !== currentDaemonBuildId()) await client.restartDaemon();
+	const opener = currentDaemonBuildId();
+	if (info.running && isNewerDaemonBuild({ opener, running: info.buildId })) {
+		await client.restartDaemon(opener);
+	}
 	await client.save(outgoing).catch(() => undefined);
 }
 

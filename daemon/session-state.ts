@@ -58,6 +58,25 @@ function tryAssistantOutcome(line: string): ReturnType<typeof outcomeOf> | undef
 
 const TAIL_BYTES = 16 * 1024;
 
+export function readSessionId(sessionFile: string): string | undefined {
+	let fd: number | undefined;
+	try {
+		fd = openSync(sessionFile, "r");
+		const buffer = Buffer.alloc(4096);
+		const size = readSync(fd, buffer, 0, buffer.length, 0);
+		const end = buffer.indexOf(0x0a);
+		if (end === -1 || end >= size) return undefined;
+		const header: unknown = JSON.parse(buffer.toString("utf8", 0, end));
+		if (header && typeof header === "object" && "type" in header && header.type === "session") {
+			return "id" in header && typeof header.id === "string" ? header.id : undefined;
+		}
+	} catch {
+		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
 export function readSessionTail(
 	sessionFile: string,
 ): { detail?: string; outcome?: SessionOutcome; turns: number } | undefined {

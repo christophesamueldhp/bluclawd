@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type FauxResponseStep, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -155,6 +156,18 @@ async function resumedAfterDefaultTools(repo: string, agentDir: string) {
 const save = (memory: { name: string; description: string; type: string; body: string }) =>
 	fauxAssistantMessage([fauxToolCall("memory", { action: "save", ...memory })], { stopReason: "toolUse" });
 
+const legacyMemoryDir = (agentDir: string, project: string) =>
+	join(agentDir, "bluclawd", "memory", project.replaceAll("/", "-"));
+
+const hashedMemoryDir = (agentDir: string, project: string) =>
+	join(
+		agentDir,
+		"bluclawd",
+		"memory",
+		"projects",
+		`${project.replaceAll("/", "-")}-${createHash("sha256").update(project).digest("hex").slice(0, 8)}`,
+	);
+
 describe("memory", () => {
 	it("gives a later session in the same Project the Memory an earlier session saved", async () => {
 		const repo = gitRepo();
@@ -210,6 +223,88 @@ describe("memory", () => {
 		await elsewhere.prompt([fauxAssistantMessage("Hi.")]);
 		expect(elsewhere.seen[0]).not.toContain("deploy-freeze");
 		elsewhere.session.dispose();
+	});
+
+	it("keeps Memories separate for Projects with the same path slug", async () => {
+		const parent = makeTempDir("projects");
+		const agentDir = makeTempDir("agent");
+		const projects = [
+			{ cwd: join(parent, "a-b"), body: "Fact about the hyphenated path." },
+			{ cwd: join(parent, "a", "b"), body: "Fact about the nested path." },
+		];
+		for (const { cwd, body } of projects) {
+			mkdirSync(cwd, { recursive: true });
+			const writer = await startSession(cwd, agentDir);
+			await writer.prompt([
+				save({ name: "project-fact", description: "A project fact", type: "project", body }),
+				fauxAssistantMessage("Saved."),
+			]);
+			writer.session.dispose();
+		}
+		for (const { cwd, body } of projects) {
+			const reader = await startSession(cwd, agentDir);
+			await reader.prompt([
+				fauxAssistantMessage([fauxToolCall("memory", { action: "read", name: "project-fact" })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("Read."),
+			]);
+			reader.session.dispose();
+			expect(reader.toolResults.at(-1)).toContain(body);
+		}
+	});
+
+	it("moves a legacy Memory directory on first use and loads its index", async () => {
+		const repo = gitRepo();
+		const agentDir = makeTempDir("agent");
+		const legacy = legacyMemoryDir(agentDir, repo);
+		saveMemory(legacy, { name: "tabs", description: "The user prefers tabs", type: "feedback", body: "Tabs." });
+
+		const s = await startSession(repo, agentDir);
+		await s.prompt([fauxAssistantMessage("Hi.")]);
+		s.session.dispose();
+		expect(s.seen[0]).toContain("[tabs](tabs.md)");
+		expect(existsSync(legacy)).toBe(false);
+		expect(existsSync(join(hashedMemoryDir(agentDir, repo), "tabs.md"))).toBe(true);
+	});
+
+	it("uses an existing hashed Memory directory even when it is empty", async () => {
+		const repo = gitRepo();
+		const agentDir = makeTempDir("agent");
+		const legacy = legacyMemoryDir(agentDir, repo);
+		saveMemory(legacy, { name: "tabs", description: "The user prefers tabs", type: "feedback", body: "Tabs." });
+		const hashed = hashedMemoryDir(agentDir, repo);
+		mkdirSync(hashed, { recursive: true });
+
+		const s = await startSession(repo, agentDir);
+		await s.command();
+		s.session.dispose();
+
+		expect(s.selects[0].title).toContain(hashed);
+		expect(s.selects[0].options).toEqual(["Turn memory off"]);
+		expect(existsSync(join(legacy, "tabs.md"))).toBe(true);
+	});
+
+	it("keeps a hashed Memory directory from being moved as another Project's legacy directory", async () => {
+		const cwd = makeTempDir("project");
+		const agentDir = makeTempDir("agent");
+		const first = await startSession(cwd, agentDir);
+		await first.prompt([
+			save({ name: "tabs", description: "The user prefers tabs", type: "feedback", body: "Tabs." }),
+			fauxAssistantMessage("Saved."),
+		]);
+		first.session.dispose();
+
+		const hash = createHash("sha256").update(cwd).digest("hex").slice(0, 8);
+		const other = `${cwd}-${hash}`;
+		mkdirSync(other);
+		tempDirs.push(other);
+		const second = await startSession(other, agentDir);
+		await second.prompt([fauxAssistantMessage("Hi.")]);
+		second.session.dispose();
+
+		expect(second.seen[0]).not.toContain("[tabs](tabs.md)");
+		expect(existsSync(join(hashedMemoryDir(agentDir, cwd), "tabs.md"))).toBe(true);
 	});
 
 	it("tells the agent how to keep Memories even before the Project has any", async () => {
@@ -402,7 +497,7 @@ describe("memory", () => {
 	it("goes on working past a hand-edited Memory with broken frontmatter, and ignores files not named as Memories", async () => {
 		const repo = gitRepo();
 		const agentDir = makeTempDir("agent");
-		const dir = join(agentDir, "bluclawd", "memory", repo.replaceAll("/", "-"));
+		const dir = hashedMemoryDir(agentDir, repo);
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, "broken.md"), "---\ndescription: Note: [unclosed\n---\n\nBody.\n");
 		writeFileSync(join(dir, "Foo Bar.md"), "Not a Memory.\n");
@@ -462,7 +557,7 @@ describe("/memory", () => {
 
 		await s.command(option("tabs"), option("Delete"));
 		const [list, shown] = s.selects;
-		expect(list.title).toContain(join(agentDir, "bluclawd", "memory", repo.replaceAll("/", "-")));
+		expect(list.title).toContain(hashedMemoryDir(agentDir, repo));
 		expect(list.options).toEqual(
 			expect.arrayContaining(["role (user) — The user is a designer", "tabs (feedback) — The user prefers tabs"]),
 		);

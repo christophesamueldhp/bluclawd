@@ -55,7 +55,7 @@ export interface RemoteDeps {
 	answer?(sessionId: string, waiting: Waiting[]): PromptOutcome[];
 	renameInstance(sessionId: string, name: string): boolean;
 	setPinned(sessionId: string, pinned: boolean): boolean;
-	deleteInstance(sessionId: string): boolean;
+	deleteInstance(sessionId: string): boolean | Promise<boolean>;
 	statusLine?(cwd: string): Promise<StatusLine>;
 	renderStatusline?(session: StatuslineSession, report: PaneReport, cols: number): Promise<StatusSpan[][] | undefined>;
 	webDir: string;
@@ -567,7 +567,7 @@ async function handle(
 				? deps.renameInstance(session.id, operation.name)
 				: operation.type === "pin"
 					? deps.setPinned(session.id, operation.pinned)
-					: deps.deleteInstance(session.id);
+					: await deps.deleteInstance(session.id);
 		return done ? json(res, 200, { ok: true }) : json(res, 404, { error: "unknown_session" });
 	}
 	if ("status" in outcome) return serveStatus(deps, url, res, session, outcome.status);

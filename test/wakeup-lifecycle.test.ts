@@ -16,7 +16,7 @@ import {
 
 const NOW = new Date(2026, 10, 10, 13, 30, 0).getTime();
 const MINUTE = 60_000;
-const BUILD = "build-now";
+const BUILD = "1700000000000|1.5.2";
 const FILE = "/sessions/a.jsonl";
 
 afterEach(() => {
@@ -152,11 +152,16 @@ describe("the hand-off", () => {
 		expect(f.calls).toEqual(["info", "ensure", `hold ${wakeup.id}`]);
 	});
 
-	it("replaces a running daemon of an older build before handing it the set", async () => {
-		const f = fixture({ daemon: { running: true, buildId: "build-before" } });
+	it.each([
+		{ description: "an older build with a newer pi", buildId: "1699999999999|1.10.0", action: ["restart"] },
+		{ description: "a newer build with an older pi", buildId: "1700000000001|1.4.0", action: [] },
+		{ description: "the same build with an older pi", buildId: "1700000000000|1.5.2-rc.1", action: ["restart"] },
+		{ description: "the same build with a newer pi", buildId: "1700000000000|1.10.0", action: [] },
+	])("hands the set to the right daemon with $description", async ({ buildId, action }) => {
+		const f = fixture({ daemon: { running: true, buildId } });
 		const wakeup = f.lifecycle.schedule({ prompt: "Check CI", delay: 600 });
 		await settle();
-		expect(f.calls).toEqual(["info", "restart", `hold ${wakeup.id}`]);
+		expect(f.calls).toEqual(["info", ...action, `hold ${wakeup.id}`]);
 	});
 
 	it("follows a fire, a cancel and a restore, each with the set as it then is", async () => {

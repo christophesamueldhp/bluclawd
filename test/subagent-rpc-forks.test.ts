@@ -69,7 +69,7 @@ describe.skipIf(!hasTmux)("forked runs", () => {
 			});
 			real = pi;
 			const daemon = await pi.client.getDaemonInfo();
-			expect(daemon.buildId).toContain("daemon-pi");
+			expect(daemon.buildId).toEqual(expect.stringMatching(/\|0\.0\.0$/));
 			writeFileSync(join(pi.cwd, "fixture.txt"), "Tool result in the cached prefix.");
 			execFileSync("git", ["init", "-q"], { cwd: pi.cwd });
 			execFileSync(

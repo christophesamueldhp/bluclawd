@@ -22,6 +22,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { isNewerDaemonBuild } from "../../daemon/build.ts";
 import {
 	currentDaemonBuildId,
 	type InstanceSummary,
@@ -341,13 +342,14 @@ export class AgentView implements Component, Focusable {
 		} else {
 			const info = await this.opts.client.getDaemonInfo();
 			if (this.closed) return;
-			if (info.running && info.buildId !== currentDaemonBuildId()) {
-				const result = await this.opts.client.restartDaemon();
+			const opener = currentDaemonBuildId();
+			if (info.running && isNewerDaemonBuild({ opener, running: info.buildId })) {
+				const result = await this.opts.client.restartDaemon(opener);
 				if (this.closed) return;
 				if (result.restarted) this.roster.daemonRestarted();
-				this.daemonNotice = result.restarted
-					? ""
-					: `background service is an older build — not restarted: ${result.reason ?? "unknown reason"}`;
+				this.daemonNotice = result.reason
+					? `background service is an older build — not restarted: ${result.reason}`
+					: "";
 			}
 		}
 		await this.refresh();
