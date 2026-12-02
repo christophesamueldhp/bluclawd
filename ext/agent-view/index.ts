@@ -152,9 +152,7 @@ export function shutdownPlan(
 ): { await: boolean; unregister: boolean } {
 	if (event.reason === "quit") return { await: false, unregister: true };
 	const carriesOn =
-		event.reason === "reload" ||
-		event.reason === "new" ||
-		(event.reason === "resume" && event.targetSessionFile === currentFile);
+		event.reason === "reload" || (event.reason === "resume" && event.targetSessionFile === currentFile);
 	return { await: true, unregister: !carriesOn };
 }
 
