@@ -485,9 +485,10 @@ The model calls `subagent` in one of three forms.
   (at most 16 KiB) comes once all have finished; a manifest lists every member's status, Report and
   transcript as they settle. A member may be a fork. A member that fails leaves its siblings working.
 - `{ "chain": [{ "agent": "general-purpose", "name": "w", "task": "…" }, { "agent": "reviewer", "task": "…" }, { "resume": "w", "task": "…" }] }`:
-  steps one after another, each given the previous step's Report; when a step edits, all of them work in
-  one worktree, one at a time. A failed, stopped or blocked step halts the chain; a review that finds
-  defects has completed. Each step names a role or resumes an earlier step.
+  steps one after another. Each step receives the previous step's Report. The orchestrator can find
+  transcript paths in the chain manifest. When a step edits, all steps work in one worktree, one at a
+  time. A failed, stopped or blocked step halts the chain. A review that finds defects has completed.
+  Each step names a role or resumes an earlier step.
 
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
 conversation of the session or run that launched it. On Anthropic, matching pi versions use a full
@@ -573,6 +574,7 @@ The orchestrator uses these tools for its own runs.
 - `subagent_message({ to, content })`: information for a working run, which it gets at its next safe
   point. It continues no finished run.
 - `subagent_stop`: cancels a run, a batch or chain by its ID, or `"all"`, queued or working.
+  When `"all"` stops chains between steps and no runs are open, the reply lists those chain IDs.
   It also stops their nested runs, so `"all"` in the user's session stops the whole tree. It keeps
   their sessions, Reports, and worktrees and tells you if process cleanup is uncertain.
 - `subagent_resume({ agent, task, model?, thinkingLevel? })`: continues a finished or stopped run in
