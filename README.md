@@ -505,7 +505,9 @@ The run's pi enforces its admitted tools on every call, including calls from `co
 
 - Set `tools` to name the tools a role may use. Omit it to inherit every eligible tool its orchestrator
   has, including web, user extension, and MCP tools. Use `disallowedTools` to remove specific tools
-  in either case. A custom role that omits `tools` shows a warning on its first launch in each session.
+  in either case. Naming `subagent` in `tools` also gives the run `subagent_stop` and `subagent_resume`, so
+  it can stop and resume the runs it launches; `disallowedTools` removes either one. A custom role that
+  omits `tools` shows a warning on its first launch in each session.
   Add `tools` to a role that relied on the old read-only default.
 - A run that only reads can work in its orchestrator's checkout. A run given `edit`, `write`, `bash`,
   or `subagent_integrate` normally gets an isolated Git worktree under
@@ -611,6 +613,8 @@ the user's session. A nested prompt shows its run path, for example `reviewer â†
 For a confirmation shown there, **Yes** covers the same action and target across the entire tree
 until a reload. A menu choice applies to the request that opened the menu. A pane run asks in its
 own pane. If nobody can answer an approval prompt and no prior approval applies, the request is blocked.
+An RPC run relays menus and confirmations only: a question that asks you to type text, such as an
+extension's input or editor prompt, is cancelled at once, so give such work to a pane run.
 
 A worktree with changes stays until you remove it with `/clean-workspace <name or run ID>`.
 The command checks the whole subtree before removing any worktrees and asks before removing changed
