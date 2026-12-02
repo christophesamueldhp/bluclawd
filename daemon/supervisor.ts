@@ -24,6 +24,7 @@ import {
 } from "./storage.ts";
 import { endPane } from "./tmux.ts";
 import type { InstanceRecord } from "./types.ts";
+import type { WakeupKeeper } from "./wakeups.ts";
 
 function cloneInstance(record: InstanceRecord): InstanceRecord {
 	return { ...record };
@@ -102,7 +103,7 @@ export interface RegistryDeps {
 	now: () => number;
 	tmux: TmuxProbe;
 	dir: string;
-	wakeups?: { drop(sessionFile: string): void };
+	wakeups?: Pick<WakeupKeeper, "drop" | "hasLiveHolder">;
 }
 
 export class ServerSupervisor {
@@ -295,7 +296,9 @@ export class ServerSupervisor {
 	claimStart(spec: ResumeSpec): StartClaim {
 		const now = this.deps.now();
 		const file = spec.sessionFile;
-		if (this.panesOn(file).some((at) => !this.lapsed(at, now))) return { ok: false, refused: "running" };
+		if (this.hasRunningPane(file, now) || this.deps.wakeups?.hasLiveHolder(file)) {
+			return { ok: false, refused: "running" };
+		}
 		this.expireStarts(now);
 		if ([...this.rows.values()].some((row) => row.start?.record.sessionFile === file)) {
 			return { ok: false, refused: "starting" };
@@ -310,6 +313,16 @@ export class ServerSupervisor {
 			sessionFile: file,
 		});
 		return { ok: true, id };
+	}
+
+	private hasRunningPane(file: string, now: number): boolean {
+		const listed = this.panesOn(file).some((at) => {
+			if (this.isLive(at) && !this.lapsed(at, now)) return true;
+			const { pane } = at.pane.record;
+			return pane ? this.tmuxSays(pane) !== "gone" : !this.lapsed(at, now);
+		});
+		const dropped = this.droppedPaneOn.get(file)?.pane;
+		return listed || (dropped !== undefined && this.tmuxSays(dropped) !== "gone");
 	}
 
 	paneStarting(spec: NewPaneSpec): void {

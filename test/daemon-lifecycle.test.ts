@@ -676,11 +676,15 @@ describe("a resume goes through the registry: starting, then live", () => {
 		expect(listSummaries(supervisor)).toEqual([expect.objectContaining({ id: "pi-n", status: "starting" })]);
 	});
 
-	it("a pane past its heartbeat's TTL does not refuse a resume", () => {
+	it("a lapsed pane refuses a resume until tmux confirms it is gone", () => {
 		let now = Date.parse("2026-10-30T10:00:00.000Z");
-		const supervisor = testRegistry(dir, () => now);
+		let up = true;
+		const supervisor = testRegistry(dir, () => now, { hasSession: () => up, hangUpAsQuit: () => {} });
 		supervisor.registerExternal(pane("pi-a"), "idle", now);
 		now += 20_000;
+		expect(supervisor.claimStart({ cwd: "/p", sessionFile: file })).toEqual({ ok: false, refused: "running" });
+		expect(rows(supervisor)).toEqual([expect.objectContaining({ silent: true })]);
+		up = false;
 		expect(supervisor.claimStart({ cwd: "/p", sessionFile: file })).toMatchObject({ ok: true });
 	});
 });
