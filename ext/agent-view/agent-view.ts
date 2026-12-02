@@ -115,7 +115,11 @@ const VIEW_COMMANDS: Array<{ name: string; arg?: string; description: string }> 
 ];
 type Completion = { value: string; label: string };
 const MENU_ROWS = 8;
-export const EXIT_WORDS = new Set(["exit", "quit", ":q", ":q!", ":wq", ":wq!"]);
+const EXIT_WORDS = new Set(["exit", "/exit", "quit", ":q", ":q!", ":wq", ":wq!"]);
+
+export function isQuitAlias(text: string): boolean {
+	return EXIT_WORDS.has(text.trim().toLowerCase());
+}
 
 type Color = Parameters<typeof theme.fg>[0];
 
@@ -1558,7 +1562,7 @@ export class AgentView implements Component, Focusable {
 		if (this.completeSuggestion(true) || this.completeArgument(true)) return;
 		const text = this.composerText();
 		const trimmed = text.trim();
-		if (EXIT_WORDS.has(trimmed.toLowerCase())) {
+		if (isQuitAlias(trimmed)) {
 			this.clearDraft();
 			this.quit();
 			return;

@@ -5,7 +5,7 @@ import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";
 import {
 	formatRunLabel,
 	isLegacyRun,
-	isResumableSubagentStatus,
+	isResumableSubagentRun,
 	isTerminalSubagentStatus,
 	type SubagentRunRecord,
 	type SubagentRunScheduler,
@@ -114,7 +114,7 @@ function reopenResumable(
 ): void {
 	for (const runId of extractReferencedRunIdsFromBranch(branchEntries)) {
 		const run = deps.scheduler.getRun(runId) ?? readPersistedRunRecord(agentDir, sessionId, runId);
-		if (run && isResumableSubagentStatus(run.status)) deps.scheduler.reopen(run, reopened.sessionEpoch);
+		if (run && isResumableSubagentRun(run)) deps.scheduler.reopen(run, reopened.sessionEpoch);
 	}
 }
 

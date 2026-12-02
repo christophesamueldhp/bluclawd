@@ -5,7 +5,9 @@ import {
 	parseSessionEntries,
 	SettingsManager,
 	type ToolLoadout,
+	VERSION,
 } from "@earendil-works/pi-coding-agent";
+import { piPackageRoot } from "../../daemon/orchestrator-client.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
@@ -73,7 +75,7 @@ import {
 	createRunId,
 	formatRunLabel,
 	isLegacyRun,
-	isResumableSubagentStatus,
+	isResumableSubagentRun,
 	type LatestGenerationKind,
 	RUNS_ON_ITS_OWN_PI,
 	type SubagentRunRecord,
@@ -212,7 +214,7 @@ interface ResumedFrom {
 	runDir: string;
 	admitted: RunDefinition;
 	worktree: (RunDefinition & { workspace: IsolatedWorkspace }) | undefined;
-	sessionFile: string;
+	sessionFile?: string;
 }
 
 /** Whether a saved session holds a conversation, because pi would start a new one at a path without one, without a warning. */
@@ -276,6 +278,8 @@ export function invalidModelChoice({ model, thinkingLevel }: ResumeChanges): str
 }
 
 export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
+	const piRoot = piPackageRoot();
+	const piInstall = piRoot ? { root: piRoot, version: VERSION } : undefined;
 	const autoNameCounters = new Map<string, number>();
 	const reject = (error: string): Refusal => ({ ok: false, error });
 	const admits = new WeakMap<Checked, () => AdmissionResult>();
@@ -311,8 +315,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		const { runDir } = storage;
 		const admitted = generationDefinition(runDir, 0);
 		if (!admitted) return cannot("the role it was admitted with is not stored.");
-		const sessionFile = current.transcriptPath;
-		if (!sessionFile || !holdsConversation(sessionFile)) return cannot("it has no saved conversation to go on with.");
+		const transcript = current.transcriptPath;
+		const sessionFile = transcript && holdsConversation(transcript) ? transcript : undefined;
+		if (!sessionFile && current.startFailure !== "pi-gone")
+			return cannot("it has no saved conversation to go on with.");
 		const left = runProcessesLeft(runDir);
 		if (left?.host) return cannot("its pi from before is still running.");
 		if (left) return cannot(`processes its earlier Generation started still run (process group ${left.group}).`);
@@ -611,7 +617,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 			if (entry.kind === "resume") {
 				const latest = deps.scheduler.getRun(entry.run.runId) ?? entry.run;
-				if (!isResumableSubagentStatus(latest.status) || latest.generation !== entry.run.generation) {
+				if (!isResumableSubagentRun(latest) || latest.generation !== entry.run.generation) {
 					return cannot("another Resume of it started meanwhile.");
 				}
 			}
@@ -702,6 +708,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					...(isolated && { workspace: isolated }),
 					projectTrusted: admitted.projectTrusted && workspace.trusted(target),
 					admitted: model,
+					pi: piInstall,
 				};
 				const generation = current.generation + 1;
 				try {
@@ -725,6 +732,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 								...model,
 								task,
 								sessionFile: entry.sessionFile,
+								...(retained && { worktreeMade: true }),
 								...(needsFirstWorktree && { worktreeMade: false }),
 								...("typed" in instruction || instruction.from === "user" ? { taskFrom: "user" as const } : {}),
 								...(changes.keepWorktree ? { keepWorktree: true } : {}),
@@ -812,6 +820,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				cwd: runCwd,
 				projectTrusted: childTrusted,
 				admitted,
+				...(piInstall && { pi: piInstall }),
 				sandbox: rebaseRunSandboxInputs(
 					sandbox.inputs,
 					sandbox.inputs.releaseCwd ?? ctx.cwd,
@@ -1027,7 +1036,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				(!known || deps.scope.inScope(known)) &&
 				deps.scope.onBranch(current.originEntryId);
 			if (!scope || !inScope()) return invalidated;
-			if (!isResumableSubagentStatus(current.status)) {
+			if (!isResumableSubagentRun(current)) {
 				return unavailable(`${label} is ${current.status}; only a finished or stopped subagent can be resumed.`);
 			}
 			const invalid = invalidModelChoice(changes);
