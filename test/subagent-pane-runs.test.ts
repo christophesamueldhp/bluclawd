@@ -113,7 +113,7 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 		const pane = real.start(["--approve"]);
 		const warning = "Project subagents.panes is ignored.";
 		await waitFor(() => {
-			const screen = real.tmux.capture(pane, 200).join("\n");
+			const screen = real.tmux.capture(pane, 200).join(" ").replace(/\s+/g, " ");
 			expect(screen.match(/Project subagents\.panes is ignored\./g)).toHaveLength(1);
 			expect(screen).toContain("global settings.json");
 		});

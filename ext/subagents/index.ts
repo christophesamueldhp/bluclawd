@@ -512,7 +512,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				userMaxActiveRuns(agentDir, (message) => ctx.ui.notify(message, "warning"));
 				if (!warnedAboutProjectPanes.has(ctx.cwd) && hasProjectPaneSetting(settings)) {
 					warnedAboutProjectPanes.add(ctx.cwd);
-					const message = "Project subagents.panes is ignored. Set it in the global settings.json.";
+					const message = "Project subagents.panes is ignored. Use global settings.json.";
 					if (ctx.mode === "print" || ctx.mode === "json") process.stderr.write(`Warning: ${message}\n`);
 					else ctx.ui.notify(message, "warning");
 				}
