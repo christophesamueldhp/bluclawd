@@ -490,16 +490,17 @@ included, never by its instructions:
   when available. Set `tools` to name the allowed tools or `disallowedTools` to remove specific
   tools. The first launch of each custom role without `tools` shows a notice in the orchestrator's
   session. A run that only reads works in your checkout.
-- A run given `edit`, `write` or `bash` works in an isolated Git worktree of its own, outside the
+- A run given `edit`, `write` or `bash` normally works in an isolated Git worktree of its own, outside the
   repository (`<getAgentDir()>/bluclawd/worktrees/<run>`), made from your checkout as it was at the call:
   its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
   is committed. Outside a Git repository with a commit such a run is refused, never let loose in your
-  checkout.
-- Runs use their own sandbox even when the orchestrator turns its sandbox off. Run file tools
-  use the shared confinement code with the run's own policy. `bash` is given only where commands
-  can be contained, on macOS and Linux.
-  When the runtime is unavailable, `write`, `edit`, `grep` and `bash` are refused. `read`, `ls` and `find`
-  still apply the run's path policy. See [Sandbox](#sandbox).
+  checkout. With the read-only sandbox profile, a run works in the orchestrator's checkout
+  and can write to its own temp directory.
+- A run captures its orchestrator's active sandbox policy when admitted and again at each Resume.
+  The workspace profile limits writes to the worktree and private temp. Custom also inherits
+  the orchestrator's custom read roots. When the orchestrator's sandbox is unavailable, the run
+  refuses `write`, `edit`, `grep` and `bash` with the reason. If the policy is valid, `read`, `ls`
+  and `find` can still use it. See [Sandbox](#sandbox).
 - `schedule_wakeup`, `monitor`, and `memory` stay in the user's session. A run's `bash` is
   foreground only. At the depth limit, a run does not receive `subagent`.
 - A trailing `?` makes a tool optional. Admission refuses a role that requires an unavailable tool.
@@ -509,8 +510,8 @@ included, never by its instructions:
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
 - Runs take the orchestrator's default-secret switch, effective releases, and
-  `search.respectGitignore` at admission. Resume keeps the search setting and can narrow the
-  secret and release settings. Only the user can grant releases from the orchestrator's terminal.
+  `search.respectGitignore` at Admission and Resume. Resume can only narrow the secret and release
+  settings. Only the user can grant releases from the orchestrator's terminal.
   Runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
   `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` and `~/Library/Keychains`, as well as the
   agent and server state.

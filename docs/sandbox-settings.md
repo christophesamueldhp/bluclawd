@@ -54,6 +54,7 @@ relative path against pi's own working directory.
 - `/sandbox on` or `/sandbox off`: save `sandbox.enabled` globally, preserving all other
   settings, and apply it after the agent is idle. Restart existing background jobs; their
   sandbox mode does not change. Other running pi instances pick it up on reload or restart.
+  `/sandbox on` lists working runs that were admitted with the sandbox off.
 - `/sandbox profile read-only|workspace|custom` saves `sandbox.profile` globally after the agent is idle.
   If the sandbox is on, the new profile applies to subsequent tool calls. `/sandbox on` uses the last
   profile you chose and defaults to `workspace`.
@@ -71,11 +72,16 @@ With the orchestrator's sandbox off, only your deny rules apply to its tools, by
 text of a call. Sandbox defaults apply when you turn the sandbox on, even with empty settings
 lists.
 
-Subagent runs always use their own sandbox. The run's definition records the orchestrator's
-default-secret switch, effective releases, and search setting at admission. The run can write
-to its private temp directory and, if it has an isolated worktree, to that worktree. Its
-worktree's `.git` and the shared Git directory stay protected. The run has no `/sandbox`
-command. Run `grep` uses `rg` from `PATH`. See [Subagents](../README.md#subagents).
+Admission and Resume capture the orchestrator's active sandbox state, profile, default-secret
+switch, effective releases, and file search setting. Working runs keep the policy they started with.
+On Resume, the default-secret switch and releases can only become more restrictive.
+
+With the workspace profile, a run can write to its worktree and private temp directory. A custom
+profile also gives the run read access to the orchestrator's custom read and write directories.
+With the read-only profile, the run uses the orchestrator's checkout and writes only to its
+private temp directory. If the orchestrator's sandbox is unavailable, the run refuses `bash`,
+`write`, `edit`, and `grep` with the reason. Run confinement still applies when the orchestrator
+turns its sandbox off. See [Subagents](../README.md#subagents).
 
 ### File search
 

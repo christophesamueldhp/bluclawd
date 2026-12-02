@@ -150,7 +150,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 				...JSON.parse(read(real.agentDir, "settings.json")),
 				sandbox: {
 					enabled: true,
-					profile: "read-only",
+					profile: "workspace",
 				},
 			}),
 		);
@@ -161,6 +161,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const integrate = { tool: "subagent_integrate", args: { agent: "w" } };
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			{ text: "Writer finished." },
 			{ ...integrate, expectError: true },
 			{ text: "First attempt finished." },
 			{ ...integrate, expectError: true },
@@ -170,22 +171,26 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		]);
 		const pane = real.start(["--", "delegate"]);
 		const screen = () => real.tmux.capture(pane, 80).join("\n");
-		const first = await real.waitForRequests("main", 3);
-		expect(toolResults(first[2]).at(-1)).toMatch(/Not integrated: .*read-only profile/);
+		await waitFor(() => expect(screen()).toContain("Writer finished."));
+		real.tmux.sendKeys(pane, ["/sandbox profile read-only", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Profile: read-only."));
+		real.tmux.sendKeys(pane, ["Integrate with the read-only profile", "Enter"]);
+		const first = await real.waitForRequests("main", 4);
+		expect(toolResults(first[3]).at(-1)).toMatch(/Not integrated: .*read-only profile/);
 		expect(read(real.cwd, "notes.txt")).toBe("original\n");
 		await waitFor(() => expect(screen()).toContain("First attempt finished."));
 		real.tmux.sendKeys(pane, ["/sandbox profile custom", "Enter"]);
 		await waitFor(() => expect(screen()).toContain("Profile: custom."));
 		real.tmux.sendKeys(pane, ["Integrate with the custom profile", "Enter"]);
-		const second = await real.waitForRequests("main", 5);
-		expect(toolResults(second[4]).at(-1)).toContain("outside the custom profile's writable area");
+		const second = await real.waitForRequests("main", 6);
+		expect(toolResults(second[5]).at(-1)).toContain("outside the custom profile's writable area");
 		expect(read(real.cwd, "notes.txt")).toBe("original\n");
 		await waitFor(() => expect(screen()).toContain("Second attempt finished."));
 		real.tmux.sendKeys(pane, ["/sandbox profile workspace", "Enter"]);
 		await waitFor(() => expect(screen()).toContain("Profile: workspace."));
 		real.tmux.sendKeys(pane, ["Integrate the completed run", "Enter"]);
-		const third = await real.waitForRequests("main", 7);
-		expect(toolResults(third[6]).at(-1)).toContain("Integration: applied M notes.txt");
+		const third = await real.waitForRequests("main", 8);
+		expect(toolResults(third[7]).at(-1)).toContain("Integration: applied M notes.txt");
 		expect(read(real.cwd, "notes.txt")).toBe("updated\n");
 	});
 

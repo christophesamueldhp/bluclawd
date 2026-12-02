@@ -19,6 +19,7 @@ import { runMachMarker } from "../daemon/run-members.ts";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { endRunProcesses, prepareRunContainment, runProcesses } from "../ext/sandbox/run-containment.ts";
 import { rpcDenyRules } from "../ext/subagents/rpc-runs.ts";
+import type { RunSandboxState } from "../ext/subagents/run-sandbox-inputs.ts";
 import { createRunShell, type RunShellScope, runShellTmp } from "../ext/subagents/run-shell.ts";
 import { captureRunBaseline, materializeWorktree, worktreePath } from "../ext/subagents/run-worktree.ts";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
@@ -30,6 +31,12 @@ const supported =
 	SandboxManager.checkDependencies().errors.length === 0;
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+function on(cwd: string, config: Record<string, unknown>): RunSandboxState {
+	const setting = parseSandbox({ enabled: true, ...config });
+	if (setting.kind !== "on") throw new Error("Expected a valid enabled sandbox");
+	return { ...setting, cwd };
+}
 
 function deniedByDefault(agentDir: string) {
 	const read = rpcDenyRules(agentDir, []);
@@ -137,18 +144,14 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 		}
 		shell = createRunShell(scope, {
 			agentDir,
-			user: () => ({
-				kind: "on",
-				settings: {
-					allowedDomains: [],
-					allowWrite: [sibling],
-					denyRead: [join(sibling, "s.txt")],
-					denyWrite: [],
-					denyUnixSockets: [],
-					credentialFiles: [],
-					written: { credentials: { envVars: [{ name: "RUN_SHELL_HIDDEN", mode: "deny" }] } },
-				},
-			}),
+			sandbox: {
+				defaultSecrets: true,
+				releases: [],
+				state: on(source, {
+					filesystem: { allowWrite: [sibling], denyRead: [join(sibling, "s.txt")] },
+					credentials: { envVars: [{ name: "RUN_SHELL_HIDDEN", mode: "deny" }] },
+				}),
+			},
 			ask: async (request) => {
 				asked.push(request);
 				return false;
@@ -169,7 +172,7 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 	it.skipIf(process.platform !== "linux")("refuses the run's shell if Linux cannot enforce a write rule", async () => {
 		const restricted = createRunShell(
 			{ ...scope, deny: [...scope.deny, { cwd: source, rules: ["Write(**/.env*)"] }] },
-			{ agentDir, user: () => ({ kind: "off" }), ask: async () => false },
+			{ agentDir, ask: async () => false },
 		);
 		try {
 			await expect(restricted.exec("true", worktree, { onData: () => {} })).rejects.toThrow(
@@ -457,8 +460,17 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 
 	it("releases the whole .claude directory without releasing the run's Git directory", async () => {
 		await SandboxManager.reset();
-		const user = parseSandbox({ enabled: true, filesystem: { allowWrite: [".claude", ".git/config"] } });
-		const released = createRunShell(scope, { agentDir, user: () => user, ask: async () => false });
+		const released = createRunShell(scope, {
+			agentDir,
+			sandbox: {
+				defaultSecrets: true,
+				releases: [
+					{ kind: "protected", name: ".claude" },
+					{ kind: "protected", name: ".git/config" },
+				],
+			},
+			ask: async () => false,
+		});
 		const originalCwd = process.cwd();
 		process.chdir(worktree);
 		try {
@@ -475,5 +487,34 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 		} finally {
 			process.chdir(originalCwd);
 		}
+	});
+
+	it("carries a custom profile's read roots to the run without granting its extra writes", async () => {
+		await SandboxManager.reset();
+		const custom = createRunShell(scope, {
+			agentDir,
+			sandbox: {
+				defaultSecrets: true,
+				releases: [],
+				state: on(source, { profile: "custom", custom: { write: ["../sibling"] } }),
+			},
+			ask: async () => false,
+		});
+		const outside = join(root, "outside.txt");
+		const secret = join(source, ".env");
+		writeFileSync(outside, "outside\n");
+		writeFileSync(secret, "default-secret\n");
+		const commands = (command: string) => custom.exec(command, worktree, { onData: () => {} });
+		await expect(
+			commands(`cat a.txt ${quote(join(source, "a.txt"))} ${quote(join(sibling, "s.txt"))}`),
+		).resolves.toMatchObject({ exitCode: 0 });
+		await expect(commands(`cat ${quote(outside)}`)).resolves.not.toMatchObject({ exitCode: 0 });
+		await expect(commands(`cat ${quote(secret)}`)).resolves.not.toMatchObject({ exitCode: 0 });
+		await expect(commands(`printf denied > ${quote(join(sibling, "custom.txt"))}`)).resolves.not.toMatchObject({
+			exitCode: 0,
+		});
+		await expect(commands('printf ok > custom.txt && printf ok > "$TMPDIR/custom.txt"')).resolves.toMatchObject({
+			exitCode: 0,
+		});
 	});
 });
