@@ -194,7 +194,8 @@ export async function settleRun(
 }
 
 export function resumedInBackground(run: Readonly<SubagentRunRecord>, resumed: Readonly<SubagentRunRecord>): string {
-	return `Resuming ${formatRunLabel(run)} in the background with its earlier context, as its generation ${resumed.generation} on ${resumed.provider}/${resumed.modelId} at thinking ${resumed.thinkingLevel}. Its report will be delivered when it finishes.\n${whileRunning({ runs: "it runs", result: "result" })}\n${RUN_PROGRESS}`;
+	const context = run.startFailure === "pi-gone" && !run.transcriptPath ? "" : " with its earlier context";
+	return `Resuming ${formatRunLabel(run)} in the background${context}, as its generation ${resumed.generation} on ${resumed.provider}/${resumed.modelId} at thinking ${resumed.thinkingLevel}. Its report will be delivered when it finishes.\n${whileRunning({ runs: "it runs", result: "result" })}\n${RUN_PROGRESS}`;
 }
 
 export type MemberOutcome = { status: "completed" } | { status: "failed" | "cancelled" | "unsettled"; why: string };

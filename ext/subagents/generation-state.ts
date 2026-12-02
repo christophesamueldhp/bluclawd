@@ -4,6 +4,7 @@ import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { basename, dirname, join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { isPiInstall } from "../../daemon/pi-install.ts";
 import { processAlive, processGroupAlive, processStarted } from "../../daemon/processes.ts";
 import { type RunOwner, runOwnerSchema } from "./nested-runtime.ts";
 import type { PaneChildState, RpcHostSpec, RpcHostState } from "./rpc-host.ts";
@@ -40,11 +41,12 @@ function readJson(path: string): unknown {
 
 export function generationDefinition(runDir: string, generation: number): RunDefinition | undefined {
 	const definition = readJson(runDefinitionPath(runDir, generation)) as RunDefinition | undefined;
-	const { tools, deny, cwd, admitted, instructions, sandbox } = definition ?? {};
+	const { tools, deny, cwd, admitted, instructions, sandbox, pi } = definition ?? {};
 	const valid =
 		Array.isArray(tools) &&
 		Array.isArray(deny) &&
 		(sandbox === undefined || isRunSandboxInputs(sandbox)) &&
+		(pi === undefined || isPiInstall(pi)) &&
 		typeof cwd === "string" &&
 		typeof instructions === "string" &&
 		typeof admitted?.provider === "string" &&

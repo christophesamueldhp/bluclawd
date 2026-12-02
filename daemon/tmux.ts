@@ -227,7 +227,7 @@ export class Tmux {
 		}
 	}
 
-	startRunHost(name: string, cwd: string, command: string[]): number {
+	startRunHost(name: string, cwd: string, command: string[], env: Record<string, string> = {}): number {
 		try {
 			this.run([
 				"new-session",
@@ -236,7 +236,10 @@ export class Tmux {
 				name,
 				"-c",
 				cwd,
-				...Object.entries(piStateDirEnv()).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+				...Object.entries({ ...piStateDirEnv(), ...env }).flatMap(([key, value]) => [
+					"-e",
+					literalArg(`${key}=${value}`),
+				]),
 				...command.map(literalArg),
 			]);
 		} catch (error) {
