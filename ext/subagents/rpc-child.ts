@@ -150,7 +150,7 @@ function unwritable(root: string | undefined, path: unknown, cwd: string, readOn
 	return undefined;
 }
 
-export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined {
+export function registerRunTools(pi: ExtensionAPI) {
 	diag(getAgentDir(), "child.load");
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
@@ -333,7 +333,18 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 	pi.on("user_bash", () => ({
 		result: { output: "Refused: a subagent run has no shell.", exitCode: 1, cancelled: false, truncated: false },
 	}));
-	return currentPolicy;
+	return {
+		runPolicy: currentPolicy,
+		runIntegration: {
+			policy: currentPolicy,
+			exec: shell.exec,
+			commandEnv: shell.commandEnv,
+			writeRefusal: (path?: string) =>
+				currentPolicy()?.sandbox?.state?.kind === "off" ? undefined : shell.integrationWriteRefusal(path),
+			readRefusal: (path: string) =>
+				currentPolicy()?.sandbox?.state?.kind === "off" ? undefined : shell.integrationReadRefusal(path),
+		},
+	};
 }
 
 export default function rpcChild(pi: ExtensionAPI): void {
@@ -394,6 +405,10 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 	};
 	const base = createBashToolDefinition(process.cwd(), { operations: { exec } });
 	return {
+		exec: (command: string, cwd: string, options: Parameters<BashOperations["exec"]>[2], ctx: ExtensionUIContext) => {
+			ui = ctx;
+			return exec(command, cwd, options);
+		},
 		configure: (
 			scope: Parameters<typeof createRunShell>[0],
 			options: Omit<Parameters<typeof createRunShell>[1], "ask">,
@@ -403,6 +418,9 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 		},
 		policyError: () => shell?.policyError() ?? Promise.resolve("the run sandbox is not ready"),
 		commandEnv: () => shell?.commandEnv(),
+		integrationWriteRefusal: (path?: string) =>
+			shell ? shell.integrationWriteRefusal(path) : "the run sandbox is not ready",
+		integrationReadRefusal: (path: string) => (shell ? shell.checkRead(path) : "the run sandbox is not ready"),
 		tmp: () => shell?.tmp,
 		tool: {
 			...base,

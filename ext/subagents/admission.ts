@@ -38,6 +38,7 @@ import type { RpcDenyRules, RunPolicy } from "./rpc-child.ts";
 import {
 	DELEGATE_TOOL,
 	narrowRunDefinition,
+	ORCHESTRATOR_RUN_TOOLS,
 	type RpcLaunch,
 	type RunDefinition,
 	rpcDenyRules,
@@ -82,7 +83,7 @@ import { legacyRunRefusal, type RunLaunch } from "./tmux-runs.ts";
 export const MAX_TASK_INPUT_BYTES = 32 * 1024;
 const MODEL_DEFAULT_THINKING = "model default";
 const QUEUE_DOWN = "the daemon that queues runs is not running and could not be started.";
-const INHERITABLE_DECLARED_TOOLS = ["codemode", "tool_search", DELEGATE_TOOL];
+const INHERITABLE_DECLARED_TOOLS = ["codemode", "tool_search", ...ORCHESTRATOR_RUN_TOOLS];
 export const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export function orchestratorTools(loadout: ToolLoadout): string[] {
@@ -485,7 +486,8 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!role.ok) return refuse(role.error);
 		const { definition } = role;
 		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools()).filter(
-			(tool) => (canDelegate || tool !== DELEGATE_TOOL) && (!orchestrator || orchestrator.tools.includes(tool)),
+			(tool) =>
+				(canDelegate || !ORCHESTRATOR_RUN_TOOLS.has(tool)) && (!orchestrator || orchestrator.tools.includes(tool)),
 		);
 		const parentSandboxUnavailable = checkedSandbox.inputs.state?.kind === "unavailable";
 		let tools: string[];
@@ -571,6 +573,15 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 			const target = readOnly ? realpathSync(ctx.cwd) : cwd;
 			const needsWorktree = !readOnly && (writer || shared === "isolated");
+			if (
+				orchestrator &&
+				entry.kind === "launch" &&
+				!readOnly &&
+				(needsWorktree || typeof shared === "object") &&
+				workspace.root !== orchestrator.workspace?.root
+			) {
+				return cannotIsolate(`${cwd} is outside its orchestrator's Git worktree`);
+			}
 			if (profile === "custom") {
 				const checkRead = liveRunSandbox.get()?.checkRead;
 				const source =

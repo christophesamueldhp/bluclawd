@@ -549,6 +549,9 @@ The orchestrator has these tools:
   `.idea/`, `.claude/`, or `.mcp.json`), pi lists them and asks whether to integrate everything,
   integrate everything else, or integrate nothing. In print and JSON mode, Integration skips the
   protected paths and names them in its result. Skipped changes stay available for later Integration.
+  An orchestrator run with `subagent_integrate` applies its own runs' changes to its worktree. Its
+  RPC approval prompts go to the user's session, and its pane prompts stay in its pane. The user's
+  checkout receives those changes when the user's session integrates the orchestrator run.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.

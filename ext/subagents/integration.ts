@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+	type BashOperations,
 	createLocalBashOperations,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -36,8 +37,9 @@ import { generationDefinition, runProcessesLeft, runWorkspace } from "./generati
 import { haltedIntegration } from "./messages.ts";
 import type { ParentScope } from "./parent-scope.ts";
 import { sanitizeReportText, truncateUtf8Safe } from "./results.ts";
-import type { RpcDenyRules } from "./rpc-child.ts";
-import { rpcDenyRules } from "./rpc-runs.ts";
+import type { RpcDenyRules, registerRunTools } from "./rpc-child.ts";
+import { INTEGRATE_TOOL, rpcDenyRules } from "./rpc-runs.ts";
+import { askRunSelection } from "./run-approvals.ts";
 import { within } from "./run-workspace.ts";
 import {
 	describeWorkspace,
@@ -79,6 +81,7 @@ export interface IntegrationDeps {
 	onBranch(entryId: string | undefined): boolean;
 	directory: Pick<RunDirectory, "find" | "list">;
 	whenFinal(runId: string): Promise<unknown> | undefined;
+	runIntegration?: ReturnType<typeof registerRunTools>["runIntegration"];
 }
 
 type IntegrationContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted">;
@@ -125,7 +128,7 @@ function readIntegration(runDir: string): IntegrationRecord | undefined {
 
 export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): void {
 	pi.registerTool({
-		name: "subagent_integrate",
+		name: INTEGRATE_TOOL,
 		label: "Integrate subagent",
 		exposure: "model-only",
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -181,7 +184,11 @@ async function integrate(
 	checkMayRun: boolean,
 	signal: AbortSignal | undefined,
 ): Promise<ToolResult> {
-	const profileRefusal = integrationWriteRefusal();
+	const managed = deps.runIntegration;
+	const policy = managed?.policy();
+	if (managed && !policy?.workspace) return result("Not integrated: this run has no worktree of its own.", true);
+	const writeRefusal = managed?.writeRefusal ?? integrationWriteRefusal;
+	const profileRefusal = writeRefusal();
 	if (!params.preview && profileRefusal) return result(`Not integrated: ${profileRefusal}.`, true);
 	const target = resolveTarget(deps, scope, params.agent, params.halted === true);
 	if (typeof target === "string") return result(target, true);
@@ -192,6 +199,12 @@ async function integrate(
 	}
 	const { workspace, ownerDir, label } = target;
 	const { root, baseline } = workspace;
+	if (
+		policy?.workspace &&
+		(baseline.source !== policy.workspace.root || baseline.gitDir !== policy.workspace.gitDir)
+	) {
+		return result("Not integrated: its baseline is outside this run's worktree.", true);
+	}
 	if (!worktreeInPlace(workspace, ownerDir)) {
 		const [where] = await describeWorkspace(workspace, ownerDir);
 		return result(`Not integrated: the worktree of ${label} is not there. ${where}`, true);
@@ -237,13 +250,15 @@ async function integrate(
 		let after = runTree;
 		let skippedProtected = false;
 		if (!params.preview && protectedPaths.size > 0) {
-			const choice = ctx.hasUI
-				? await ctx.ui.select(
-						[`Integrate protected paths from ${label}?`, ...protectedList.map((path) => `- ${path}`)].join("\n"),
-						[INTEGRATE_NOTHING, INTEGRATE_REST, INTEGRATE_ALL],
-						{ signal },
-					)
-				: INTEGRATE_REST;
+			const title = [`Integrate protected paths from ${label}?`, ...protectedList.map((path) => `- ${path}`)].join(
+				"\n",
+			);
+			const choices = [INTEGRATE_NOTHING, INTEGRATE_REST, INTEGRATE_ALL];
+			const choice = managed
+				? await askRunSelection(ctx.ui, title, choices, signal)
+				: ctx.hasUI
+					? await ctx.ui.select(title, choices, { signal })
+					: INTEGRATE_REST;
 			if (signal?.aborted || (choice !== INTEGRATE_REST && choice !== INTEGRATE_ALL)) {
 				return result(`Integration cancelled. No changes from ${label} were applied.\n${skipped}`);
 			}
@@ -270,14 +285,14 @@ async function integrate(
 		const writes = (await treeChanges(source, baseline.gitDir, ours, merge.tree)).filter(
 			(change) => !keep.has(change.path),
 		);
-		const deny = denyRules(deps.agentDir(), ctx, ownerDir);
+		const deny = [...(policy?.deny ?? []), ...denyRules(deps.agentDir(), ctx, ownerDir)];
 		for (const change of writes) {
 			if (blocked.has(change.path)) continue;
 			const path = join(source, change.path);
 			const rule =
 				denied(deny, change.status === "A" ? "write" : "edit", path) ??
-				integrationWriteRefusal(path) ??
-				(NO_OBJECT.test(change.to) ? undefined : integrationWriteRefusal(temporaryPath(path)));
+				writeRefusal(path) ??
+				(NO_OBJECT.test(change.to) ? undefined : writeRefusal(temporaryPath(path)));
 			if (rule) blocked.set(change.path, `${rule}, so you may not change it`);
 		}
 		const problems = [
@@ -300,7 +315,14 @@ async function integrate(
 		];
 
 		if (params.preview) {
-			const patch = await previewPatch(source, baseline.gitDir, base, after, paths, deny);
+			const patch = await previewPatch(
+				source,
+				baseline.gitDir,
+				base,
+				after,
+				paths,
+				(path) => denied(deny, "read", path) ?? managed?.readRefusal(path),
+			);
 			return result(
 				[
 					`Preview of integrating ${label} into ${source}; nothing was applied.`,
@@ -338,7 +360,7 @@ async function integrate(
 		}
 
 		if (
-			ctx.hasUI &&
+			(managed || ctx.hasUI) &&
 			protectedPaths.size > 0 &&
 			(!worktreeInPlace(workspace, ownerDir) || (await worktreeTree(workspace)) !== runTree)
 		) {
@@ -372,7 +394,7 @@ async function integrate(
 		writeAtomicPrivateFile(integrationPath(ownerDir), JSON.stringify({ tree: after, at: Date.now() }));
 		const kept = [...keep].filter((path) => paths.includes(path));
 		const validation = params.check
-			? await runCheck(params.check, source, deps.agentDir(), ctx, checkMayRun, signal)
+			? await runCheck(params.check, source, deps, ctx, checkMayRun, signal)
 			: "Validation: none ran, so nothing validated the combined result. Run the project's checks, or call again with `check` next time.";
 		return result(
 			[
@@ -744,9 +766,9 @@ async function previewPatch(
 	base: string,
 	after: string,
 	paths: string[],
-	deny: RpcDenyRules[],
+	readRefusal: (path: string) => string | undefined,
 ): Promise<string> {
-	const unreadable = paths.filter((path) => denied(deny, "read", join(source, path)));
+	const unreadable = paths.filter((path) => readRefusal(join(source, path)));
 	const readable = paths.filter((path) => !unreadable.includes(path));
 	const patch = readable.length
 		? await git(
@@ -759,42 +781,55 @@ async function previewPatch(
 	return [
 		cut.text,
 		...(cut.text.length < patch.length ? [`[Cut short at ${MAX_PATCH_BYTES} bytes.]`] : []),
-		...(unreadable.length ? [`Not shown, your deny rules keep you from reading them: ${unreadable.join(", ")}`] : []),
+		...(unreadable.length ? [`Your read policy hides these paths: ${unreadable.join(", ")}`] : []),
 	].join("\n");
 }
 
 async function runCheck(
 	command: string,
 	source: string,
-	agentDir: string,
-	ctx: IntegrationContext,
+	deps: IntegrationDeps,
+	ctx: ExtensionContext,
 	checkMayRun: boolean,
 	signal: AbortSignal | undefined,
 ): Promise<string> {
-	const where = within(source, ctx.cwd) ? ctx.cwd : source;
-	const settings = SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: ctx.isProjectTrusted() });
-	const deny = rpcDenyRules(agentDir, [{ cwd: ctx.cwd, trusted: ctx.isProjectTrusted() }]);
-	const blocked = deny.ok
-		? deny.deny.map(({ rules }) => evaluateToolCallDeny(rules, "bash", { command }, where)).find(Boolean)
-		: { reason: deny.error };
 	const notRun = (why: string) =>
 		`Validation: \`${command}\` did not run: ${why}. Nothing validated the combined result.`;
 	if (!checkMayRun) return notRun("your bash tool is not active, so you may not run commands");
+	const managed = deps.runIntegration;
+	const admitted = managed?.policy();
+	if (managed && (!admitted?.shell || !admitted.tools.includes("bash"))) {
+		return notRun("this run has no shell of its own");
+	}
+	const where = !managed && within(source, ctx.cwd) ? ctx.cwd : source;
+	const current = managed
+		? undefined
+		: rpcDenyRules(deps.agentDir(), [{ cwd: ctx.cwd, trusted: ctx.isProjectTrusted() }]);
+	if (current && !current.ok) return notRun(current.error);
+	const deny = admitted?.deny ?? current?.deny ?? [];
+	const env = managed?.commandEnv();
+	const blocked = deny.map(({ rules }) => evaluateToolCallDeny(rules, "bash", { command }, where, env)).find(Boolean);
 	if (blocked) return notRun(blocked.reason ?? "a deny rule forbids it");
-	const sandboxed = sandboxStatus().kind !== "off";
-	const noExistingWrapToReuse = sandboxed && !sandboxWraps();
-	if (noExistingWrapToReuse)
-		return notRun("the sandbox is on, but bluclawd's bash, which runs inside it, is not loaded");
-	const shellPath = settings.getShellPath();
-	const local = createLocalBashOperations({ shellPath }).exec;
-	const exec = sandboxed ? wrapExec(local, () => shellPath) : local;
-	const prefix = settings.getShellCommandPrefix();
+	let exec: BashOperations["exec"];
+	if (managed) {
+		exec = (cmd, cwd, options) => managed.exec(cmd, cwd, options, ctx.ui);
+	} else {
+		const sandboxed = sandboxStatus().kind !== "off";
+		if (sandboxed && !sandboxWraps())
+			return notRun("the sandbox is on, but bluclawd's bash, which runs inside it, is not loaded");
+		const settings = SettingsManager.create(ctx.cwd, deps.agentDir(), { projectTrusted: ctx.isProjectTrusted() });
+		const shellPath = settings.getShellPath();
+		const local = createLocalBashOperations({ shellPath }).exec;
+		const execute = sandboxed ? wrapExec(local, () => shellPath) : local;
+		const prefix = settings.getShellCommandPrefix();
+		exec = (cmd, cwd, options) => execute(withCommandPrefix(prefix, cmd), cwd, options);
+	}
 	const chunks: Buffer[] = [];
 	const started = Date.now();
 	const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
 	let exitCode: number | null;
 	try {
-		({ exitCode } = await exec(withCommandPrefix(prefix, command), where, {
+		({ exitCode } = await exec(command, where, {
 			onData: (data) => chunks.push(data),
 			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 		}));

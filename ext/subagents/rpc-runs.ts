@@ -77,9 +77,11 @@ const CHILD_EXTENSION = fileURLToPath(new URL("./rpc-child.ts", import.meta.url)
 const PANE_CHILD_EXTENSION = fileURLToPath(new URL("./pane-child.ts", import.meta.url));
 const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", import.meta.url));
 
-const READ_TOOLS = ["read", "grep", "find", "ls"];
-export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
 export const DELEGATE_TOOL = "subagent";
+export const INTEGRATE_TOOL = "subagent_integrate";
+export const ORCHESTRATOR_RUN_TOOLS = new Set([DELEGATE_TOOL, INTEGRATE_TOOL]);
+const READ_TOOLS = ["read", "grep", "find", "ls"];
+export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash", INTEGRATE_TOOL];
 const RPC_TOOLS = [...READ_TOOLS, "codemode", ...WORKTREE_TOOLS, DELEGATE_TOOL];
 const OPTIONAL_TOOL = "?";
 const DEFAULT_RPC_TOOLS = [...READ_TOOLS, "codemode"].map((tool) => `${tool}${OPTIONAL_TOOL}`);
@@ -165,7 +167,7 @@ export function rpcRunTools(
 	canDelegate = true,
 ): { ok: true; tools: string[] } | { ok: false; error: string } {
 	const listed = (definition.tools ?? DEFAULT_RPC_TOOLS).filter(
-		(tool) => canDelegate || toolName(tool) !== DELEGATE_TOOL,
+		(tool) => canDelegate || !ORCHESTRATOR_RUN_TOOLS.has(toolName(tool)),
 	);
 	const givable = (tool: string) => available.includes(tool) && (tool !== "bash" || shell?.ok === true);
 	const refused = listed.map(toolName).filter((tool) => !RPC_TOOLS.includes(tool));
@@ -256,7 +258,7 @@ function paneExtensions(agentDir: string, cwd: string): string[] {
 
 function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: string): string[] {
 	const providers = (process.env[RPC_PROVIDER_EXTENSIONS_ENV] ?? "").split(":").filter(Boolean);
-	const child = launch.tools.includes(DELEGATE_TOOL) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
+	const child = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool)) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
 	const extensions = launch.parentPane
 		? [child, PANE_CHILD_EXTENSION, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
 		: [child, ...providers];
@@ -407,7 +409,7 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 	openRunInbox(launch.runDir, record.generation);
 	const spec: RpcHostSpec = {
 		args: rpcArgs(launch, instructions, runDefinitionPath(launch.runDir, record.generation)),
-		...(launch.tools.includes(DELEGATE_TOOL) ? { orchestrates: true } : {}),
+		...(launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool)) ? { orchestrates: true } : {}),
 		cwd: launch.cwd,
 		agentDir: launch.agentDir,
 		prompt: launch.typed
