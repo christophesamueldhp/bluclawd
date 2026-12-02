@@ -188,7 +188,8 @@ describe("checkpoints in pi", () => {
 		git(
 			"config",
 			"filter.checkpoint.clean",
-			"touch .git/capturing; while [ ! -f .git/release ]; do sleep .05; done; cat",
+			"touch .git/capturing; remaining=100; while [ ! -f .git/release ]; do " +
+				'[ "$remaining" -gt 0 ] || exit 1; remaining=$((remaining - 1)); sleep .05; done; exec cat',
 		);
 		replies([fauxAssistantMessage("First."), fauxAssistantMessage("Second.")]);
 		await session.prompt("first prompt");
