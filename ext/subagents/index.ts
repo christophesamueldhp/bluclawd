@@ -31,6 +31,7 @@ import {
 	formatAgentRoutingDescriptions,
 } from "./definitions.ts";
 import type { RunEntry } from "./directory.ts";
+import { generationDefinition } from "./generation-state.ts";
 import { createGenerations, type ParentNotice } from "./generations.ts";
 import { registerIntegration } from "./integration.ts";
 import { SUBAGENT_TOOL_PARAMETERS, subagentInvocation } from "./invocation.ts";
@@ -52,10 +53,11 @@ import type { RunPolicy } from "./rpc-child.ts";
 import { DELEGATE_TOOL, daemonRunSlots } from "./rpc-runs.ts";
 import { createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import { messageAsRun } from "./run-messages.ts";
+import { sandboxOffRunNames } from "./run-sandbox-inputs.ts";
 import { bestEffort, formatRunLabel, isLegacyRun } from "./runs.ts";
 import { CallsUnderWay, settleRun } from "./settling.ts";
 import { stopTarget } from "./stopping.ts";
-import { appendSubagentMessageRecord } from "./storage.ts";
+import { appendSubagentMessageRecord, subagentRunDir } from "./storage.ts";
 import { takeOverRuns } from "./takeover.ts";
 import { createAgentTaskSource } from "./task-source.ts";
 import { actAsRun } from "./tmux-runs.ts";
@@ -302,6 +304,17 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			ensureQueue: () => slots.ensure(),
 			maxDepth: () => maxDepth,
 			runPolicy: options.runPolicy,
+		});
+		sandboxOffRunNames.set((sessionId) => {
+			const scope = parentScope.current();
+			if (scope?.parentSessionId !== sessionId) return [];
+			return directory.list(scope).flatMap(({ record }) => {
+				if (record.status !== "running") return [];
+				const dir = subagentRunDir(resolveAgentDir(), sessionId, record.runId);
+				return generationDefinition(dir, record.generation)?.sandbox?.state?.kind === "off"
+					? [record.name ?? record.runId]
+					: [];
+			});
 		});
 
 		const chainDeps: ChainDeps = {
