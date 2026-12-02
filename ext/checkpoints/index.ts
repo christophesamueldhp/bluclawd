@@ -221,10 +221,21 @@ async function addedFiles(
 	sha: string,
 	currentSha: string,
 ): Promise<string[] | undefined> {
-	const result = await exec("git", ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", sha, currentSha], {
-		cwd,
-		timeout: GIT_TIMEOUT_MS,
-	}).catch(() => undefined);
+	const result = await exec(
+		"git",
+		[
+			"diff",
+			"--name-only",
+			"-z",
+			"--no-relative",
+			"--no-renames",
+			"--ignore-submodules=none",
+			"--diff-filter=A",
+			sha,
+			currentSha,
+		],
+		{ cwd, timeout: GIT_TIMEOUT_MS },
+	).catch(() => undefined);
 	return result?.code === 0 ? result.stdout.split("\0").filter(Boolean) : undefined;
 }
 
@@ -242,42 +253,70 @@ export async function restoreCheckpoint(
 	cwd: string,
 	exec: ExtensionAPI["exec"],
 	sha: string,
-	currentSha?: string,
+	currentSha: string,
 	agentCreated: ReadonlySet<string> = new Set(),
 ): Promise<boolean> {
-	const added = currentSha ? await addedFiles(cwd, exec, sha, currentSha) : [];
-	if (!added) return false;
+	const [added, incoming] = await Promise.all([
+		addedFiles(cwd, exec, sha, currentSha),
+		addedFiles(cwd, exec, currentSha, sha),
+	]);
+	if (!added || !incoming) return false;
 
-	const result = await exec("git", ["read-tree", "--reset", "-u", sha], {
-		cwd,
-		timeout: RESTORE_TIMEOUT_MS,
-	}).catch(() => undefined);
-	if (result?.code !== 0) return false;
+	const tmpIndex = join(tmpdir(), `bluclawd-rewind-${randomUUID()}.index`);
+	const gitInIndex = (args: string[]) =>
+		exec("env", [`GIT_INDEX_FILE=${tmpIndex}`, "git", ...args], { cwd, timeout: RESTORE_TIMEOUT_MS }).catch(
+			() => undefined,
+		);
+	try {
+		const seed = await gitInIndex(["read-tree", currentSha]);
+		if (seed?.code !== 0) return false;
 
-	const remove = added.filter((path) => agentCreated.has(path)).map((path) => topPathspec(path));
-	if (remove.length > 0) {
-		const clean = await exec("git", ["clean", "-f", "-q", "--", ...remove], {
-			cwd,
-			timeout: RESTORE_TIMEOUT_MS,
-		}).catch(() => undefined);
-		if (clean?.code !== 0) return false;
+		let baseline = currentSha;
+		const keep = added.filter((path) => !agentCreated.has(path));
+		if (keep.length > 0) {
+			const dropped = await gitInIndex(["rm", "--cached", "-qf", "--", ...keep.map((path) => topPathspec(path))]);
+			if (dropped?.code !== 0) return false;
+			const tree = await gitInIndex(["write-tree"]);
+			if (tree?.code !== 0 || !tree.stdout.trim()) return false;
+			baseline = tree.stdout.trim();
+		}
+
+		if (incoming.length > 0) {
+			// Git can overwrite ignored files that make way for a restored path.
+			const roots = new Set(incoming.map((path) => path.split("/", 1)[0]));
+			const untracked = await gitInIndex([
+				"ls-files",
+				"--others",
+				"--full-name",
+				"-z",
+				"--",
+				...Array.from(roots, (root) => topPathspec(root, ",icase")),
+			]);
+			if (untracked?.code !== 0) return false;
+			const destinations = incoming.map((path) => path.toLowerCase());
+			for (const entry of untracked.stdout.split("\0").filter(Boolean)) {
+				const path = entry.replace(/\/$/, "").toLowerCase();
+				if (destinations.some((to) => path === to || path.startsWith(`${to}/`) || to.startsWith(`${path}/`))) {
+					return false;
+				}
+			}
+		}
+
+		const refresh = await gitInIndex(["update-index", "--refresh"]);
+		if (refresh?.code !== 0) return false;
+		const result = await gitInIndex([
+			"read-tree",
+			"--no-sparse-checkout",
+			"--no-recurse-submodules",
+			"-m",
+			"-u",
+			baseline,
+			sha,
+		]);
+		return result?.code === 0;
+	} finally {
+		await rm(tmpIndex, { force: true }).catch(() => {});
 	}
-	// These are the user's. read-tree removed the tracked ones, so write them all back.
-	const keep = added.filter((path) => !agentCreated.has(path)).map((path) => topPathspec(path));
-	if (currentSha && keep.length > 0) {
-		const checkout = await exec("git", ["checkout", currentSha, "--", ...keep], {
-			cwd,
-			timeout: RESTORE_TIMEOUT_MS,
-		}).catch(() => undefined);
-		if (checkout?.code !== 0) return false;
-	}
-
-	const head = await headSha(cwd, exec);
-	const unstage = await exec("git", head ? ["reset", "-q"] : ["read-tree", "--empty"], {
-		cwd,
-		timeout: GIT_TIMEOUT_MS,
-	}).catch(() => undefined);
-	return unstage?.code === 0;
 }
 
 export async function pruneCheckpointRefs(
@@ -341,10 +380,20 @@ async function diffStat(
 	toSha: string,
 	exclude: string[] = [],
 ): Promise<string | undefined> {
-	const result = await exec("git", ["diff", "--stat", "--stat-width=80", fromSha, toSha, ...excludeArgs(exclude)], {
-		cwd,
-		timeout: GIT_TIMEOUT_MS,
-	}).catch(() => undefined);
+	const result = await exec(
+		"git",
+		[
+			"diff",
+			"--stat",
+			"--stat-width=80",
+			"--no-relative",
+			"--ignore-submodules=none",
+			fromSha,
+			toSha,
+			...excludeArgs(exclude),
+		],
+		{ cwd, timeout: GIT_TIMEOUT_MS },
+	).catch(() => undefined);
 	return result?.code === 0 ? result.stdout : undefined;
 }
 
@@ -367,7 +416,18 @@ async function diffNumstat(
 	toSha?: string,
 	exclude: string[] = [],
 ): Promise<DiffStats | undefined> {
-	const args = ["diff", "--numstat", "--no-renames", fromSha, ...(toSha ? [toSha] : []), ...excludeArgs(exclude)];
+	const args = [
+		"-c",
+		"diff.autoRefreshIndex=false",
+		"diff",
+		"--numstat",
+		"--no-relative",
+		"--no-renames",
+		"--ignore-submodules=none",
+		fromSha,
+		...(toSha ? [toSha] : []),
+		...excludeArgs(exclude),
+	];
 	const result = await exec("git", args, {
 		cwd,
 		timeout: GIT_TIMEOUT_MS,
@@ -424,6 +484,7 @@ async function restoreWithSafetyNet(
 	// The captured tree is also the preview base, since `git diff <sha>`
 	// against the working tree would skip untracked files.
 	const safetySha = await captureCheckpoint(ctx.cwd, pi.exec, ctx.sessionManager.getSessionId());
+	let preview: string | undefined;
 	if (safetySha) {
 		const kept = await userAddedFiles(
 			ctx.cwd,
@@ -437,14 +498,9 @@ async function restoreWithSafetyNet(
 			ctx.ui.notify("Working tree already matches this checkpoint.", "info");
 			return { restored: false };
 		}
-		const preview = stat === undefined ? "(preview unavailable)" : clipLines(stat, PREVIEW_MAX_LINES);
-		const proceed = await ctx.ui.confirm(
-			"Rewind",
-			`${intro}\n\n${preview}\n\nYour current changes are checkpointed first, so this can be undone with /rewind. Continue?`,
-		);
-		if (!proceed) return { restored: false };
+		preview = stat === undefined ? "(preview unavailable)" : clipLines(stat, PREVIEW_MAX_LINES);
 	}
-	return restoreOverSafetyNet(pi, ctx, targetSha, safetySha, safetySubject, intro);
+	return restoreOverSafetyNet(pi, ctx, targetSha, safetySha, safetySubject, intro, preview);
 }
 
 async function restoreOverSafetyNet(
@@ -454,33 +510,48 @@ async function restoreOverSafetyNet(
 	safetySha: string | undefined,
 	safetySubject: string,
 	intro: string,
+	preview?: string,
 ): Promise<{ restored: boolean; safety?: CheckpointData }> {
-	let safety: CheckpointData | undefined;
-	if (safetySha) {
-		safety = { sha: safetySha, turnEntryId: ctx.sessionManager.getLeafEntry()?.id ?? "", subject: safetySubject };
-		pi.appendEntry(CHECKPOINT_CUSTOM_TYPE, safety);
-	} else {
-		const proceed = await ctx.ui.confirm(
-			"Safety checkpoint failed",
-			`${intro}\n\nCould not snapshot your current changes before rewinding (no preview either). If you restore now, your current uncommitted changes will be UNRECOVERABLE. Restore anyway, without a safety checkpoint?`,
+	if (!safetySha) {
+		ctx.ui.notify(
+			"Rewind aborted: could not checkpoint the current working tree. Files were left untouched.",
+			"error",
 		);
-		if (!proceed) {
-			ctx.ui.notify("Rewind aborted: safety checkpoint failed, current changes left untouched.", "error");
-			return { restored: false };
-		}
+		return { restored: false };
 	}
 
 	const agentCreated = agentCreatedFiles(ctx.sessionManager.getEntries());
+	const added = await addedFiles(ctx.cwd, pi.exec, targetSha, safetySha);
+	if (!added) {
+		ctx.ui.notify("Rewind aborted: could not determine which files would be deleted.", "error");
+		return { restored: false };
+	}
+	const remove = added.filter((path) => agentCreated.has(path));
+	if (preview !== undefined || remove.length > 0) {
+		const deletionList = remove.map((path) => JSON.stringify(path)).join("\n");
+		const proceed = await ctx.ui.confirm(
+			"Rewind",
+			[
+				intro,
+				preview,
+				remove.length > 0 ? `Files to delete\n${deletionList}` : undefined,
+				"You can undo this with /rewind. Continue?",
+			]
+				.filter(Boolean)
+				.join("\n\n"),
+		);
+		if (!proceed) return { restored: false };
+	}
+
+	const safety = { sha: safetySha, turnEntryId: ctx.sessionManager.getLeafEntry()?.id ?? "", subject: safetySubject };
+	pi.appendEntry(CHECKPOINT_CUSTOM_TYPE, safety);
 	const restored = await restoreCheckpoint(ctx.cwd, pi.exec, targetSha, safetySha, agentCreated);
 	if (restored) {
 		ctx.ui.notify("Working tree restored to checkpoint.", "info");
 		return { restored: true, safety };
 	}
-	const recovery = safetySha
-		? ` Your pre-rewind state is checkpointed at ${safetySha.slice(0, 7)} — run /rewind to return to it.`
-		: "";
 	ctx.ui.notify(
-		`Failed to restore checkpoint; the working tree may be in a partially-applied state.${recovery}`,
+		`Could not restore checkpoint. To recover the pre-rewind files at ${safetySha.slice(0, 7)}, run /rewind.`,
 		"error",
 	);
 	return { restored: false };
