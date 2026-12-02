@@ -610,13 +610,13 @@ reopened in another pane before then, in which case the run follows it there. An
 shows its latest conversation and asks for an instruction, and Esc only looks. A working run takes the instruction at
 its next safe point, a finished one resumes with it, and the orchestrator is told without starting its turn.
 
-RPC runs relay approval prompts, such as network access and Integration of protected paths, to
-the user's session. A nested prompt shows its run path, for example `reviewer ← fixer ← you`.
+RPC runs relay approvals, menus, confirmations, and extension input and editor prompts to
+the user's session. Each extension prompt shows its run path, for example `reviewer ← fixer ← you`.
 For a confirmation shown there, **Yes** covers the same action and target across the entire tree
 until a reload. A menu choice applies to the request that opened the menu. A pane run asks in its
 own pane. If nobody can answer an approval prompt and no prior approval applies, the request is blocked.
-An RPC run relays menus and confirmations only. It cancels a question that asks you to type text, such
-as an extension's input or editor prompt, so give such work to a pane run.
+An input or editor prompt closes when the run stops or the question expires. The relay removes its
+request and reply files when the question ends.
 
 A worktree with changes stays until you remove it with `/clean-workspace <name or run ID>`.
 The command checks the whole subtree before removing any worktrees and asks before removing changed

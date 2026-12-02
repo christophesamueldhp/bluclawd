@@ -19,13 +19,16 @@ import {
 import {
 	APPROVAL_CHECK_MS,
 	dialogAnswer,
+	isTypedRunQuestion,
 	ORCHESTRATOR_ABSENT_AFTER_MS,
+	type RunApprovalRequest,
 	type RunQuestionAnswer,
 	runApprovalAnswer,
 	runApprovalSeenAt,
 	runDialogAsked,
 	storeRunApprovalRequest,
 	withdrawRunApproval,
+	withdrawRunTextQuestions,
 } from "./run-approvals.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
 import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-reaper.ts";
@@ -279,6 +282,7 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 		env: childEnv(process.env, runDir, spec),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
+	child.stdin?.on("error", () => {});
 	const processes = generationProcesses(runDir, spec.generation, child);
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 		child.on("exit", (code, signal) => resolve({ code, signal }));
@@ -291,26 +295,41 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 	seat.save({ childPid: child.pid });
 	diag(spec.agentDir, "host.spawned", { run: basename(runDir), child: child.pid });
 
-	const approvals = new Map<string, number>();
+	const approvals = new Map<string, { request: RunApprovalRequest; asked: number }>();
+	let dialogsClosed = false;
 	const answerDialog = (id: string, answer: RunQuestionAnswer | undefined) => {
+		const pending = approvals.get(id);
 		approvals.delete(id);
-		child.stdin?.write(`${JSON.stringify({ type: "extension_ui_response", id, ...dialogAnswer(answer) })}\n`);
+		if (child.stdin?.writable) {
+			child.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id, ...dialogAnswer(answer) })}\n`);
+		}
+		if (pending && (answer === "blocked" || isTypedRunQuestion(pending.request))) {
+			withdrawRunApproval(runDir, spec.generation, pending.request);
+		}
 	};
 	const checkApprovals = () => {
-		for (const [id, asked] of approvals) {
+		for (const [id, { request, asked }] of approvals) {
+			const now = Date.now();
+			if (request.kind === "input" && request.timeout && now - asked >= request.timeout) {
+				answerDialog(id, "blocked");
+				continue;
+			}
 			const answer = runApprovalAnswer(runDir, spec.generation, id);
 			if (answer) answerDialog(id, answer);
 			else if (
-				Date.now() - Math.max(asked, runApprovalSeenAt(runDir, spec.generation, id)) >
+				now - Math.max(asked, runApprovalSeenAt(runDir, spec.generation, id)) >
 				ORCHESTRATOR_ABSENT_AFTER_MS
 			) {
-				withdrawRunApproval(runDir, spec.generation, id);
 				answerDialog(id, "blocked");
 			}
 		}
 	};
 	const withdrawApprovals = () => {
-		for (const id of approvals.keys()) withdrawRunApproval(runDir, spec.generation, id);
+		dialogsClosed = true;
+		for (const [id, { request }] of approvals) {
+			if (isTypedRunQuestion(request)) answerDialog(id, "blocked");
+			else withdrawRunApproval(runDir, spec.generation, request);
+		}
 		approvals.clear();
 	};
 	const watching = setInterval(checkApprovals, APPROVAL_CHECK_MS);
@@ -389,16 +408,11 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 			typeof event.id === "string" &&
 			DIALOGS.includes(String(event.method))
 		) {
-			const ask = !stopped
-				? runDialogAsked({
-						method: event.method,
-						title: event.title,
-						options: event.options,
-						message: event.message,
-					})
-				: undefined;
-			if (ask && storeRunApprovalRequest(runDir, spec.generation, { id: event.id, ...ask })) {
-				approvals.set(event.id, Date.now());
+			const asked = Date.now();
+			const ask = dialogsClosed ? undefined : runDialogAsked(event);
+			const request = ask && { ...ask, id: event.id };
+			if (request && storeRunApprovalRequest(runDir, spec.generation, request)) {
+				approvals.set(request.id, { request, asked });
 			} else answerDialog(event.id, undefined);
 		}
 	});
@@ -413,6 +427,7 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 	await processes.capture();
 	child.stdin?.end();
 	const exit = await exited;
+	withdrawRunTextQuestions(runDir, spec.generation);
 	await processes.reap();
 	seat.save({ exit });
 }

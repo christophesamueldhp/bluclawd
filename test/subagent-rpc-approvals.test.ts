@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -104,6 +104,98 @@ describe.skipIf(!hasTmux)("an approval an RPC run needs", () => {
 		real.tmux.sendKeys(root, ["Down", "Down", "Enter"]);
 		const [, read] = await real.waitForRequests("asked", 2);
 		expect(lastToolResult(read)).toContain("TERN");
+	});
+
+	it("returns edited text and relays an editor cancellation", { timeout: piStartsTimeout(2) }, async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		const path = "notes.native-editor";
+		writeFileSync(join(real.cwd, path), "Read after editing.");
+		real.script("main", [launch("editor"), { text: "Waiting." }, { text: "Done." }]);
+		const read = { tool: "read", args: { path } };
+		real.script("editor", [read, { ...read, expectError: true }, { text: "Finished." }]);
+		const root = real.start(["--", "delegate"]);
+		const screen = () => real.tmux.capture(root, 80).join("\n");
+		await real.waitForRequests("editor", 1);
+		await waitFor(() => {
+			expect(screen()).toContain("editor ← you");
+			expect(screen()).toContain("Edit the read code");
+			expect(screen()).toMatch(/First line.*\n.*Second line/);
+		});
+		real.tmux.sendKeys(root, ["End", "!", "Enter"]);
+		const [, edited] = await real.waitForRequests("editor", 2);
+		expect(lastToolResult(edited)).toBe("Read after editing.");
+		await waitFor(() => expect(screen()).toContain("Edit the read code"));
+		real.tmux.sendKeys(root, ["Escape"]);
+		const [, , cancelled] = await real.waitForRequests("editor", 3);
+		expect(lastToolResult(cancelled)).toBe("The editor was cancelled.");
+		expect(screen()).not.toContain("Edit the read code");
+		const files = readdirSync(join(runDirOf(real.agentDir, "editor"), "approvals", "0"));
+		expect(files.filter((file) => /\.(json|answer)(\.|$)/.test(file))).toEqual([]);
+	});
+
+	it(
+		"withdraws an editor when its run stops and shows the next question",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			const stop = join(real.cwd, "stop.go");
+			writeFileSync(join(real.cwd, "notes.native-choice"), "Read after stop.");
+			real.script("main", [
+				launch("editor"),
+				{ tool: "subagent_stop", args: { agent: "editor" }, until: stop },
+				launch("reader"),
+				{ text: "Waiting." },
+				{ text: "Done." },
+			]);
+			real.script("editor", [
+				{ tool: "read", args: { path: "notes.native-editor" }, expectError: true },
+				{ text: "Finished." },
+			]);
+			real.script("reader", [{ tool: "read", args: { path: "notes.native-choice" } }, { text: "Finished." }]);
+			const root = real.start(["--", "delegate"]);
+			const screen = () => real.tmux.capture(root, 80).join("\n");
+			await real.waitForRequests("editor", 1);
+			await waitFor(() => expect(screen()).toContain("Edit the read code"));
+			writeFileSync(stop, "");
+			await real.waitForRequests("reader", 1);
+			await waitFor(() => expect(screen()).toContain("Choose whether to read"));
+			expect(screen()).not.toContain("Edit the read code");
+			expect(screen()).not.toContain("Second line");
+			real.tmux.sendKeys(root, ["Enter"]);
+			const [, read] = await real.waitForRequests("reader", 2);
+			expect(lastToolResult(read)).toBe("Read after stop.");
+			const files = readdirSync(join(runDirOf(real.agentDir, "editor"), "approvals", "0"));
+			expect(files.filter((file) => /\.(json|answer)(\.|$)/.test(file))).toEqual([]);
+		},
+	);
+
+	it("withdraws an expired input while the run asks its next question", { timeout: piStartsTimeout(2) }, async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		writeFileSync(join(real.cwd, "notes.native-choice"), "Read after timeout.");
+		real.script("main", [launch("timed"), { text: "Waiting." }, { text: "Done." }]);
+		real.script("timed", [
+			{ tool: "read", args: { path: "notes.native-timeout" }, expectError: true },
+			{ tool: "read", args: { path: "notes.native-choice" } },
+			{ text: "Finished." },
+		]);
+		const root = real.start(["--", "delegate"]);
+		const screen = () => real.tmux.capture(root, 80).join("\n");
+		const [, cancelled] = await real.waitForRequests("timed", 2);
+		expect(lastToolResult(cancelled)).toBe("The input was cancelled.");
+		await waitFor(() => expect(screen()).toContain("Choose whether to read"));
+		expect(screen()).not.toContain("Type before it expires");
+		const approvalDir = join(runDirOf(real.agentDir, "timed"), "approvals", "0");
+		const files = readdirSync(approvalDir);
+		expect(files.filter((file) => file.endsWith(".withdrawn"))).toHaveLength(1);
+		const requests = files.filter((file) => file.endsWith(".json"));
+		expect(requests.map((name) => readJson(join(approvalDir, name)).kind)).toEqual(["selection"]);
+		expect(files.some((file) => /\.answer(\.|$)/.test(file))).toBe(false);
+		real.tmux.sendKeys(root, ["Enter"]);
+		const [, , read] = await real.waitForRequests("timed", 3);
+		expect(lastToolResult(read)).toBe("Read after timeout.");
 	});
 
 	it(

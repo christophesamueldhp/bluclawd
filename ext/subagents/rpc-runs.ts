@@ -52,6 +52,7 @@ import {
 	type RunApprovalRequest,
 	type RunQuestionAnswer,
 	runApprovalWithdrawn,
+	withdrawRunTextQuestions,
 } from "./run-approvals.ts";
 import { checksLines, generationEvidence, sessionFileEntries } from "./run-evidence.ts";
 import {
@@ -608,23 +609,23 @@ export async function executeRpcRun(
 	const gone = (found?.at === "ended" || found?.at === "lost") && found.gone === true;
 	const ended = (state: GenerationState) => gone || state.at === "ended" || state.at === "lost";
 	const stored = (state: GenerationState) => ("hostPid" in state ? state : undefined);
-	const asked = new Map<string, AbortController>();
+	const asked = new Map<string, { request: RunApprovalRequest; pending: AbortController }>();
 	const approvals = () => {
 		for (const request of openRunApprovalRequests(launch.runDir, record.generation)) {
 			markRunApprovalSeen(launch.runDir, record.generation, request.id);
 			if (asked.has(request.id)) continue;
 			const pending = new AbortController();
-			asked.set(request.id, pending);
+			asked.set(request.id, { request, pending });
 			void deps
 				.approve(request, pending.signal)
 				.catch((): RunQuestionAnswer => "blocked")
 				.then((answer) => {
 					if (pending.signal.aborted) return;
 					asked.delete(request.id);
-					answerRunApproval(launch.runDir, record.generation, request.id, answer);
+					answerRunApproval(launch.runDir, record.generation, request, answer);
 				});
 		}
-		for (const [id, pending] of asked) {
+		for (const [id, { pending }] of asked) {
 			if (!runApprovalWithdrawn(launch.runDir, record.generation, id)) continue;
 			asked.delete(id);
 			pending.abort();
@@ -647,9 +648,10 @@ export async function executeRpcRun(
 		},
 		AbortSignal.any([signal, deps.handOff]),
 	);
-	for (const [id, pending] of asked) {
+	for (const { request, pending } of asked.values()) {
 		pending.abort();
-		if (!signal.aborted && !deps.handOff.aborted) answerRunApproval(launch.runDir, record.generation, id, "blocked");
+		if (!signal.aborted && !deps.handOff.aborted)
+			answerRunApproval(launch.runDir, record.generation, request, "blocked");
 	}
 	if (deps.handOff.aborted) return handedOff();
 	const last = now();
@@ -660,6 +662,7 @@ export async function executeRpcRun(
 	const terminated = gone
 		? !contained || (await endRunProcesses(contained))
 		: await endHostGroup(hostPid, contained, () => sawUncertainCleanup() && now().at === "ended");
+	if (terminated) withdrawRunTextQuestions(launch.runDir, record.generation);
 	if (deps.handOff.aborted) return handedOff();
 	const childSession = spec.orchestrates ? nestedSessionId(launch.runDir, record.generation) : undefined;
 	if (childSession && !(await stopNestedRuns(launch.agentDir, childSession))) {

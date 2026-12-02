@@ -1,4 +1,11 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionUIContext,
+	getSelectListTheme,
+	keyHint,
+} from "@earendil-works/pi-coding-agent";
+import { Container, Editor, Text } from "@earendil-works/pi-tui";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { hostAllowed } from "../sandbox/runtime.ts";
 import { createRunAddressing } from "./addressing.ts";
@@ -63,6 +70,60 @@ export interface GenerationDeps {
 	relayQuestion?: RelayRunQuestion;
 }
 
+function editRunReply(
+	ui: ExtensionUIContext,
+	title: string,
+	prefill: string | undefined,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	return ui.custom<string | undefined>(
+		(tui, theme, keys, done) => {
+			const editor = new Editor(tui, {
+				borderColor: (text) => theme.fg("accent", text),
+				selectList: getSelectListTheme(),
+			});
+			editor.setText(prefill ?? "");
+			const finish = (value?: string) => {
+				signal.removeEventListener("abort", cancel);
+				done(value);
+			};
+			const cancel = () => finish();
+			editor.onSubmit = finish;
+			const dialog = new Container();
+			dialog.addChild(new Text(theme.fg("accent", title), 1, 0));
+			dialog.addChild(editor);
+			dialog.addChild(
+				new Text(
+					[
+						keyHint("tui.input.submit", "submit"),
+						keyHint("tui.input.newLine", "newline"),
+						keyHint("tui.select.cancel", "cancel"),
+					].join("  "),
+					1,
+					0,
+				),
+			);
+			signal.addEventListener("abort", cancel, { once: true });
+			if (signal.aborted) cancel();
+			return {
+				get focused() {
+					return editor.focused;
+				},
+				set focused(value) {
+					editor.focused = value;
+				},
+				render: (width) => dialog.render(width),
+				invalidate: () => dialog.invalidate(),
+				handleInput: (data) => {
+					if (keys.matches(data, "tui.select.cancel")) cancel();
+					else editor.handleInput(data);
+				},
+			};
+		},
+		{ blocked: { kind: "question", message: title } },
+	);
+}
+
 const noticeOf = (
 	agentDir: string,
 	record: Readonly<SubagentRunRecord>,
@@ -103,6 +164,15 @@ export function createGenerations(deps: GenerationDeps) {
 			if (signal.aborted || !deps.scope.inScope(record)) return "blocked";
 			const ctx = deps.scope.context();
 			const runPath = [...path, "you"].join(" ← ");
+			if (request.kind === "input" || request.kind === "editor") {
+				if (!ctx?.hasUI) return "blocked";
+				const title = `Subagent ${runPath}\n${request.title}`;
+				const value =
+					request.kind === "input"
+						? await ctx.ui.input(title, request.placeholder, { signal })
+						: await editRunReply(ctx.ui, title, request.prefill, signal);
+				return signal.aborted || !deps.scope.inScope(record) || value === undefined ? "blocked" : { value };
+			}
 			if (request.kind === "confirmation") {
 				if (!ctx?.hasUI) return "blocked";
 				const confirmed = await ctx.ui.confirm(`Subagent ${runPath}\n${request.title}`, request.message, {

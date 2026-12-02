@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionUIContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
@@ -24,7 +24,18 @@ const selection = Type.Object({
 	options: Type.Array(Type.String(), { minItems: 1 }),
 });
 const confirmation = Type.Object({ kind: Type.Literal("confirmation"), title: Type.String(), message: Type.String() });
-const question = Type.Union([approval, selection, confirmation]);
+const input = Type.Object({
+	kind: Type.Literal("input"),
+	title: Type.String(),
+	placeholder: Type.Optional(Type.String()),
+	timeout: Type.Optional(Type.Number()),
+});
+const editor = Type.Object({
+	kind: Type.Literal("editor"),
+	title: Type.String(),
+	prefill: Type.Optional(Type.String()),
+});
+const question = Type.Union([approval, selection, confirmation, input, editor]);
 const storedRequest = Type.Intersect([
 	question,
 	Type.Object({ id: Type.String(), path: Type.Optional(Type.Array(Type.String())) }),
@@ -33,6 +44,8 @@ const storedRequest = Type.Intersect([
 type RunApprovalAsk = Static<typeof approval>;
 type RunQuestion = Static<typeof question>;
 export type RunApprovalRequest = Static<typeof storedRequest>;
+export const isTypedRunQuestion = (question: Pick<RunQuestion, "kind">) =>
+	question.kind === "input" || question.kind === "editor";
 
 export const NETWORK_ACCESS = "network access to";
 export const APPROVAL_CHECK_MS = 50;
@@ -99,15 +112,18 @@ export async function askRunApproval(
 	};
 }
 
-export function runDialogAsked(event: {
-	method: unknown;
-	title: unknown;
-	options: unknown;
-	message: unknown;
-}): RunQuestion | undefined {
+export function runDialogAsked(event: Record<string, unknown>): RunQuestion | undefined {
 	const { method, title, options, message } = event;
 	if (typeof title !== "string") return undefined;
 	if (method === "confirm" && typeof message === "string") return { kind: "confirmation", title, message };
+	if (method === "input") {
+		const prompt = { kind: "input", title, placeholder: event.placeholder, timeout: event.timeout };
+		return Value.Check(input, prompt) ? prompt : undefined;
+	}
+	if (method === "editor") {
+		const prompt = { kind: "editor", title, prefill: event.prefill };
+		return Value.Check(editor, prompt) ? prompt : undefined;
+	}
 	if (method !== "select") return undefined;
 	if (!title.startsWith(TITLE_PREFIX)) {
 		const prompt = { kind: "selection", title, options };
@@ -139,7 +155,7 @@ export function storeRunApprovalRequest(runDir: string, generation: number, requ
 	return true;
 }
 
-export function openRunApprovalRequests(runDir: string, generation: number): RunApprovalRequest[] {
+function readRunApprovalRequests(runDir: string, generation: number, openOnly: boolean): RunApprovalRequest[] {
 	let files: string[];
 	try {
 		files = readdirSync(dir(runDir, generation));
@@ -148,7 +164,8 @@ export function openRunApprovalRequests(runDir: string, generation: number): Run
 	}
 	return files.flatMap((name) => {
 		const id = name.endsWith(".json") ? name.slice(0, -".json".length) : undefined;
-		if (!id || !isSafeFileName(id) || files.includes(`${id}.answer`) || files.includes(`${id}.withdrawn`)) return [];
+		if (!id || !isSafeFileName(id)) return [];
+		if (openOnly && (files.includes(`${id}.answer`) || files.includes(`${id}.withdrawn`))) return [];
 		try {
 			const request: unknown = JSON.parse(readFileSync(join(dir(runDir, generation), name), "utf8"));
 			return Value.Check(storedRequest, request) && request.id === id ? [request] : [];
@@ -157,6 +174,9 @@ export function openRunApprovalRequests(runDir: string, generation: number): Run
 		}
 	});
 }
+
+export const openRunApprovalRequests = (runDir: string, generation: number) =>
+	readRunApprovalRequests(runDir, generation, true);
 
 export const markRunApprovalSeen = (runDir: string, generation: number, id: string) =>
 	writeAtomicPrivateFile(file(runDir, generation, id, "seen"), "");
@@ -169,11 +189,18 @@ export function runApprovalSeenAt(runDir: string, generation: number, id: string
 	}
 }
 
-export const answerRunApproval = (runDir: string, generation: number, id: string, answer: RunQuestionAnswer) =>
-	writeAtomicPrivateFile(
-		file(runDir, generation, id, "answer"),
-		typeof answer === "string" ? answer : JSON.stringify(answer),
-	);
+export function answerRunApproval(
+	runDir: string,
+	generation: number,
+	request: RunApprovalRequest,
+	answer: RunQuestionAnswer,
+): void {
+	const { id } = request;
+	if (runApprovalWithdrawn(runDir, generation, id)) return;
+	const reply = file(runDir, generation, id, "answer");
+	writeAtomicPrivateFile(reply, typeof answer === "string" ? answer : JSON.stringify(answer));
+	if (isTypedRunQuestion(request) && runApprovalWithdrawn(runDir, generation, id)) rmSync(reply, { force: true });
+}
 
 export function runApprovalAnswer(runDir: string, generation: number, id: string): RunQuestionAnswer | undefined {
 	try {
@@ -186,8 +213,24 @@ export function runApprovalAnswer(runDir: string, generation: number, id: string
 	}
 }
 
-export const withdrawRunApproval = (runDir: string, generation: number, id: string) =>
+export function withdrawRunApproval(
+	runDir: string,
+	generation: number,
+	request: Pick<RunApprovalRequest, "id" | "kind">,
+): void {
+	const { id } = request;
 	writeAtomicPrivateFile(file(runDir, generation, id, "withdrawn"), "");
+	if (isTypedRunQuestion(request)) {
+		rmSync(file(runDir, generation, id, "answer"), { force: true });
+		rmSync(file(runDir, generation, id, "json"), { force: true });
+	}
+}
+
+export function withdrawRunTextQuestions(runDir: string, generation: number): void {
+	for (const request of readRunApprovalRequests(runDir, generation, false)) {
+		if (isTypedRunQuestion(request)) withdrawRunApproval(runDir, generation, request);
+	}
+}
 
 export const runApprovalWithdrawn = (runDir: string, generation: number, id: string) =>
 	existsSync(file(runDir, generation, id, "withdrawn"));
@@ -205,7 +248,8 @@ export async function relayRunQuestion(
 	const { runDir, generation } = location;
 	const id = randomUUID();
 	const asked = Date.now();
-	storeRunApprovalRequest(runDir, generation, { ...question, id });
+	const request = { ...question, id };
+	storeRunApprovalRequest(runDir, generation, request);
 	try {
 		while (!signal.aborted) {
 			const answer = runApprovalAnswer(runDir, generation, id);
@@ -216,6 +260,6 @@ export async function relayRunQuestion(
 		}
 		return "blocked";
 	} finally {
-		withdrawRunApproval(runDir, generation, id);
+		withdrawRunApproval(runDir, generation, request);
 	}
 }

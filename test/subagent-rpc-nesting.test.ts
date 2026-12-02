@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -138,6 +138,41 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 					.map(({ text }) => text),
 			).toEqual(["Quartz.", "Amber."]);
 			await pi.waitForRequests("main", 2);
+		},
+	);
+
+	it(
+		"relays typed input from a nested RPC run and removes the relay files",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, APPROVAL_GATE].join(":"));
+			const pi = await startRealPi();
+			real = pi;
+			writeFileSync(join(pi.cwd, "first.native-input"), "Read after input.");
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate." } },
+				{ text: "Received the Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "reader", task: "Read the file." } },
+				{ text: "The reader finished." },
+			]);
+			pi.script("reader", [{ tool: "read", args: { path: "first.native-input" } }, { text: "Finished." }]);
+			const root = pi.start(["--", "delegate"]);
+			await pi.waitForRequests("reader", 1);
+			await waitFor(() => {
+				const screen = pi.tmux.capture(root, 100).join("\n");
+				expect(screen).toContain("reader ← lead ← you");
+				expect(screen).toContain("Type the read code");
+				expect(screen).toContain("Read code");
+			});
+			pi.tmux.sendKeys(root, ["quartz", "Enter"]);
+			const [, result] = await pi.waitForRequests("reader", 2);
+			expect(conversation(result).find(({ role }) => role === "toolResult")?.text).toBe("Read after input.");
+			for (const name of ["reader", "lead"]) {
+				const files = readdirSync(join(runDirOf(pi.agentDir, name), "approvals", "0"));
+				expect(files.filter((file) => /\.(json|answer)(\.|$)/.test(file))).toEqual([]);
+			}
 		},
 	);
 
