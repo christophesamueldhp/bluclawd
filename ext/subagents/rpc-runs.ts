@@ -684,7 +684,7 @@ export async function executeRpcRun(
 	const workspaceLines = evidence.workspace?.lines ?? [];
 	const workspaceNote = workspaceLines.length ? `\n${workspaceLines.join("\n")}` : "";
 	const confirmedReport = state?.reportSeq === undefined ? undefined : evidence.report;
-	if (cleanupUncertain && (signal.aborted || !exited || !terminated || (!confirmedReport && !exited.idle))) {
+	if (cleanupUncertain && (signal.aborted || !exited || (!confirmedReport && !exited.idle))) {
 		sealRunInbox(launch.runDir, record.generation);
 		return {
 			status: signal.aborted ? "cancelled" : "failed",
@@ -694,7 +694,7 @@ export async function executeRpcRun(
 			transcriptPath: state?.sessionFile,
 		};
 	}
-	if (!terminated) {
+	if (!terminated && !cleanupUncertain) {
 		sealRunInbox(launch.runDir, record.generation);
 		return {
 			status: "failed",

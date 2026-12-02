@@ -102,7 +102,7 @@ async function stopNestedRun(agentDir: string, run: SubagentRunRecord, visited: 
 	const descendantsStopped = childSession === undefined || (await stopNestedRuns(agentDir, childSession, visited));
 	if ((!stopped && !uncertain) || !descendantsStopped) return false;
 	const current = readPersistedRunRecord(agentDir, parentSessionId, runId);
-	if (!current || current.generation !== generation || isTerminalSubagentStatus(current.status)) return !uncertain;
+	if (!current || current.generation !== generation || isTerminalSubagentStatus(current.status)) return stopped;
 	const claim = readRunReports(runDir, 0)
 		.filter((report) => report.generation === generation)
 		.at(-1);
@@ -118,5 +118,5 @@ async function stopNestedRun(agentDir: string, run: SubagentRunRecord, visited: 
 	};
 	const report = writeFullSubagentReport(agentDir, ended, buildSubagentResultEnvelope(ended).fullReportText);
 	if (report.ok) ended.reportPath = report.reportPath;
-	return writePersistedRunRecord(agentDir, ended).ok && !uncertain;
+	return writePersistedRunRecord(agentDir, ended).ok && stopped;
 }

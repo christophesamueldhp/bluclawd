@@ -165,6 +165,8 @@ it("ends an unconfined Bash job in its own process group", async () => {
 
 it("reports uncertainty when an unconfined Bash job survives SIGKILL", async () => {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-survivor-")));
+	const pidFile = join(dir, "job.pid");
+	const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
 	const uncertain = vi.fn();
 	const shell = createRunShell(
 		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
@@ -175,24 +177,21 @@ it("reports uncertainty when an unconfined Bash job survives SIGKILL", async () 
 			processCleanupUncertain: uncertain,
 		},
 	);
-	let output = "";
 	const kill = process.kill;
 	const intercepted = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
-		const pid = Number(output.trim());
-		return signal === "SIGKILL" && Math.abs(target) === pid ? true : kill(target, signal);
+		return signal === "SIGKILL" && Math.abs(target) === pid() ? true : kill(target, signal);
 	});
 	try {
-		await shell.exec(`set -m; sleep ${(4 * readinessMs) / 1000} >/dev/null 2>&1 & echo $!`, dir, {
-			onData: (data) => {
-				output += data.toString();
-			},
+		await shell.exec(`set -m; sleep ${(4 * readinessMs) / 1000} >/dev/null 2>&1 & echo $! > ${quote(pidFile)}`, dir, {
+			onData: () => {},
 		});
-		expect(processAlive(Number(output.trim()))).toBe(true);
+		expect(pid()).toBeGreaterThan(1);
+		expect(processAlive(pid())).toBe(true);
 		expect(uncertain).toHaveBeenCalledOnce();
 	} finally {
 		intercepted.mockRestore();
-		const pid = Number(output.trim());
-		if (pid > 1 && processAlive(pid)) process.kill(pid, "SIGKILL");
+		const child = pid();
+		if (child > 1 && processAlive(child)) process.kill(child, "SIGKILL");
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
