@@ -94,6 +94,7 @@ export interface SubagentExtensionOptions {
 	batchWindowMs?: number;
 	now?: () => number;
 	runPolicy?: () => RunPolicy | undefined;
+	relayQuestion?: Parameters<typeof createGenerations>[0]["relayQuestion"];
 }
 
 function buildBaseSubagentDescription(catalog?: AgentDefinitionCatalog, oneShot = false): string {
@@ -344,6 +345,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				send: (to, message) => new OrchestratorClient().send(to, message),
 				handOff: handOff.signal,
 				slots,
+				relayQuestion: options.relayQuestion,
 			});
 
 		const admission = createRunAdmission({

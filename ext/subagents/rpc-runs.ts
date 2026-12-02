@@ -36,8 +36,8 @@ import {
 	answerRunApproval,
 	markRunApprovalSeen,
 	openRunApprovalRequests,
-	type RunApprovalAnswer,
 	type RunApprovalRequest,
+	type RunQuestionAnswer,
 	runApprovalWithdrawn,
 } from "./run-approvals.ts";
 import { checksLines, generationEvidence, sessionFileEntries } from "./run-evidence.ts";
@@ -391,7 +391,7 @@ export interface RpcRunDeps {
 	handOff: AbortSignal;
 	relay(message: RunOutboxMessage): HeldForGood;
 	typed(text: string): void;
-	approve(request: RunApprovalRequest, signal: AbortSignal): Promise<RunApprovalAnswer>;
+	approve(request: RunApprovalRequest, signal: AbortSignal): Promise<RunQuestionAnswer>;
 }
 
 const untakenText = (count: number, runDir: string, generation: number) =>
@@ -548,7 +548,7 @@ export async function executeRpcRun(
 			asked.set(request.id, pending);
 			void deps
 				.approve(request, pending.signal)
-				.catch((): RunApprovalAnswer => "blocked")
+				.catch((): RunQuestionAnswer => "blocked")
 				.then((answer) => {
 					if (pending.signal.aborted) return;
 					asked.delete(request.id);
