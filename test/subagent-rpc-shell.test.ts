@@ -792,8 +792,13 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 					tool: "subagent",
 					args: { agent: "general-purpose", name, task: `Run ${name}.` },
 				});
-				const fetch = { tool: "bash", args: { command: `curl --noproxy '' -fsS --max-time 30 http://${target}/` } };
-				real.script("main", [launch("fixer"), ...(runsInPanes ? [] : [launch("second")]), { text: "Done." }]);
+				const fetch = {
+					tool: "bash",
+					args: {
+						command: `curl --noproxy '' -fsS --max-time ${Math.ceil((2 * readinessMs) / 1000)} http://${target}/`,
+					},
+				};
+				real.script("main", [launch("fixer"), launch("second"), { text: "Done." }]);
 				real.script("fixer", [launch("reviewer"), { text: "Reviewed." }]);
 				real.script("reviewer", [fetch, { text: "Fetched." }]);
 				real.script("second", [fetch, { text: "Fetched with the shared approval." }]);
@@ -813,10 +818,8 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 				real.tmux.sendKeys(asking, ["Enter"]);
 				const [, fetched] = await real.waitForRequests("reviewer", 2);
 				expect(toolResults(fetched).at(-1)).toBe("LOCAL RESPONSE");
-				if (!runsInPanes) {
-					const [, again] = await real.waitForRequests("second", 2);
-					expect(toolResults(again).at(-1)).toBe("LOCAL RESPONSE");
-				}
+				const [, again] = await real.waitForRequests("second", 2);
+				expect(toolResults(again).at(-1)).toBe("LOCAL RESPONSE");
 			} finally {
 				await new Promise<void>((resolve) => server.close(() => resolve()));
 			}

@@ -7,7 +7,7 @@ import { generationSlot } from "./generation-slot.ts";
 import { claimGeneration, type HostSeat } from "./generation-state.ts";
 import { NESTED_WORK_EVENT } from "./nested-runtime.ts";
 import { noteRunError, ORCHESTRATOR_ABSENT_AFTER_MS, PANE_ENDED } from "./rpc-host.ts";
-import { paneApprovalsUnanswerable } from "./run-approvals.ts";
+import { paneApprovalCache, paneApprovalsUnanswerable, relayRunQuestion } from "./run-approvals.ts";
 import { bestEffort, tryTmux } from "./runs.ts";
 
 const SHOWN_CHECK_MS = 500;
@@ -45,6 +45,9 @@ export default function paneChild(pi: ExtensionAPI): void {
 	const pane = seat.spec.pane;
 	if (!pane) return;
 	const { spec } = seat;
+	paneApprovalCache.set((question, signal) =>
+		relayRunQuestion({ runDir, generation: spec.generation }, question, signal),
+	);
 	const slot = generationSlot();
 	let awaiting = false;
 	const socket = process.env.TMUX?.split(",")[0];
