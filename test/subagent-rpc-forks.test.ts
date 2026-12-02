@@ -1,11 +1,20 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { storeLaunch } from "../ext/subagents/generation-state.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
-import { conversation, FAUX, FAUX_ANTHROPIC, hasTmux, type RealPi, startRealPi, toolNames } from "./helpers/real-pi.ts";
+import {
+	conversation,
+	FAUX,
+	FAUX_ANTHROPIC,
+	fixturePiCli,
+	hasTmux,
+	type RealPi,
+	startRealPi,
+	toolNames,
+} from "./helpers/real-pi.ts";
 import { runNamed } from "./helpers/run-files.ts";
 import { piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
@@ -49,12 +58,18 @@ describe.skipIf(!hasTmux)("forked runs", () => {
 	);
 
 	it.each([false, true])(
-		"keeps the Anthropic prefix in a worktree with panes=%s",
+		"keeps the Anthropic prefix when the daemon started with another pi, with panes=%s",
 		{ timeout: piStartsTimeout(2) },
 		async (runsInPanes) => {
 			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX_ANTHROPIC);
-			const pi = await startRealPi({ fauxAnthropic: true, runsInPanes });
+			const pi = await startRealPi({
+				fauxAnthropic: true,
+				runsInPanes,
+				daemonPiRoot: (base) => dirname(fixturePiCli(join(base, "daemon-pi"), "0.0.0")),
+			});
 			real = pi;
+			const daemon = await pi.client.getDaemonInfo();
+			expect(daemon.buildId).toContain("daemon-pi");
 			writeFileSync(join(pi.cwd, "fixture.txt"), "Tool result in the cached prefix.");
 			execFileSync("git", ["init", "-q"], { cwd: pi.cwd });
 			execFileSync(
@@ -81,6 +96,7 @@ describe.skipIf(!hasTmux)("forked runs", () => {
 			pi.script("followup", [{ text: "Confirmed." }]);
 			pi.start(["--", "Read the evidence and delegate a follow-up."]);
 			const [, prefix, report] = await pi.waitForRequests("main", 3);
+			expect((await pi.client.getDaemonInfo()).pid).toBe(daemon.pid);
 			expect(conversation(report).at(-1)?.text).toContain("Confirmed.");
 			const [fork] = pi.requests("followup");
 			expect(fork).toMatchObject({ provider: "anthropic", piVersion: prefix.piVersion });

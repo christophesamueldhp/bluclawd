@@ -63,7 +63,7 @@ Removing a run workspace without deleting its transcript or reports. A workspace
 _Avoid_: stop, cancellation, deleting the session
 
 **Generation**:
-One launch or one resume of a run.
+One launch or one Resume of a run. It records the pi installation of the user's session at the root of the tree so recovery can start the same pi.
 _Avoid_: generation for the orchestrator's session being reloaded or replaced
 
 **Pane run**:
@@ -95,7 +95,7 @@ Independent orchestrator sessions the user linked, with `/collaborate` in one of
 _Avoid_: group chat, broadcast, peer discovery
 
 **Resume**:
-Continuing a saved run with an explicit instruction from the orchestrator or the user, as its next generation, with its earlier context. Starting another run with the same role is not a resume.
+Continuing a saved run with an explicit instruction from the orchestrator or the user, using the root session's current pi for the next generation. It keeps any saved conversation. If the earlier generation could not recover because its pi was removed before it started, the instruction begins the conversation.
 _Avoid_: restart, rerun
 
 **Waiting**:

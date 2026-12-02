@@ -497,12 +497,16 @@ The model calls `subagent` in one of three forms.
   Each step names a role or resumes an earlier step.
 
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
-conversation of the session or run that launched it. On Anthropic, matching pi versions use a full
-fork so the first request can reuse the orchestrator's prompt cache. Pi announces the new working
-directory for an isolated run. Other providers, including OpenAI Codex, and mismatched pi versions
-use a stripped fork. It knows less. It receives recent user messages and final replies, up to
-20,000 estimated tokens, with tool calls, tool results, and thinking left out. A forked run can
-launch roles within the depth limit.
+conversation of the session or run that launched it. On Anthropic, a full fork lets the first
+request reuse the orchestrator's prompt cache. Pi announces the new working directory for an
+isolated run. Other providers, including OpenAI Codex, use a stripped fork with recent user
+messages and final replies, up to 20,000 estimated tokens. A forked run can launch roles within the
+depth limit.
+
+Pane and RPC runs use the pi installation of the user's session at the root of their tree. Recovery
+uses the installation saved for that generation. A missing installation ends recovery with
+`pi <version> is gone`. Resume uses the user's session's current pi, and its instruction starts the
+conversation if the earlier generation never reached pi.
 
 A foreground call waits for the Report, and Esc cancels the run; `"background": true` returns at once,
 and the Report arrives as a notice that wakes the orchestrator. Progress a run sends wakes nobody; its

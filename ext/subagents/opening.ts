@@ -7,7 +7,7 @@ import { type RunSlots, runKind } from "./rpc-runs.ts";
 import { type createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import {
 	isLegacyRun,
-	isResumableSubagentStatus,
+	isResumableSubagentRun,
 	isTerminalSubagentStatus,
 	type SubagentRunRecord,
 	type SubagentRunScheduler,
@@ -90,7 +90,7 @@ export function createRunOpening(deps: RunOpeningDeps): (runId: string, owner?: 
 			else await openRpcRun(run, ctx);
 			return;
 		}
-		if (!isResumableSubagentStatus(run.status) || !(await runPane())) return openRpcRun(run, ctx);
+		if (!isResumableSubagentRun(run) || !(await runPane())) return openRpcRun(run, ctx);
 		const key = runQueueKey(run.runId, run.generation + 1);
 		let slot: SlotClaim;
 		try {
