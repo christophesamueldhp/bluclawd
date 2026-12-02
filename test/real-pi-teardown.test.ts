@@ -247,7 +247,7 @@ if (crashReady) {
 				} else {
 					const result = await runTrial({
 						arm: "stock",
-					scenario: { name: "cleanup", files: { "hello.txt": "hi\n" }, prompt: "Say done.", functions: [] },
+						scenario: { name: "cleanup", files: { "hello.txt": "hi\n" }, prompt: "Say done.", functions: [] },
 						model: "faux/faux-1",
 						thinking: "off",
 						providerExtensions: [FAUX],
