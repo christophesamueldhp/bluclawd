@@ -223,6 +223,9 @@ pi's startup details (the `Model scope` line and the `[Context]`, `[Skills]` and
 blocks) and keeps bluclawd's welcome header; `true` would hide the header too. bluclawd does not
 change your settings itself.
 
+Wake-up scheduling, subagent Resume and Integration, and collaborator messages show a one-line
+result summary in the transcript. Ctrl+O toggles the full results with pi's default keybindings.
+
 ### Tools off by default
 
 `monitor`, `schedule_wakeup` and `memory` are off by default. Few sessions call them, and a
