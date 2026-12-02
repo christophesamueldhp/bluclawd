@@ -191,9 +191,9 @@ bluclawd adds these names and behaviours on top of pi's own commands:
 |---|---|
 | `permissions.deny`, Alt+M | deny rules block matching tool calls; the footer shows pi's `defaultProjectTrust` (`⏵⏵ always` / `⏸ ask` / `✕ never`) and Alt+M cycles it; see [Permissions](#permissions) |
 | `/tasks` | background tasks dialog: shells (`run_in_background`, Ctrl+B on the model's running bash, or a foreground command past its `timeout`), monitors, subagents (`subagent` with `background: true`), pending wake-ups (`schedule_wakeup`, `x` cancels one), and the model's bash still running in the foreground once it has run 2s (marked `foreground`; `x` kills it; bluclawd does not list these); running tasks only; Enter shows a task's output tail, `x` stops it and tells the model without starting a turn, and updates wait while the dialog is open. The model's bash is bluclawd's. Its `timeout` is in seconds, as in pi, and is 2 minutes by default. A command still running at its timeout moves to the background instead of being killed, as it does on Ctrl+B after 2s or when you send a message, and the model reads a task's output file with `read`. The footer pill counts the running shells and monitors; ↓ from an empty prompt selects it and Enter opens the dialog. A shell writes its whole output to a file named in its start result and exit notification; `task_stop` stops shells, monitors, and background subagents (`sub_*`), and cancels wake-ups (`w*`). `schedule_wakeup` is for orchestrators only, not runs, and is off by default (see [Tools off by default](#tools-off-by-default)). It schedules a turn of the agent's own from `prompt` plus `delay` in seconds or `at` a local `HH:MM` (its next occurrence), due between 1 minute and 24 hours from now. When it is due, a notice carrying the prompt and due time starts the next turn, after the running one ends. Wake-ups are kept in the session log. They survive a reload and a reopen of the session (`/resume`, or pi started on its file), and one that fell due while the session was closed fires once, late, saying when it was due. Ending the session cancels them: a quit, `/new`, a `/resume` of another session, a fork (the fork gets none), tree navigation, or a stop of its row in agent view. An interactive pi that crashes, or is ended by a signal bluclawd did not send (a closed terminal, a `kill`, a logout), keeps them. The daemon, which scheduling one starts, holds a copy. When one falls due with that pi gone, the daemon reopens the session in agent view's tmux, where it fires, late if the daemon was down. A job notifies the model once when it exits, and once more if it goes quiet for 45s on what reads as an interactive prompt (`(y/n)`, `Press Enter`, …). The `monitor` tool is bluclawd's `Monitor` and is off by default (see [Tools off by default](#tools-off-by-default)). It turns each stdout line of a long-running command, or each frame of a WebSocket (`ws`), into an event that wakes the model. Its stderr goes to the output file. Every monitor expires after `timeout_ms`, 5 minutes by default and at most 30, with one notice so the model can re-arm it |
-| `subagent` tool | model-only delegation (`general-purpose`, `explorer` and `reviewer` bundled, plus custom Markdown definitions in trusted `<cwd>/.pi/agents/*.md` and `~/.pi/agent/agents/*.md`): one run, a `tasks` batch side by side, or a `chain` of steps. Each run is a pi of its own, in a pane you can open from an orchestrator in tmux or else on pi's RPC, with a fresh context and only its role's tools; one that edits works in an isolated Git worktree, which `subagent_integrate` applies to the checkout. It cannot delegate further. It inherits the parent model and thinking level unless the role or the call picks others. A run's process ends once it reports; `subagent_stop` cancels it, `subagent_resume` continues it, and `/clean-workspace` removes a worktree with changes. At most `subagents.maxActive` (4) work at once, the rest queued, never on a turn, tool-call, token, or time limit. A foreground call returns the run's Report; `background: true` returns at once. `/collaborate` links sessions you name. A run's usage is counted in its own session; `/status` shows the runs' total separately (see [Subagents](#subagents)) |
+| `subagent` tool | Model-only delegation to one run, a `tasks` batch, or a `chain` of steps. A run starts fresh with a role or forks its orchestrator's conversation. Each run uses eligible tools from its orchestrator and follows its sandbox at Admission. Runs can delegate up to `subagents.maxDepth` (3 by default). `subagents.maxActive` limits how many runs work at once across the machine (20 by default). See [Subagents](#subagents). |
 | `/rewind` (or Esc twice on an empty prompt, when pi's `doubleEscapeAction` is `"none"`) | bluclawd's rewind, with a file checkpoint per message you send. It lists your prompts newest first with what each changed (`a.ts +3 -1`, `No code changes`, `⚠ No code restore`), then Restore code and conversation / Restore conversation (the prompt returns to the editor) / Restore code / Never mind, with no further confirmation. The current files are checkpointed first and listed as `(before rewind)`, so `/rewind` undoes it. New files the agent created since the point (`write`, `bash`) are removed and your own are kept; unlike bluclawd it also restores files changed through bash or by hand. Checkpoints are git commits kept under `refs/bluclawd/checkpoints/<session>/`. Each session keeps its newest 50, and another session's refs are pruned after 30 days. Esc twice is pi's own key. With `doubleEscapeAction` unset or `"tree"` it opens pi's `/tree`, with `"fork"` pi's `/fork`; only `"none"`, which leaves pi nothing to run, gives it to `/rewind`. `/rewind` as a command works whatever the setting |
-| `←` on an empty prompt (or `/agent-view`) | agent view: background sessions in Needs input (blocked on a prompt) / Working (a turn running) / Idle (nothing running) bands (empty ones hidden; ctrl+s groups them by directory, this one first, and is remembered), one line each: `✻`/spinner/`∙` and name, what it is doing (a working session's current tool; an idle one with a wake-up pending, when the earliest is due: `wakes 14:05`), age. Type a task and press enter to start a background session (ctrl+enter starts it and switches to it), shift+enter / alt+enter / ctrl+j adds a line, pi's external-editor key (ctrl+g by default; `app.editor.external` in its `keybindings.json`) writes it in the editor pi opens (its `externalEditor` setting, else `$VISUAL` or `$EDITOR`), ctrl+v attaches a clipboard image to the new-session composer, an unknown `/command` is sent as the task, `!<command>` runs it in your shell as a row of its own (its last output line while it runs, then done, `exit N — …` or stopped; enter shows its output, ctrl+x stops it then removes the row, and it is never run again), space peeks and replies (the reply is the session's next prompt, `/stop` stops it; a reply draft is kept per session), enter/→ switches this terminal to any session at once, including Working and Needs input (see [Session switching](#session-switching)), ↑↓ wrap, alt/ctrl+↑↓ jump between bands, alt+1-9 opens the Nth session in the focused one's directory, ctrl+x stops then deletes (this terminal's own session too, and the terminal then moves to agent view; an orchestrator's runs go with it), an orchestrator's open runs in tmux, from before runs ran on pi's RPC, fold into a `▸ N subagents` line under its row that enter shows and hides, ctrl+t pins, ctrl+r renames, shift+↑↓ reorders the Pinned band and directory view (Needs input, Working and Idle always list most recent first), `s:<state>` / `n:<name>` filter (ctrl+f turns the text into a name search), `/resume` brings a past session back and opens it, `/model <name>` (or `default`) sets the model for new ones, `/cd <dir>` sets the directory they start in (relative to the current one; bare `/cd` goes back), tab completes the model or directory (several matches are listed, and ↑↓ and tab or enter pick one), typing `/` lists these commands (↑↓ to pick, tab or enter completes one that takes an argument, enter runs the rest), the hint line starts with the mode new ones start in (`⏵⏵ always` or `✕ never`; nothing at pi's default, `ask`), `?` shows the shortcuts, esc returns to your session, and ctrl+c twice (or `exit`, `/exit`) leaves tmux with the sessions still running, except the one `pi` started in this terminal, which ends with it while idle. The footer shows `← for agents` / `← N agents` / `← N done`, and `Press ← again to open agents` after the first press. Every session is a pi of its own in tmux, so it keeps running after its terminal leaves or closes; a local daemon (`daemon/`, a Unix socket in `~/.pi/server`) only lists them. Agent view detects both changed daemon code and a changed Pi installation, and restarts an obsolete daemon. A session that was idle when its pi quit is kept as a row with no process, and it resumes when opened or replied to; every row stays until ctrl+x deletes it |
+| `←` on an empty prompt (or `/agent-view`) | agent view: background sessions in Needs input (blocked on a prompt) / Working (a turn running) / Idle (nothing running) bands (empty ones hidden; ctrl+s groups them by directory, this one first, and is remembered), one line each: `✻`/spinner/`∙` and name, what it is doing (a working session's current tool; an idle one with a wake-up pending, when the earliest is due: `wakes 14:05`), age. Type a task and press enter to start a background session (ctrl+enter starts it and switches to it), shift+enter / alt+enter / ctrl+j adds a line, pi's external-editor key (ctrl+g by default; `app.editor.external` in its `keybindings.json`) writes it in the editor pi opens (its `externalEditor` setting, else `$VISUAL` or `$EDITOR`), ctrl+v attaches a clipboard image to the new-session composer, an unknown `/command` is sent as the task, `!<command>` runs it in your shell as a row of its own (its last output line while it runs, then done, `exit N — …` or stopped; enter shows its output, ctrl+x stops it then removes the row, and it is never run again), space peeks and replies (the reply is the session's next prompt, `/stop` stops it; a reply draft is kept per session), enter/→ switches this terminal to any session at once, including Working and Needs input (see [Session switching](#session-switching)), ↑↓ wrap, alt/ctrl+↑↓ jump between bands, alt+1-9 opens the Nth session in the focused one's directory, ctrl+x stops then deletes (this terminal's own session too, and the terminal then moves to agent view; an orchestrator's runs go with it), the user's open runs fold into a `▸ N subagents` line under the session row. Enter shows and hides the tree, with runs indented under their orchestrators, ctrl+t pins, ctrl+r renames, shift+↑↓ reorders the Pinned band and directory view (Needs input, Working and Idle always list most recent first), `s:<state>` / `n:<name>` filter (ctrl+f turns the text into a name search), `/resume` brings a past session back and opens it, `/model <name>` (or `default`) sets the model for new ones, `/cd <dir>` sets the directory they start in (relative to the current one; bare `/cd` goes back), tab completes the model or directory (several matches are listed, and ↑↓ and tab or enter pick one), typing `/` lists these commands (↑↓ to pick, tab or enter completes one that takes an argument, enter runs the rest), the hint line starts with the mode new ones start in (`⏵⏵ always` or `✕ never`; nothing at pi's default, `ask`), `?` shows the shortcuts, esc returns to your session, and ctrl+c twice (or `exit`, `/exit`) leaves tmux with the sessions still running, except the one `pi` started in this terminal, which ends with it while idle. The footer shows `← for agents` / `← N agents` / `← N done`, and `Press ← again to open agents` after the first press. Every session is a pi of its own in tmux, so it keeps running after its terminal leaves or closes; a local daemon (`daemon/`, a Unix socket in `~/.pi/server`) only lists them. Agent view detects both changed daemon code and a changed Pi installation, and restarts an obsolete daemon. A session that was idle when its pi quit is kept as a row with no process, and it resumes when opened or replied to; every row stays until ctrl+x deletes it |
 | `/remote-control` | bluclawd's Remote Control, for every agent-view session. A phone app, a PWA the daemon serves, lists them in agent view's bands, shows a session's conversation and its reply as it streams, sends it a prompt, stops its turn, starts sessions, switches the model, and notifies you; a message once sent is never edited from the phone, only stopped. `/remote-control` turns it on and shows a QR code that pairs your phone; once on, it offers a menu: pair a new phone, the paired phones (remove one or all), start at login (macOS), turn off. See [Remote control](#remote-control) |
 | `/prompt-assist [on\|off\|provider/model\|default]` | enable or disable prompt suggestions and automatic session naming, or choose and save their Pi model without changing the coding model |
 | `/status`, `/context` | `/status`: model, auth, project trust; `/context`: context window usage (session file, messages, tokens and cost stay in pi's `/session`) |
@@ -453,57 +453,93 @@ reading the API:
 
 ## Subagents
 
-The orchestrator, the parent session, delegates work to subagent runs. Each run is a pi of its own
-([ADR-0010](docs/adr/0010-rpc-runs-and-workspace-isolation.md)). A host process holds it, and the run takes its
-task in a fresh session, stores its Report once its work settles, and exits. Its session, Reports and
-any worktree stay for an explicit Resume. A run cannot launch runs of its own. From an orchestrator in
-agent view's tmux, a run is a pane run, an interactive pi in a pane of its own that you can open,
-watch and type in ([ADR-0013](docs/adr/0013-runs-run-in-panes-again.md)); its model sees exactly what
-it would on pi's RPC. Elsewhere (print or json mode, outside tmux, or with `subagents.panes: false`) it
-is an RPC run, on pi's RPC with no pane. Each launch and Resume decides this again, so one run can be
-both in turn. Either way the daemon queues it.
+An orchestrator is the session or run that launches a run. Each run starts its own pi session, stores
+its Report when its work is Settled, and exits. Its session, Reports, and any retained worktree are
+available for Resume. A run with `subagent` can launch nested runs in its workspace. When its pi is
+idle and its nested runs are still working, it is Waiting. It sends its Report to its own orchestrator
+after its nested runs settle or stop. See [ADR-0015](docs/adr/0015-runs-follow-their-orchestrator-and-nest.md).
 
-The model calls `subagent` with one of:
+Set `subagents.maxDepth` in `~/.pi/agent/settings.json`. The user's session is depth 0. The limit is 3
+by default, and a limit of 1 allows only the user's session to delegate. At the limit, a run has no
+`subagent` or `subagent_integrate` tool. Admission refuses launches past the limit. An invalid value
+warns and uses 3. Project settings cannot change the limit.
+
+When the user's session is in agent view's tmux and `subagents.panes` is on, every new run in its tree
+is a pane run. You can open, watch, and type in a pane run. Otherwise, new runs use pi's RPC. Each
+launch and Resume checks the user's session again. Agent view's runs fold lists open runs under the
+user's session, with each nested run indented under its orchestrator. See [ADR-0013](docs/adr/0013-runs-run-in-panes-again.md).
+
+The model calls `subagent` in one of three forms.
+
 - `{ "agent": "explorer", "task": "…" }`: one run, with optional `name`, `cwd` (its own directory,
-  relative to yours), `model`, `thinkingLevel`, `agentScope` and `background`.
+  relative to yours), `model`, `thinkingLevel`, `agentScope` and `background`. Omit `agent` to fork
+  the conversation. A fork accepts `tools` and `disallowedTools` and inherits the model and thinking
+  level.
 - `{ "tasks": [{ "agent": "…", "task": "…" }, …] }`: a batch run side by side. One combined report
   (at most 16 KiB) comes once all have finished; a manifest lists every member's status, Report and
-  transcript as they settle. A member that fails leaves its siblings working.
+  transcript as they settle. A member may be a fork. A member that fails leaves its siblings working.
 - `{ "chain": [{ "agent": "general-purpose", "name": "w", "task": "…" }, { "agent": "reviewer", "task": "…" }, { "resume": "w", "task": "…" }] }`:
   steps one after another, each given the previous step's Report; when a step edits, all of them work in
   one worktree, one at a time. A failed, stopped or blocked step halts the chain; a review that finds
-  defects has completed.
+  defects has completed. Each step names a role or resumes an earlier step.
+
+A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
+conversation of the session or run that launched it. On Anthropic, matching pi versions use a full
+fork so the first request can reuse the orchestrator's prompt cache. Pi announces the new working
+directory for an isolated run. Other providers, including OpenAI Codex, and mismatched pi versions
+use a stripped fork. It knows less. It receives recent user messages and final replies, up to
+20,000 estimated tokens, with tool calls, tool results, and thinking left out. A forked run can
+launch roles within the depth limit.
 
 A foreground call waits for the Report, and Esc cancels the run; `"background": true` returns at once,
 and the Report arrives as a notice that wakes the orchestrator. Progress a run sends wakes nobody; its
 findings, questions and blockers reach the orchestrator as messages. At most `subagents.maxActive`
-runs (4 by default; a user setting, which project settings cannot raise) work at once, across every
-orchestrator of the daemon, served fairly; the others wait, `queued`. There is no cap on runs in
-total and nothing to close. A run's process ends once it reports.
+runs (20 by default) work at once across the machine. Set a positive integer in global settings.
+An invalid value warns and uses 20. Both pane and RPC launches queue and take turns by the user's
+session at the root of each tree. A run gives up its slot and keeps its process while Waiting, blocked
+in a foreground launch, or idle in its pane. It takes a slot before starting its next turn or returning
+a foreground result. When a Report wakes it, it takes the next free slot ahead of queued launches
+and then receives the Report.
 
-What a run may do is its role's, held by the run's own pi at every call, nested codemode calls
-included, never by its instructions:
-- A role that names no `tools` only reads: `read`, `grep`, `find`, `ls` and `codemode`, those you
-  have. A run that only reads works in your checkout.
-- A run given `edit`, `write` or `bash` works in an isolated Git worktree of its own, outside the
-  repository (`<getAgentDir()>/bluclawd/worktrees/<run>`), made from your checkout as it was at the call:
-  its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
-  is committed. Outside a Git repository with a commit such a run is refused, never let loose in your
-  checkout.
-- Runs use their own sandbox even when the orchestrator turns its sandbox off. Run file tools
-  use the shared confinement code with the run's own policy. `bash` is given only where commands
-  can be contained, on macOS and Linux.
-  When the runtime is unavailable, `write`, `edit`, `grep` and `bash` are refused. `read`, `ls` and `find`
-  still apply the run's path policy. See [Sandbox](#sandbox).
-- MCP tools, tool search and `subagent` are refused.
-- A tool named with a trailing `?` is given only where it can be; any other the run cannot be given
-  refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?`.
+The run's pi enforces its admitted tools on every call, including calls from `codemode`.
+
+- Set `tools` to name the tools a role may use. Omit it to inherit every eligible tool its orchestrator
+  has, including web, user extension, and MCP tools. Use `disallowedTools` to remove specific tools
+  in either case. Naming `subagent` in `tools` also gives the run `subagent_stop` and `subagent_resume`, so
+  it can stop and resume the runs it launches; `disallowedTools` removes either one. A custom role that
+  omits `tools` shows a warning on its first launch in each session.
+  Add `tools` to a role that relied on the old read-only default.
+- A run that only reads can work in its orchestrator's checkout. A run given `edit`, `write`, `bash`,
+  or `subagent_integrate` normally gets an isolated Git worktree under
+  `<getAgentDir()>/bluclawd/worktrees/<run>`. The baseline includes staged, unstaged, and untracked
+  changes in its orchestrator's checkout at launch. Ignored files such as `.env` stay in place. For
+  a nested writer, the baseline comes from its orchestrator run's worktree in the same repository.
+  Admission refuses a writer outside a Git repository with a commit.
+- At Admission and each Resume, a run captures its orchestrator's live sandbox state and profile for
+  that generation. The workspace and custom profiles limit writes to the run's worktree and private
+  temp directory. The custom profile also lets the run read the orchestrator's custom read and write
+  directories. With the read-only profile, the run uses the orchestrator's checkout without creating
+  a worktree and can write only to private temp. If the sandbox is on but unavailable, the run refuses
+  `write`, `edit`, `grep`, and `bash` with the reason. If the policy is valid, `read`, `ls`, and `find`
+  can still use it. `/sandbox on` names the working runs the session admitted with the sandbox off.
+  Those runs keep their current policy. See [Sandbox](#sandbox).
+- With the sandbox off, a run's shell can write outside its worktree and read credential files
+  and variables. It inherits the shell environment with `BLUCLAWD_*`, `PI_SERVER_DIR`, `TMUX`, and
+  `TMUX_PANE` removed. User deny rules still apply. The built-in denies for credentials and pi's agent
+  directory apply only when the sandbox is on. The `write` and `edit` tools still require paths in
+  the worktree and refuse `.git` paths. A writer first admitted under the read-only profile gets a
+  worktree on its first Resume with the sandbox off.
+- `schedule_wakeup`, `monitor`, and `memory` stay in the user's session. A run's `bash` is foreground only.
+- A trailing `?` makes a tool optional. Admission refuses a role that requires an unavailable tool.
+  `explorer` and `reviewer` require `read`, `grep`, `find`, and `ls` and can also use `codemode`,
+  `websearch`, and `webfetch`. Enable any missing readers with `"defaultTools": ["+grep", "+find", "+ls"]`
+  in your Pi settings. `general-purpose` inherits its tools.
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
-- Runs take the orchestrator's default-secret switch, effective releases, and
-  `search.respectGitignore` at admission. Resume keeps the search setting and can narrow the
-  secret and release settings. Only the user can grant releases from the orchestrator's terminal.
-  Runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
+- Runs take `search.respectGitignore` at Admission and Resume. With the sandbox on, they use the
+  orchestrator's default-secret switch and effective releases. Resume can only narrow the secret
+  and release settings. Only the user can grant releases from the orchestrator's terminal.
+  Contained runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
   `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` and `~/Library/Keychains`, as well as the
   agent and server state.
 
@@ -511,28 +547,33 @@ Its model and thinking level are chosen independently: the call's, else the role
 (`inherit` takes yours). A level set nowhere is yours, so a role naming a model that does not reason
 needs `thinkingLevel: off`. An unknown model, missing auth, a virtual router or a level the model does
 not support is refused before the run starts, and the run's pi checks it got exactly that model and
-level before its first request. Nothing is substituted. A run's pi loads none of your extensions
-(`-ne`), only bluclawd's own for runs, with your agent dir. Pi's built-in providers, `models.json` and
-the logins in `auth.json` (`/accounts` among them) reach it, and so does your environment. A provider an
-extension registers does not, so a run of one is refused at the call, and an API key given only to
-this pi at runtime (`--api-key`) does not reach it.
+level before its first request. The run loads the orchestrator's eligible extensions, including user
+extensions and pi's MCP. Each generation opens its own MCP connections. Project MCP configuration
+comes from the run's working directory and follows project trust. The admitted tool list limits
+what the model can call. Bluclawd's sandbox, permissions, background-bash, memory, checkpoints,
+remote, prompt-assist, and tmux-launch extensions stay in the user's session. The run supplies its
+own shell, file tools, and deny checks. Pane runs load Bluclawd's pane extensions. A run uses your
+agent directory and environment for model configuration and authentication. An API key supplied to
+the orchestrator only through `--api-key` stays there.
 
 A Report is the run's last message, cut to 8 KiB, followed by what the runtime saw: `Outcome`,
 `Process`, `Checks` (the commands it ran and their exit codes, or that none ran), its changes or its
 workspace and changes since its baseline, `Transcript` and `Report` (the full text). The rest is the
 run's own claim; always recheck citations before acting on findings.
 
-The orchestrator has these tools:
+The orchestrator uses these tools for its own runs.
+
 - `subagent_status`: each open run's status (queued, running, stopping), task and elapsed time.
 - `subagent_message({ to, content })`: information for a working run, which it gets at its next safe
   point. It continues no finished run.
-- `subagent_stop`: cancels a run, a batch or chain by its ID, or `"all"`, queued or working, and
-  returns once none of its processes runs. Its session, Reports and worktree are kept.
+- `subagent_stop`: cancels a run, a batch or chain by its ID, or `"all"`, queued or working.
+  It also stops their nested runs, so `"all"` in the user's session stops the whole tree. It keeps
+  their sessions, Reports, and worktrees and tells you if process cleanup is uncertain.
 - `subagent_resume({ agent, task, model?, thinkingLevel? })`: continues a finished or stopped run in
-  its saved session, with its role and permissions as admitted, narrowed to what you can give now, in
-  its own worktree, made again from its baseline if it was removed unchanged. It never resumes in your checkout as
-  it is now. A run whose changed worktree you removed is refused, and its Reports and transcript are kept for a
-  new run to read.
+  its saved session. The run keeps its role, and Admission narrows the tools to what its orchestrator
+  can give now. The sandbox profile determines whether it uses its worktree or the orchestrator's
+  checkout. Bluclawd can recreate an unchanged worktree from its baseline. If a Resume needs a
+  changed worktree you removed, Admission refuses it and keeps the Reports and transcript available.
 - `subagent_integrate({ agent, preview?, keep?, check? })`: applies what a completed run, or a
   completed chain (`chain_…`), changed since its baseline to your checkout as it is now, keeping your
   edits there. It uses a three-way merge. A conflict in a selected path stops Integration and lists the
@@ -545,6 +586,11 @@ The orchestrator has these tools:
   `.idea/`, `.claude/`, or `.mcp.json`), pi lists them and asks whether to integrate everything,
   integrate everything else, or integrate nothing. In print and JSON mode, Integration skips the
   protected paths and names them in its result. Skipped changes stay available for later Integration.
+  An orchestrator run explicitly calls `subagent_integrate` to apply its own runs' changes to its
+  worktree. The preview, writes, and `check` follow the orchestrator run's policy,
+  and `check` runs in its worktree. A protected path still needs a sandbox release if the file
+  policy blocks it. The orchestrator run's Evidence includes the integrated changes. The user's
+  checkout receives those changes when the user's session integrates the orchestrator run.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.
@@ -562,16 +608,22 @@ reopened in another pane before then, in which case the run follows it there. An
 shows its latest conversation and asks for an instruction, and Esc only looks. A working run takes the instruction at
 its next safe point, a finished one resumes with it, and the orchestrator is told without starting its turn.
 
-A run that asks to reach a network host no rule allows is asked about in the orchestrator's session,
-naming the run, its generation, the action and the target. Yes holds, until a reload, for every run
-of the session that asks the same; with no one to ask, the request is blocked.
+RPC runs relay approval prompts, such as network access and Integration of protected paths, to
+the user's session. A nested prompt shows its run path, for example `reviewer ← fixer ← you`.
+For a confirmation shown there, **Yes** covers the same action and target across the entire tree
+until a reload. A menu choice applies to the request that opened the menu. A pane run asks in its
+own pane. If nobody can answer an approval prompt and no prior approval applies, the request is blocked.
+An RPC run relays menus and confirmations only. It cancels a question that asks you to type text, such
+as an extension's input or editor prompt, so give such work to a pane run.
 
-A worktree that holds changes stays, after the run completed, failed or was stopped, until you remove
-it with `/clean-workspace <name or run ID>`, which is refused while the run or another in that worktree works. That
-run can no longer be resumed. One left as it was made is removed once its run ends, and a Resume makes it
-again. Its transcript and Reports always stay.
+A worktree with changes stays until you remove it with `/clean-workspace <name or run ID>`.
+The command checks the whole subtree before removing any worktrees and asks before removing changed
+nested worktrees. Removing a changed worktree prevents a Resume that needs it. Bluclawd can recreate
+an unchanged worktree on Resume. Transcripts and Reports stay.
 
-A run's host outlives its orchestrator. After a reload or a crash, the reopened session takes its
+When an orchestrator run's generation ends, its working nested runs stop and keep their saved sessions and
+worktrees. Its next Resume lists the stopped runs it can resume. A crash of the user's session leaves the tree
+working. After a reload or a crash, the reopened session takes its
 open runs over: one still working is followed to its Report; one that had not started queues again, if
 the session may still start it; one whose host ended with no Report is reported failed, with what
 became of it uncertain, and is never started again. Its chains go on with their next steps. The daemon
@@ -604,25 +656,26 @@ model: inherit
 Review only the supplied targets. Cite path:line evidence.
 ```
 
-Only `name`, `description`, `tools`, `model`, and `thinkingLevel` are supported; the obsolete
+The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, and `thinkingLevel`. The obsolete
 `maxTurns` field is rejected with a remove-field diagnostic. The body is the run's added instructions.
-Explicit models use `provider/model`; virtual routers and model aliases are unsupported. A run gets a
-fresh conversation, not the parent's history.
+Explicit models use `provider/model`. Virtual routers and model aliases are unsupported.
 
-The parent can also pass an inline role instead of a name:
+The orchestrator can also pass an inline role.
+
 `{ "agent": { "name": "schema-check", "description": "…", "instructions": "…" }, "task": "…" }`,
-with optional `tools`, `model`, and `thinkingLevel`. An inline role is validated like a saved
+with optional `tools`, `disallowedTools`, `model`, and `thinkingLevel`. An inline role is validated like a saved
 one, recorded with source `inline`, and never written to disk.
 
 Each run has a name, unique among the open runs of the session: the call's `name`, or `<role>-<n>`.
 A run's sessions, task, instructions, role as admitted and Reports live outside the repository under
 `<getAgentDir()>/bluclawd/subagents/<parent-session>/<run>/`.
 
-A run's usage is counted in its own session, however its generation ended. `/status` and the phone's
-status sheet show the total of the orchestrator's runs apart from its own totals, from
-`background-usage-ledger.json` in the same directory: each of a run's sessions counted once, however many
-Reports repeat its total. Unpriced usage is labelled unknown, not free; price-table estimates are not
-subscription invoices.
+A run's usage is counted in its own session, however its generation ended. `/status` in the user's
+session shows the whole tree's usage separately, and `/status` in a pane run shows its own subtree's
+usage separately. The phone's status sheet shows the user's tree total too. Usage comes from
+`background-usage-ledger.json` in the same directory. Each run session counts once across Reports
+and Resumes. An orchestrator run's Report lists its usage and its subtree's usage separately.
+Unpriced usage is labelled unknown.
 
 **Evaluation.** `test/subagents-evaluation.test.ts` checks the grading of
 `scripts/eval-subagents.ts`. A run is graded by the fixture's own tests and the final tree, never by what
@@ -815,7 +868,15 @@ It is read when a session starts, so `/reload` after editing:
   (an in-process WebSocket that reads no files); and background jobs already running when you
   turn the sandbox on, until they are restarted. An app the model
   starts cannot read `.env` either; run it yourself with `!`.
-- Process lifetime: when a command ends (it exits, is stopped, times out, or its session ends),
+- With the sandbox off, Bluclawd uses a best-effort process reaper for runs on macOS and Linux.
+  It ends a Bash command's remaining descendants before returning its result. At generation end,
+  it reaps the run's pi descendants, including MCP servers and extension helpers. Those helpers
+  can stay up between commands. A detached process can escape cleanup if it leaves the process
+  tree before the reaper sees it, for example by calling `setsid` and double-forking. If a process
+  the reaper found survives `SIGKILL` or a process scan fails, the Report or Stop result says
+  process cleanup is uncertain and Bluclawd keeps the worktree. Stop can return once the host
+  has ended. The daemon frees the slot when the host's process group is gone.
+- With the sandbox on, when a command ends (it exits, is stopped, times out, or its session ends),
   its descendants end too, detached or double-forked ones included. On Linux the PID namespace
   guarantees it. On macOS Seatbelt does not limit process lifetime, so a best-effort reaper
   ([#29](https://github.com/christophesamueldhp/bluclawd/issues/29)) follows each command's processes by
@@ -826,18 +887,18 @@ It is read when a session starts, so `/reload` after editing:
   could change. It is compiled when the sandbox starts, so without the Command Line Tools
   (`xcode-select --install`) commands run unreaped, and pi warns at session start. An escaped
   descendant keeps the sandbox's limits.
-- A subagent run keeps its own sandbox for commands and file tools. Its commands write in its
+- A run admitted with the sandbox on uses its own sandbox for commands and file tools. Its commands write in its
   own temp directory and, for a run with an isolated worktree, in that worktree. The worktree's `.git`,
   the Git directory it shares and the run's own state (approvals, inbox, definition) stay protected. It reads nothing of
   `~/.pi/agent` but its worktree, nor what a `Read` rule denies, in the checkout or its copy in the worktree,
-  nor the credentials every run is kept from (see above). If a denied file is tracked in Git,
+  nor the credentials that the sandbox protects (see above). If a denied file is tracked in Git,
   a run can still read its committed contents through Git's object store. Its commands see no
   environment variable with a word in its name that ends in `KEY`, `SECRET`, `TOKEN`, `CREDENTIAL`
   (or their plurals), `PASSWORD`, or `PASSWD`, or is `PASS` (`PGPASSWORD`, `NPM_TOKEN`,
   `npm_config_//host/:_authToken`) unless the orchestrator releases that name. Explicit denies and the forced
   `EXA_API_KEY` deny still apply.
-  It opens no Unix socket, so it reaches neither the daemon nor tmux, and a host no rule allows is asked about in the
-  orchestrator. The settings above narrow it further, but never widen what it writes. Each command's processes
+  It opens no Unix socket, so it reaches neither the daemon nor tmux. A network host the policy leaves
+  undecided requires approval. The settings above can narrow write access. Each command's processes
   are found however they left it, detached, double-forked, `setsid` and environment-scrubbed ones alike. They are
   stopped and killed before the command's result returns, and again before a stopped or ended run gives up its
   slot. A run whose processes cannot all be confirmed ended is reported failed. Each pi first tests this on a

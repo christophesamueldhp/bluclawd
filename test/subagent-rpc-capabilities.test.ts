@@ -5,10 +5,12 @@ import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	conversation,
+	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
 	hasTmux,
 	type RealPi,
+	RUN_READER_FLAGS,
 	startRealPi,
 	toolNames,
 } from "./helpers/real-pi.ts";
@@ -61,7 +63,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 
 		const look = real.requests("look");
 		expect(look).toHaveLength(2);
-		expect(toolNames(look[0]).sort()).toEqual(["codemode", "read", "subagent_message"]);
+		expect(toolNames(look[0]).sort()).toEqual(["codemode", "find", "grep", "ls", "read", "subagent_message"]);
 		expect(lastToolResult(look[1])).toMatchObject({ toolName: "codemode" });
 		expect(lastToolResult(look[1])?.text).toContain("ALPHA|BETA|undefined");
 	});
@@ -69,7 +71,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 	it("gives an explorer no write, shell, subagent or extension tool, called directly, nested or found", async () => {
 		const real = await startOrchestrator([PROBE]);
 		pi = real;
-		addSettings(real, { defaultTools: ["+bash", "+write"] });
+		addSettings(real, { defaultTools: [...RUN_READER_FLAGS, "+bash", "+write"] });
 		real.script("main", [
 			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Try everything." } },
 			{ text: "done" },
@@ -96,9 +98,12 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 
 		const look = real.requests("look");
 		expect(look).toHaveLength(6);
-		expect(toolNames(look[0]).sort()).toEqual(["codemode", "read", "subagent_message"]);
+		expect(toolNames(look[0]).sort()).toEqual(["codemode", "find", "grep", "ls", "read", "subagent_message"]);
 		const script = lastToolResult(look[1])?.text ?? "";
-		expect(JSON.parse(script.slice(script.indexOf("{")))).toMatchObject({ all: ["read"], found: [] });
+		expect(JSON.parse(script.slice(script.indexOf("{")))).toMatchObject({
+			all: ["find", "grep", "ls", "read"],
+			found: [],
+		});
 		for (const name of ["mcp__probe__poke", "mcp__probe__late", "poke", "write", "bash", "subagent"]) {
 			expect(script).toMatch(new RegExp(`"${name}: (?!ran)`));
 		}
@@ -126,7 +131,10 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 		writeFileSync(join(pkg, ".env"), "SECRET-E\n");
 		writeFileSync(join(pkg, "inner.txt"), "token SECRET-I\n");
 		symlinkSync("secret.txt", join(pkg, "alias.txt"));
-		addSettings(real, { defaultTools: ["+grep"], permissions: { deny: ["Read(pkg/secret.txt)", "Read(*.env)"] } });
+		addSettings(real, {
+			defaultTools: RUN_READER_FLAGS,
+			permissions: { deny: ["Read(pkg/secret.txt)", "Read(*.env)"] },
+		});
 		writeFileSync(join(pkg, ".pi", "settings.json"), JSON.stringify({ permissions: { deny: ["Read(inner.txt)"] } }));
 		new ProjectTrustStore(real.agentDir).set(realpathSync(pkg), true);
 		real.script("main", [
@@ -157,7 +165,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 
 		const look = real.requests("look");
 		expect(look).toHaveLength(reads.length + 3);
-		expect(toolNames(look[0]).sort()).toEqual(["codemode", "grep", "read", "subagent_message"]);
+		expect(toolNames(look[0]).sort()).toEqual(["codemode", "find", "grep", "ls", "read", "subagent_message"]);
 		expect(lastToolResult(look[1])?.text).toBe("token FINE\n");
 		for (const step of [2, 3, 4, 5]) expect(lastToolResult(look[step])?.text).toMatch(/Blocked by permission rule/);
 		expect(lastToolResult(look[6])?.text).toContain("FINE");
@@ -174,7 +182,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 		"keeps a run %s from the credentials in the user's home and pi's own, by path or through a link, though no deny rule names them",
 		async (_, runsInPanes) => {
 			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
-			const real = await startRealPi({ runsInPanes });
+			const real = await startRealPi({ runsInPanes, extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
 			pi = real;
 			const home = join(dirname(real.cwd), "home");
 			const files: Record<string, string> = {
@@ -194,7 +202,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 			symlinkSync(join(home, ".ssh"), join(real.cwd, "linked-ssh"));
 			writeFileSync(join(real.agentDir, "models.json"), '{"providers":{}}\n');
 			writeFileSync(join(dirname(real.cwd), "s", "remote.json"), '{"secret":"SECRET-REMOTE"}\n');
-			addSettings(real, { defaultTools: ["+grep"] });
+			addSettings(real, { defaultTools: RUN_READER_FLAGS, sandbox: { enabled: true } });
 			real.script("main", [
 				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Read the home directory." } },
 				{ text: "done" },
@@ -259,7 +267,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 		real.start(["--", "delegate"]);
 		const main = await real.waitForRequests("main", 3);
 
-		expect(toolNames(real.requests("look")[0])).toEqual(["read", "subagent_message"]);
+		expect(toolNames(real.requests("look")[0])).toEqual(["find", "grep", "ls", "read", "subagent_message"]);
 		expect(lastToolResult(main[2])?.text).toMatch(/cannot give a child: codemode/);
 		expect(real.requests("scripted")).toHaveLength(0);
 	});

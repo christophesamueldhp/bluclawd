@@ -28,6 +28,7 @@ export function createConfinement({
 	denyRules,
 	respectGitignore = true,
 	releases = [],
+	sourceSecrets,
 	workspace: { cwd, tmp },
 	home = homedir(),
 	ownServerDirs = ownAndDefaultServerDirs(),
@@ -38,6 +39,7 @@ export function createConfinement({
 	denyRules: string[];
 	respectGitignore?: boolean;
 	releases?: readonly SandboxRelease[];
+	sourceSecrets?: { cwd: string; releases: readonly SandboxRelease[] };
 	workspace: { cwd: string; tmp: string };
 	home?: string;
 	ownServerDirs?: string[];
@@ -46,12 +48,10 @@ export function createConfinement({
 }) {
 	const config = runtimeConfig(settings, denyRules, cwd, home, tmp, ownServerDirs, ownAgentDirs, releases);
 	const profile = settings.profile?.kind ?? "workspace";
-	const secrets = defaultSecrets(
-		cwd,
-		home,
-		settings.defaultSecrets !== false && config.filesystem.disabled !== true,
-		releases,
-	);
+	const protectSecrets = settings.defaultSecrets !== false && config.filesystem.disabled !== true;
+	const secrets = [defaultSecrets(cwd, home, protectSecrets, releases)];
+	if (sourceSecrets) secrets.push(defaultSecrets(sourceSecrets.cwd, home, protectSecrets, sourceSecrets.releases));
+	const secretTarget = (path: string) => secrets.map((secret) => secret.targetFor(path)).find(Boolean);
 	const checkPath = createFilePolicy({
 		config,
 		cwd,
@@ -61,7 +61,7 @@ export function createConfinement({
 		denyRules,
 		protectedPaths: protectedProjectWritePaths({ cwd, home, globalAllowWrite: settings.allowWrite, releases }),
 		profile,
-		defaultSecret: secrets.targetFor,
+		defaultSecret: secretTarget,
 	});
 	const commandEnv: Record<string, string> = {};
 	if (config.filesystem.disabled !== true && profile !== "workspace") {
@@ -82,7 +82,7 @@ export function createConfinement({
 	const writeFile = async (path: string, content: string, createParents: boolean) => {
 		if (config.filesystem.disabled !== true) {
 			const resolved = realPathOfExistingPrefix(path);
-			const secret = secrets.targetFor(path) ?? secrets.targetFor(resolved);
+			const secret = secretTarget(path) ?? secretTarget(resolved);
 			if (secret) {
 				throw new Error(
 					`Sandbox refused to write ${path}: default secret. The user can run /sandbox allow ${secret}.`,
@@ -116,7 +116,12 @@ export function createConfinement({
 			filesystem: SandboxRuntimeConfig["filesystem"],
 			platform: NodeJS.Platform,
 			signal?: AbortSignal,
-		) => secrets.commandFilesystem(filesystem, platform, (path) => !checkPath("read", path), signal),
+		) =>
+			secrets.reduce(
+				(effective, secret) =>
+					secret.commandFilesystem(effective, platform, (path) => !checkPath("read", path), signal),
+				filesystem,
+			),
 		fileTools: {
 			grep: createSearchGrep({
 				cwd,

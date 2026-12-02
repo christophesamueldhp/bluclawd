@@ -88,10 +88,11 @@ async function setup(
 		pane?: string | null;
 		sameSession?: { cwd: string; agentDir: string; sessionManager: SessionManager };
 		queueDown?: boolean;
+		maxDepth?: RunAdmissionDeps["maxDepth"];
+		runPolicy?: RunAdmissionDeps["runPolicy"];
 		runPane?: () => string | undefined;
 	} = {},
 ) {
-	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", "faux");
 	const cwd = options.sameSession?.cwd ?? makeTempDir("cwd");
 	const agentDir = options.sameSession?.agentDir ?? makeTempDir("agent");
 	if (options.settings) writeFileSync(join(agentDir, "settings.json"), JSON.stringify(options.settings));
@@ -143,9 +144,11 @@ async function setup(
 		scope,
 		pane: () => (options.pane === null ? undefined : (options.pane ?? "pi-orchestrator")),
 		runPane: options.runPane ?? (() => undefined),
-		tools: () => options.tools ?? [],
+		tools: () => options.tools ?? ["read", "grep", "find", "ls"],
 		registeredTools: () => [],
 		ensureQueue: async () => !options.queueDown,
+		maxDepth: options.maxDepth,
+		runPolicy: options.runPolicy,
 	};
 	const ctx: AdmissionContext = {
 		cwd,
@@ -153,6 +156,7 @@ async function setup(
 		model: faux.getModel("faux-main"),
 		modelRegistry: registry,
 		isProjectTrusted: () => false,
+		getSystemPrompt: () => "",
 		sessionManager,
 	};
 	const admission = createRunAdmission(deps);
@@ -219,6 +223,17 @@ const saveConversation = (agentDir: string, cwd: string) => {
 };
 
 describe("Run admission", () => {
+	it("refuses a launch past the depth limit before admitting a run", async () => {
+		const { launch, scheduler } = await setup({
+			maxDepth: () => 3,
+			runPolicy: () => ({ depth: 3, tools: ["subagent", "read"], deny: [] }),
+		});
+		expect(errorOf(await launch({ agent: "explorer", task: "Look around." }))).toBe(
+			"Cannot launch subagent at depth 4: subagents.maxDepth is 3.",
+		);
+		expect(scheduler.listRuns()).toEqual([]);
+	});
+
 	it("admits a saved role with the inherited model and the parent's thinking level, named after the role", async () => {
 		const { launch, storageDir } = await setup();
 		const first = await launch({ agent: "explorer", task: "Look." });
@@ -368,13 +383,13 @@ describe("Run admission", () => {
 		);
 	});
 
-	it("refuses a provider an extension registers, which a run's pi would not have", async () => {
+	it("admits a model registered by an extension", async () => {
 		const { launch, storageDir } = await setup();
-		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", "");
-		expect(errorOf(await launch({ agent: "explorer", task: "x" }))).toMatch(
-			/^Cannot launch subagent: provider "faux-adm" is registered by an extension of this pi/,
-		);
-		expect(existsSync(storageDir)).toBe(false);
+		const { runId } = handleOf(await launch({ agent: "explorer", task: "x" }));
+		expect(definitionOf(join(storageDir, runId)).admitted).toMatchObject({
+			provider: "faux-adm",
+			modelId: "faux-main",
+		});
 	});
 
 	it("refuses an inherited thinking level the role's model does not support, saying it was inherited", async () => {

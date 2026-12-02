@@ -128,7 +128,14 @@ export function fakeAdmission(plans: Record<string, RunPlan>) {
 	const ctx = {
 		cwd,
 		mode: "tui",
-		sessionManager: { getSessionId: () => SESSION, getLeafId: () => "leaf", getBranch: () => [] },
+		getSystemPrompt: () => "",
+		sessionManager: {
+			getSessionId: () => SESSION,
+			getLeafId: () => "leaf",
+			getBranch: () => [],
+			getHeader: () => null,
+			getSessionFile: () => undefined,
+		},
 	} as unknown as AdmissionContext;
 
 	return {

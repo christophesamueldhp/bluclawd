@@ -2,10 +2,10 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
-import { processGroupAlive } from "../../daemon/processes.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { type RunHostLaunch, runPaneSession, runQueueKey, type SlotClaim } from "../../daemon/run-queue.ts";
 import { diag } from "../_shared/diag.ts";
@@ -19,7 +19,14 @@ import {
 } from "../sandbox/run-containment.ts";
 import type { AgentDefinition } from "./definitions.ts";
 import { TASK_TYPED_IN_PANE } from "./generation-protocol.ts";
-import { type GenerationState, generationState, movePane, runDefinitionPath, storeLaunch } from "./generation-state.ts";
+import {
+	type GenerationState,
+	generationState,
+	movePane,
+	runDefinitionPath,
+	runOwnerAlive,
+	storeLaunch,
+} from "./generation-state.ts";
 import {
 	haltedIntegration,
 	NOTHING_TO_CLOSE,
@@ -28,15 +35,22 @@ import {
 	runTaskText,
 	SUBAGENT_MESSAGE_TOOL,
 } from "./messages.ts";
+import {
+	currentRunOwner,
+	DELEGATE_TOOL,
+	NESTED_RUN_CONTROLS,
+	RPC_PROVIDER_EXTENSIONS_ENV,
+	RUN_SLOT_ENV,
+} from "./nested-runtime.ts";
 import { truncateUtf8Safe } from "./results.ts";
-import { type RpcDenyRules, RUN_DEFINITION_FLAG, WRITE_TOOLS } from "./rpc-child.ts";
-import { prepareRpcHost, type RpcHostSpec, STOP_GRACE_MS, stopRpcHost } from "./rpc-host.ts";
+import { type RpcDenyRules, RUN_DEFINITION_FLAG, type RunPolicy, WRITE_TOOLS } from "./rpc-child.ts";
+import { prepareRpcHost, type RpcHostSpec } from "./rpc-host.ts";
 import {
 	answerRunApproval,
 	markRunApprovalSeen,
 	openRunApprovalRequests,
-	type RunApprovalAnswer,
 	type RunApprovalRequest,
+	type RunQuestionAnswer,
 	runApprovalWithdrawn,
 } from "./run-approvals.ts";
 import { checksLines, generationEvidence, sessionFileEntries } from "./run-evidence.ts";
@@ -49,8 +63,11 @@ import {
 	sealedRunInbox,
 	sealRunInbox,
 } from "./run-mailbox.ts";
-import type { RunSandboxInputs } from "./run-sandbox-inputs.ts";
+import { PROCESS_CLEANUP_UNCERTAIN, processCleanupUncertain } from "./run-process-reaper.ts";
+import { endHostGroup, stopRpcHost, until } from "./run-processes.ts";
+import { needsRunContainment, type RunSandboxInputs, type RunSandboxState } from "./run-sandbox-inputs.ts";
 import { RUN_SANDBOX_RUNTIME_TOOLS, runShellTmp } from "./run-shell.ts";
+import { nestedSessionId, stopNestedRuns, stoppedNestedRunLabels } from "./run-tree.ts";
 import {
 	discardWorktree,
 	type IsolatedWorkspace,
@@ -69,30 +86,37 @@ import {
 	type SubagentRunRecord,
 	settledWithoutError,
 } from "./runs.ts";
-import { readChainResult, readRunReports, storedRunReportTextPath } from "./storage.ts";
+import { readChainResult, readRunReports, readRunUsageLedger, storedRunReportTextPath } from "./storage.ts";
 import { sessionUsage } from "./usage.ts";
 
-const RPC_PROVIDER_EXTENSIONS_ENV = "BLUCLAWD_RPC_PROVIDER_EXTENSIONS";
 const CHILD_EXTENSION = fileURLToPath(new URL("./rpc-child.ts", import.meta.url));
 const PANE_CHILD_EXTENSION = fileURLToPath(new URL("./pane-child.ts", import.meta.url));
+const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", import.meta.url));
 
-const READ_TOOLS = ["read", "grep", "find", "ls"];
-export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
-const RPC_TOOLS = [...READ_TOOLS, "codemode", ...WORKTREE_TOOLS];
+export { DELEGATE_TOOL };
+export const INTEGRATE_TOOL = "subagent_integrate";
+export const ORCHESTRATOR_RUN_TOOLS = new Set([DELEGATE_TOOL, INTEGRATE_TOOL]);
+export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash", INTEGRATE_TOOL];
+const SESSION_TOOLS = new Set(["schedule_wakeup", "monitor", "memory"]);
 const OPTIONAL_TOOL = "?";
-const DEFAULT_RPC_TOOLS = [...READ_TOOLS, "codemode"].map((tool) => `${tool}${OPTIONAL_TOOL}`);
 
-/** pi's names for MCP tools, which its `--tools` list does not filter. */
-const MCP_TOOLS = ["mcp__*", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
+const MCP_RESOURCES = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
 
 export interface RpcLaunch {
 	name: string;
-	definition: AgentDefinition;
+	definition: RunDefinition;
 	provider: string;
 	modelId: string;
 	thinkingLevel: string;
 	tools: string[];
+	extensions?: readonly string[];
 	task: string;
+	fork?: {
+		context: string;
+		images?: ImageContent[];
+		systemPrompt: string;
+		full?: { source: string; version: string };
+	};
 	cwd: string;
 	runDir: string;
 	agentDir: string;
@@ -109,6 +133,9 @@ export interface RpcLaunch {
 }
 
 export interface RunDefinition extends AgentDefinition {
+	depth?: number;
+	forkedThrough?: string;
+	rootOrchestrator?: RunPolicy["rootOrchestrator"];
 	tools: string[];
 	deny: RpcDenyRules[];
 	cwd: string;
@@ -133,9 +160,10 @@ export function narrowRunDefinition(
 	deny: readonly RpcDenyRules[],
 ): RunDefinition {
 	const stored = new Set(definition.deny.map((rules) => JSON.stringify(rules)));
+	const tools = definition.tools.filter((tool) => grantable.includes(tool));
 	return {
 		...definition,
-		tools: definition.tools.filter((tool) => grantable.includes(tool)),
+		tools: tools.includes(DELEGATE_TOOL) ? tools : tools.filter((tool) => !NESTED_RUN_CONTROLS.includes(tool)),
 		deny: [...definition.deny, ...deny.filter((rules) => !stored.has(JSON.stringify(rules)))],
 	};
 }
@@ -146,29 +174,32 @@ export function rpcGrantableTools(callable: readonly string[], registered: reado
 
 const toolName = (listed: string) => (listed.endsWith(OPTIONAL_TOOL) ? listed.slice(0, -1) : listed);
 
-export function rpcRunProviderRefusal(provider: string, extensionProviders: readonly string[]): string | undefined {
-	if (!extensionProviders.includes(provider) || process.env[RPC_PROVIDER_EXTENSIONS_ENV]) return undefined;
-	return `Cannot launch subagent: provider "${provider}" is registered by an extension of this pi, which a run's pi does not load, so the run would not have it as you do. Choose a model of a provider pi has built in, or one configured in models.json.`;
-}
+type RoleTools = Pick<AgentDefinition, "name" | "tools" | "disallowedTools">;
 
-export function rpcRunMayShell(definition: Pick<AgentDefinition, "tools">): boolean {
-	return definition.tools?.some((tool) => toolName(tool) === "bash") === true;
+export function rpcRunMayShell(definition: RoleTools, available: readonly string[]): boolean {
+	return (
+		available.includes("bash") &&
+		!definition.disallowedTools?.includes("bash") &&
+		(definition.tools === undefined || definition.tools.some((tool) => toolName(tool) === "bash"))
+	);
 }
 
 export function rpcRunTools(
-	definition: Pick<AgentDefinition, "name" | "tools">,
+	definition: RoleTools,
 	available: readonly string[],
 	shell: RunContainmentReady | undefined,
+	canDelegate = true,
 ): { ok: true; tools: string[] } | { ok: false; error: string } {
-	const listed = definition.tools ?? DEFAULT_RPC_TOOLS;
+	const listed = (definition.tools ?? available.map((tool) => `${tool}${OPTIONAL_TOOL}`)).filter((entry) => {
+		const tool = toolName(entry);
+		return (
+			!SESSION_TOOLS.has(tool) &&
+			!NESTED_RUN_CONTROLS.includes(tool) &&
+			!definition.disallowedTools?.includes(tool) &&
+			(canDelegate || !ORCHESTRATOR_RUN_TOOLS.has(tool))
+		);
+	});
 	const givable = (tool: string) => available.includes(tool) && (tool !== "bash" || shell?.ok === true);
-	const refused = listed.map(toolName).filter((tool) => !RPC_TOOLS.includes(tool));
-	if (refused.length > 0) {
-		return {
-			ok: false,
-			error: `Subagent role "${definition.name}" names tools a run on pi's RPC cannot have: ${refused.join(", ")}. It may only read, script its reads with codemode, and edit files and run commands in a worktree of its own (${RPC_TOOLS.join(", ")}): no MCP, tool search or subagents.`,
-		};
-	}
 	const unknown = listed.filter((tool) => !tool.endsWith(OPTIONAL_TOOL) && !available.includes(tool));
 	if (unknown.length > 0) {
 		return {
@@ -183,7 +214,10 @@ export function rpcRunTools(
 			error: `Subagent role "${definition.name}" names bash, and a run gets no shell here: ${shell?.ok === false ? shell.reason : "it was not checked"}. Give it a role that does not run commands.`,
 		};
 	}
-	return { ok: true, tools: [...named] };
+	const controls = named.includes(DELEGATE_TOOL)
+		? NESTED_RUN_CONTROLS.filter((tool) => available.includes(tool) && !definition.disallowedTools?.includes(tool))
+		: [];
+	return { ok: true, tools: [...new Set([...named, ...controls])] };
 }
 
 const ADDITIONAL_HOME_CREDENTIALS = [
@@ -202,6 +236,7 @@ const absoluteRead = (path: string) => `Read(/${path})`;
 export function rpcDenyRules(
 	agentDir: string,
 	dirs: { cwd: string; trusted: boolean }[],
+	state?: RunSandboxState,
 ): { ok: true; deny: RpcDenyRules[] } | { ok: false; error: string } {
 	const deny: RpcDenyRules[] = [];
 	for (const { cwd, trusted } of dirs) {
@@ -218,20 +253,30 @@ export function rpcDenyRules(
 		}
 		deny.push({ cwd, rules: forkSettings.denyRules(settings) });
 	}
-	return {
-		ok: true,
-		deny: [
-			...deny,
-			{
-				cwd: homedir(),
-				rules: [
-					...ADDITIONAL_HOME_CREDENTIALS,
-					...["auth.json", "models.json"].map((name) => absoluteRead(join(agentDir, name))),
-					...ownAndDefaultServerDirs().map((dir) => absoluteRead(join(dir, "**"))),
-				],
-			},
-		],
-	};
+	if (state?.kind !== "off") {
+		deny.push({
+			cwd: homedir(),
+			builtIn: true,
+			rules: [
+				...ADDITIONAL_HOME_CREDENTIALS,
+				...["auth.json", "models.json"].map((name) => absoluteRead(join(agentDir, name))),
+				...ownAndDefaultServerDirs().map((dir) => absoluteRead(join(dir, "**"))),
+			],
+		});
+	}
+	return { ok: true, deny };
+}
+
+export function runDenyForSandbox(deny: RpcDenyRules[], state: RunSandboxState | undefined): RpcDenyRules[] {
+	if (state?.kind !== "off") return deny;
+	return deny.filter(({ rules, builtIn }, index) => {
+		const legacyBuiltIn =
+			index >= 2 &&
+			ADDITIONAL_HOME_CREDENTIALS.every((rule, i) => rules[i] === rule) &&
+			rules[ADDITIONAL_HOME_CREDENTIALS.length]?.endsWith("/auth.json)") &&
+			rules[ADDITIONAL_HOME_CREDENTIALS.length + 1]?.endsWith("/models.json)");
+		return !builtIn && !legacyBuiltIn;
+	});
 }
 
 function paneExtensions(agentDir: string, cwd: string): string[] {
@@ -250,13 +295,23 @@ function paneExtensions(agentDir: string, cwd: string): string[] {
 
 function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: string): string[] {
 	const providers = (process.env[RPC_PROVIDER_EXTENSIONS_ENV] ?? "").split(":").filter(Boolean);
-	const extensions = launch.parentPane
-		? [CHILD_EXTENSION, PANE_CHILD_EXTENSION, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
-		: [CHILD_EXTENSION, ...providers];
+	const child = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool)) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
+	const extensions = new Set([
+		child,
+		...(launch.parentPane ? [PANE_CHILD_EXTENSION] : []),
+		...(launch.extensions ?? []),
+		...providers,
+		...(launch.parentPane ? paneExtensions(launch.agentDir, launch.cwd) : []),
+	]);
+	// Pi makes --tools an MCP allowlist only if it sees a name beginning with mcp__.
+	const excludedTools = launch.tools.some((tool) => tool.startsWith("mcp__"))
+		? []
+		: ["mcp__*", ...MCP_RESOURCES.filter((tool) => !launch.tools.includes(tool))];
+	if (launch.definition.disallowedTools?.includes(SUBAGENT_MESSAGE_TOOL)) excludedTools.push(SUBAGENT_MESSAGE_TOOL);
 	return [
 		...(launch.parentPane ? [] : ["--mode", "rpc"]),
 		"-ne",
-		...extensions.flatMap((path) => ["-e", path]),
+		...[...extensions].flatMap((path) => ["-e", path]),
 		"--provider",
 		launch.provider,
 		"--model",
@@ -264,9 +319,8 @@ function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: st
 		"--thinking",
 		launch.thinkingLevel,
 		"--tools",
-		[...launch.tools, SUBAGENT_MESSAGE_TOOL].join(","),
-		"--exclude-tools",
-		MCP_TOOLS.join(","),
+		[...new Set([...launch.tools, SUBAGENT_MESSAGE_TOOL])].join(","),
+		...(excludedTools.length ? ["--exclude-tools", excludedTools.join(",")] : []),
 		"--name",
 		launch.name,
 		"--append-system-prompt",
@@ -288,7 +342,7 @@ export const REPORT_INSTRUCTIONS = [
 ].join("\n");
 
 export function runInstructions(
-	definition: Pick<AgentDefinition, "instructions">,
+	definition: Pick<RunDefinition, "instructions" | "sandbox"> & Partial<Pick<RunDefinition, "source">>,
 	tools: readonly string[],
 	workspace: IsolatedWorkspace | undefined,
 ): string {
@@ -299,6 +353,8 @@ export function runInstructions(
 					workspace,
 					tools.some((tool) => WORKTREE_TOOLS.includes(tool)),
 					tools.includes("bash"),
+					definition.sandbox?.state?.kind !== "off",
+					definition.source !== "fork",
 				)}`
 			: "") +
 		REPORT_INSTRUCTIONS
@@ -306,8 +362,6 @@ export function runInstructions(
 }
 
 const MAX_REASON_BYTES = 1024;
-const HOST_CHECK_MS = 100;
-const KILL_WAIT_MS = 5000;
 
 export interface RunSlots {
 	ensure(): Promise<boolean>;
@@ -318,6 +372,7 @@ export interface RunSlots {
 }
 
 export function daemonRunSlots(): RunSlots {
+	const parentRun = process.env[RUN_SLOT_ENV];
 	let sharedEnsure: Promise<boolean> | undefined;
 	return {
 		ensure: () => {
@@ -327,8 +382,8 @@ export function daemonRunSlots(): RunSlots {
 			return sharedEnsure;
 		},
 		claim: async (run, parent, signal) =>
-			(await new OrchestratorClient().claimRun(run, parent, signal)) ? "granted" : "waitExpired",
-		claimNow: (run, parent) => new OrchestratorClient().claimRunNow(run, parent),
+			(await new OrchestratorClient().claimRun(run, parent, signal, parentRun)) ? "granted" : "waitExpired",
+		claimNow: (run, parent) => new OrchestratorClient().claimRunNow(run, parent, parentRun),
 		launch: (run, host) => new OrchestratorClient().launchRun(run, host),
 		release: (run) => new OrchestratorClient().releaseRun(run),
 	};
@@ -383,7 +438,7 @@ export interface RpcRunDeps {
 	handOff: AbortSignal;
 	relay(message: RunOutboxMessage): HeldForGood;
 	typed(text: string): void;
-	approve(request: RunApprovalRequest, signal: AbortSignal): Promise<RunApprovalAnswer>;
+	approve(request: RunApprovalRequest, signal: AbortSignal): Promise<RunQuestionAnswer>;
 }
 
 const untakenText = (count: number, runDir: string, generation: number) =>
@@ -396,17 +451,35 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 		return recovered;
 	}
 	const instructions = join(launch.runDir, "instructions.md");
-	writeFileSync(instructions, runInstructions(launch.definition, launch.tools, launch.workspace));
+	const owner = currentRunOwner();
+	const orchestrates = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool));
+	const sessionId =
+		launch.tools.includes("subagent_resume") &&
+		record.generation > 0 &&
+		nestedSessionId(launch.runDir, record.generation - 1);
+	const stopped = sessionId ? stoppedNestedRunLabels(launch.agentDir, sessionId) : [];
+	const resumable = stopped.length
+		? `\n\nStopped nested runs you can resume with subagent_resume: ${stopped.join(", ")}.`
+		: "";
+	writeFileSync(instructions, runInstructions(launch.definition, launch.tools, launch.workspace) + resumable);
 	openRunInbox(launch.runDir, record.generation);
+	const task = runTaskText(launch.task, launch.sessionFile !== undefined);
+	const fork = launch.fork;
 	const spec: RpcHostSpec = {
 		args: rpcArgs(launch, instructions, runDefinitionPath(launch.runDir, record.generation)),
+		...(orchestrates ? { orchestrates: true } : {}),
+		...(owner ? { owner } : {}),
 		cwd: launch.cwd,
 		agentDir: launch.agentDir,
+		...(fork
+			? { fork: { systemPrompt: fork.systemPrompt, ...(fork.full && { full: { ...fork.full, task } }) } }
+			: {}),
+		...(fork?.images ? { promptImages: fork.images } : {}),
 		prompt: launch.typed
 			? TASK_TYPED_IN_PANE
 			: launch.taskFrom === "user"
 				? rpcRunMessageText({ kind: "user" }, record, launch.task)
-				: runTaskText(launch.task, launch.sessionFile !== undefined),
+				: (fork?.context ?? "") + task,
 		model: { provider: launch.provider, id: launch.modelId, thinkingLevel: launch.thinkingLevel },
 		generation: record.generation,
 		...(launch.sessionFile ? { sessionFile: launch.sessionFile } : {}),
@@ -466,7 +539,10 @@ export async function executeRpcRun(
 	};
 	let contained: RunContainment | undefined;
 	const host = prepareRpcHost(launch.runDir, spec);
-	if (launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
+	if (
+		needsRunContainment(launch.definition.sandbox?.state) &&
+		launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))
+	) {
 		const testStarted = Date.now();
 		diag(launch.agentDir, "orchestrator.containment.start", { run: record.runId });
 		const ready = await prepareRunContainment();
@@ -477,6 +553,7 @@ export async function executeRpcRun(
 		});
 		if (ready.ok) {
 			contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
+			if (!recovered) storeLaunch(launch.runDir, { ...spec, contained: true });
 		} else if (launch.tools.includes("bash")) {
 			return didNotStart(`its shell cannot be contained (${ready.reason})`);
 		}
@@ -485,7 +562,7 @@ export async function executeRpcRun(
 	const taken = found && "hostPid" in found ? found.hostPid : undefined;
 	if (
 		workspace &&
-		!launch.sessionFile &&
+		(!launch.sessionFile || launch.worktreeMade === false) &&
 		!launch.worktreeMade &&
 		!taken &&
 		!(recovered && existsSync(workspace.root))
@@ -493,6 +570,9 @@ export async function executeRpcRun(
 		try {
 			await materializeWorktree(workspace);
 		} catch (error) {
+			if (launch.sessionFile) {
+				discardWorktree(workspace, { agentDir: launch.agentDir, runId: record.runId, runDir: launch.runDir });
+			}
 			return didNotStart(
 				`its worktree could not be made (${error instanceof Error ? error.message : String(error)})`,
 			);
@@ -505,7 +585,8 @@ export async function executeRpcRun(
 				runQueueKey(record.runId, record.generation),
 				record.parentSessionId,
 				contained ? { ...host, contained: true } : host,
-				launch.recheck,
+				() =>
+					spec.owner && !runOwnerAlive(spec.owner) ? "its orchestrator run's generation ended" : launch.recheck(),
 				deps.slots,
 				AbortSignal.any([signal, deps.handOff]),
 			);
@@ -536,7 +617,7 @@ export async function executeRpcRun(
 			asked.set(request.id, pending);
 			void deps
 				.approve(request, pending.signal)
-				.catch((): RunApprovalAnswer => "blocked")
+				.catch((): RunQuestionAnswer => "blocked")
 				.then((answer) => {
 					if (pending.signal.aborted) return;
 					asked.delete(request.id);
@@ -573,21 +654,37 @@ export async function executeRpcRun(
 	if (deps.handOff.aborted) return handedOff();
 	const last = now();
 	const hostPid = hostOf(last);
+	const off = launch.definition.sandbox?.state?.kind === "off";
+	const sawUncertainCleanup = () => off && processCleanupUncertain(launch.runDir, record.generation);
 	if (!ended(last)) stopRpcHost(hostPid);
-	const terminated = gone ? !contained || (await endRunProcesses(contained)) : await endHostGroup(hostPid, contained);
+	const terminated = gone
+		? !contained || (await endRunProcesses(contained))
+		: await endHostGroup(hostPid, contained, () => sawUncertainCleanup() && now().at === "ended");
 	if (deps.handOff.aborted) return handedOff();
-	if (terminated && contained) rmSync(runShellTmp(launch.agentDir, record.runId), { recursive: true, force: true });
-	const notStarted = terminated ? stored(now())?.notStarted : undefined;
-	if (notStarted) return didNotStart(notStarted);
-	if (workspace && terminated && !launch.keepWorktree) {
-		await releaseUnchangedWorktree(workspace, worktreeOwner(workspace, launch.agentDir, record.parentSessionId));
+	const childSession = spec.orchestrates ? nestedSessionId(launch.runDir, record.generation) : undefined;
+	if (childSession && !(await stopNestedRuns(launch.agentDir, childSession))) {
+		return {
+			status: "failed",
+			summaryText: "",
+			errorMessage: "Could not confirm that all nested runs stopped.",
+			transcriptPath: stored(now())?.sessionFile,
+		};
 	}
-	relay();
 	const final = now();
 	const state = stored(final);
 	const exited = final.at === "ended" ? final : undefined;
+	const cleanupUncertain = off && (!terminated || (state?.childPid !== undefined && !exited) || sawUncertainCleanup());
+	if (terminated && contained) rmSync(runShellTmp(launch.agentDir, record.runId), { recursive: true, force: true });
+	const notStarted = terminated ? state?.notStarted : undefined;
+	if (notStarted) return didNotStart(notStarted);
+	if (workspace && terminated && !cleanupUncertain && !launch.keepWorktree && !(signal.aborted && spec.owner)) {
+		await releaseUnchangedWorktree(workspace, worktreeOwner(workspace, launch.agentDir, record.parentSessionId));
+	}
+	relay();
 	const entries = state?.sessionFile ? sessionFileEntries(state.sessionFile) : undefined;
-	const usage = entries && sessionUsage(entries);
+	const forkedThrough = launch.definition.forkedThrough;
+	const copiedThrough = forkedThrough ? entries?.findIndex((entry) => entry.id === forkedThrough) : undefined;
+	const usage = entries && sessionUsage(entries.slice((copiedThrough ?? -1) + 1));
 	if (usage) {
 		controller.updateUsage(usage);
 		deps.usage(state?.sessionId ?? record.runId, usage);
@@ -599,7 +696,17 @@ export async function executeRpcRun(
 	const workspaceLines = evidence.workspace?.lines ?? [];
 	const workspaceNote = workspaceLines.length ? `\n${workspaceLines.join("\n")}` : "";
 	const confirmedReport = state?.reportSeq === undefined ? undefined : evidence.report;
-	if (!terminated) {
+	if (cleanupUncertain && (signal.aborted || (exited && !confirmedReport && !exited.idle))) {
+		sealRunInbox(launch.runDir, record.generation);
+		return {
+			status: signal.aborted ? "cancelled" : "failed",
+			summaryText: confirmedReport?.text ?? "",
+			processCleanupUncertain: true,
+			errorMessage: `${PROCESS_CLEANUP_UNCERTAIN}${workspaceNote}`,
+			transcriptPath: state?.sessionFile,
+		};
+	}
+	if (!terminated && !cleanupUncertain) {
 		sealRunInbox(launch.runDir, record.generation);
 		return {
 			status: "failed",
@@ -611,10 +718,17 @@ export async function executeRpcRun(
 	if (exited?.idle) {
 		sealRunInbox(launch.runDir, record.generation);
 		const earlier = readRunReports(launch.runDir, 0).at(-1)?.text ?? "";
-		return { status: "closed", summaryText: earlier, transcriptPath: exited.sessionFile };
+		return {
+			status: "closed",
+			summaryText: earlier,
+			transcriptPath: exited.sessionFile,
+			...(cleanupUncertain ? { processCleanupUncertain: true, errorMessage: PROCESS_CLEANUP_UNCERTAIN } : {}),
+		};
 	}
 	if (!exited || !confirmedReport) {
 		sealRunInbox(launch.runDir, record.generation);
+		const cleanupNote = cleanupUncertain ? ` ${PROCESS_CLEANUP_UNCERTAIN}` : "";
+		const cleanup = cleanupUncertain ? { processCleanupUncertain: true as const } : {};
 		if (signal.aborted) {
 			return {
 				status: "cancelled",
@@ -627,7 +741,8 @@ export async function executeRpcRun(
 			return {
 				status: "failed",
 				summaryText: confirmedReport?.text ?? "",
-				errorMessage: `The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${workspaceNote}`,
+				...cleanup,
+				errorMessage: `The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
 			};
 		}
@@ -636,7 +751,8 @@ export async function executeRpcRun(
 		return {
 			status: "failed",
 			summaryText: "",
-			errorMessage: `${uncertain[0].toUpperCase()}${uncertain.slice(1)}; see also rpc-host.error and rpc-child.stderr in ${launch.runDir}.${workspaceNote}`,
+			...cleanup,
+			errorMessage: `${uncertain[0].toUpperCase()}${uncertain.slice(1)}; see also rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
 			transcriptPath: state?.sessionFile,
 		};
 	}
@@ -644,11 +760,16 @@ export async function executeRpcRun(
 	controller.markDelivered(confirmedReport.seq);
 	controller.updateProgress(confirmedReport.text);
 	const fullReport = storedRunReportTextPath(launch.runDir, confirmedReport.seq);
+	const subtree =
+		launch.tools.includes(DELEGATE_TOOL) && exited.sessionId
+			? readRunUsageLedger(launch.agentDir, exited.sessionId)
+			: undefined;
 	const reviewed = (how: string) => `Integration: once you have reviewed its changes, ${how} to your checkout.`;
 	const completed = record.chain && readChainResult(launch.agentDir, record.parentSessionId, record.chain)?.completed;
 	const integration =
 		!evidence.workspace ||
 		!settledWithoutError(outcome) ||
+		cleanupUncertain ||
 		launch.keepWorktree ||
 		!existsSync(evidence.workspace.root)
 			? undefined
@@ -662,10 +783,16 @@ export async function executeRpcRun(
 	const runtime = [
 		"---",
 		`Outcome: ${outcome.status}${settledWithoutError(outcome) ? ": its pi settled its work without an error. What the run says above is its own claim; the runtime verified none of it." : `: ${cutReason(outcome.error)}.`}`,
-		`Process: exited with ${exited.exit.signal ? `signal ${exited.exit.signal}` : `code ${exited.exit.code}`}, after its Report was stored: ${NOTHING_TO_CLOSE}`,
+		`Process: exited with ${exited.exit.signal ? `signal ${exited.exit.signal}` : `code ${exited.exit.code}`}, after its Report was stored: ${cleanupUncertain ? PROCESS_CLEANUP_UNCERTAIN : NOTHING_TO_CLOSE}`,
 		...checksLines(launch.tools, "ran" in evidence.commands ? evidence.commands.ran : []),
 		...(evidence.workspace ? workspaceLines : ["Changes: none: it had no tool that changes files."]),
 		...(integration ? [integration] : []),
+		...(usage && subtree?.runCount
+			? [
+					`Run usage: ${usage.totalTokens} tokens`,
+					`Subtree usage: ${subtree.usage.totalTokens} tokens across ${subtree.runCount} ${subtree.runCount === 1 ? "run" : "runs"}`,
+				]
+			: []),
 		`Transcript: ${exited.sessionFile ?? "none"}`,
 		`Report: ${fullReport}`,
 		...(confirmedReport.untaken
@@ -688,7 +815,11 @@ export async function executeRpcRun(
 		status: signal.aborted && !settledWithoutError(outcome) ? "cancelled" : "closed",
 		summaryText: confirmedReport.text,
 		transcriptPath: exited.sessionFile,
-		...(settledWithoutError(outcome) ? {} : { errorMessage: `${cutReason(outcome.error)}${workspaceNote}` }),
+		...(cleanupUncertain
+			? { processCleanupUncertain: true, errorMessage: `${PROCESS_CLEANUP_UNCERTAIN}${workspaceNote}` }
+			: settledWithoutError(outcome)
+				? {}
+				: { errorMessage: `${cutReason(outcome.error)}${workspaceNote}` }),
 	};
 }
 
@@ -703,32 +834,4 @@ function boundedClaim(text: string, room: number, fullReport: string): string {
 function cutReason(error: string): string {
 	const { text, truncated } = truncateUtf8Safe(error, MAX_REASON_BYTES);
 	return truncated ? `${text} […]` : text;
-}
-
-function until(done: () => boolean, signal: AbortSignal): Promise<boolean> {
-	return new Promise((resolve) => {
-		const check = () => {
-			if (done()) return finish(true);
-			if (signal.aborted) return finish(false);
-		};
-		const finish = (result: boolean) => {
-			clearInterval(timer);
-			signal.removeEventListener("abort", check);
-			resolve(result);
-		};
-		const timer = setInterval(check, HOST_CHECK_MS);
-		signal.addEventListener("abort", check);
-		check();
-	});
-}
-
-async function endHostGroup(hostPid: number, contained: RunContainment | undefined): Promise<boolean> {
-	const gone = () => !processGroupAlive(hostPid);
-	if (!(await until(gone, AbortSignal.timeout(STOP_GRACE_MS))) && processGroupAlive(hostPid, { fresh: true })) {
-		try {
-			process.kill(-hostPid, "SIGKILL");
-		} catch {}
-		if (!(await until(gone, AbortSignal.timeout(KILL_WAIT_MS)))) return false;
-	}
-	return contained ? endRunProcesses(contained) : true;
 }

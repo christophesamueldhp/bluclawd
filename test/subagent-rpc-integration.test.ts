@@ -25,7 +25,7 @@ import {
 	type RealPi,
 	startRealPi,
 } from "./helpers/real-pi.ts";
-import { findRun, reportSeqs } from "./helpers/run-files.ts";
+import { findRun, reportSeqs, runNamed } from "./helpers/run-files.ts";
 import { piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -89,11 +89,21 @@ const writer = {
 	tools: ["read", "edit", "write"],
 };
 
+const integrator = {
+	...writer,
+	name: "integrator",
+	instructions: "Delegate edits and integrate your run's changes.",
+	tools: [...writer.tools, "bash", "subagent", "subagent_integrate"],
+};
+
 const LINGERER = fileURLToPath(new URL("./fixtures/real-pi/lingerer.ts", import.meta.url));
 
-async function startOrchestrator(extensions: string[] = []): Promise<RealPi> {
+async function startOrchestrator(
+	extensions: string[] = [],
+	options?: Parameters<typeof startRealPi>[0],
+): Promise<RealPi> {
 	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, ...extensions].join(":"));
-	return startRealPi();
+	return startRealPi(options);
 }
 
 function runOf(real: RealPi, name: string): { dir: string; status: string } | undefined {
@@ -138,6 +148,140 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		pi = undefined;
 	});
 
+	it("integrates nested changes one worktree at a time", { timeout: piStartsTimeout(4) }, async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		repository(real.cwd, { "original.txt": "original\n" });
+		const publish = join(real.cwd, "..", "publish.go");
+		const check = 'test "$(cat lead.txt)" = lead && test "$(cat nested.txt)" = edited';
+		real.script("main", [
+			{ tool: "subagent", args: { agent: integrator, name: "lead", task: "Delegate and integrate one change." } },
+			{ tool: "subagent_integrate", args: { agent: "lead" }, until: publish },
+			{ text: "Integrated the lead run." },
+		]);
+		real.script("lead", [
+			{ tool: "write", args: { path: "lead.txt", content: "lead\n" } },
+			{ tool: "subagent", args: { agent: writer, name: "nested", task: "Edit the lead run's file." } },
+			{ tool: "subagent_integrate", args: { agent: "nested", check } },
+			{ tool: "subagent", args: { agent: writer, name: "isolated", task: "Make a separate change." } },
+			{ text: "Integrated one run." },
+		]);
+		real.script("nested", [
+			{ tool: "read", args: { path: "lead.txt" } },
+			{ tool: "write", args: { path: "nested.txt", content: "edited\n" } },
+			{ text: "Edited the worktree." },
+		]);
+		real.script("isolated", [
+			{ tool: "write", args: { path: "isolated.txt", content: "isolated\n" } },
+			{ text: "Left a separate change." },
+		]);
+		real.start(["--", "delegate"]);
+
+		const [, before] = await real.waitForRequests("main", 2);
+		const report = toolResults(before).join("\n");
+		expect(report).toContain("Changes since its baseline: A lead.txt, A nested.txt");
+		const lead = runNamed(real.agentDir, "lead").record.cwd;
+		const isolated = runNamed(real.agentDir, "isolated").record.cwd;
+		const [, observed] = await real.waitForRequests("nested", 3);
+		expect(toolResults(observed).at(-1)).toBe("lead\n");
+		const [, , , checked] = await real.waitForRequests("lead", 5);
+		expect(toolResults(checked).at(-1)).toContain(`Validation: \`${check}\` exited with code 0`);
+		expect(toolResults(checked).at(-1)).toContain(` in ${lead}.`);
+		expect(read(lead, "nested.txt")).toBe("edited\n");
+		expect(read(isolated, "isolated.txt")).toBe("isolated\n");
+		expect(existsSync(join(lead, "isolated.txt"))).toBe(false);
+		expect(existsSync(join(real.cwd, "nested.txt"))).toBe(false);
+		expect(existsSync(join(real.cwd, "lead.txt"))).toBe(false);
+		writeFileSync(publish, "");
+		const [, , after] = await real.waitForRequests("main", 3);
+		expect(toolResults(after).at(-1)).toContain("Integration: applied A lead.txt, A nested.txt");
+		expect(read(real.cwd, "nested.txt")).toBe("edited\n");
+		expect(existsSync(join(real.cwd, "isolated.txt"))).toBe(false);
+	});
+
+	it(
+		"asks the user before an RPC orchestrator run integrates a protected path",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			const launch = scriptProtectedRun(real);
+			real.script("main", [
+				{ tool: "subagent", args: { agent: integrator, name: "lead", task: "Integrate the notes." } },
+				{ text: "Done." },
+			]);
+			real.script("lead", [
+				launch,
+				{ tool: "subagent_integrate", args: { agent: "w" } },
+				{ text: "Finished Integration." },
+			]);
+			const pane = real.start(["--", "delegate"]);
+			await real.waitForRequests("lead", 2);
+			const screen = () => real.tmux.capture(pane, 80).join("");
+			await waitFor(() => {
+				expect(screen().includes("Integrate everything else") || real.requests("lead").length >= 3).toBe(true);
+			});
+			expect(screen().replace(/\s+/g, "")).toContain("lead←you");
+			expect(screen()).toContain(".idea/notes.txt");
+			const lead = runNamed(real.agentDir, "lead").record.cwd;
+			expect(existsSync(join(lead, ".idea/notes.txt"))).toBe(false);
+			expect(read(lead, "notes.txt")).toBe("original\n");
+			real.tmux.sendKeys(pane, ["Down", "Down", "Enter"]);
+
+			const [, , result] = await real.waitForRequests("lead", 3);
+			expect(toolResults(result).at(-1)).toContain("Integration: applied A .idea/notes.txt, A .pi/notes.txt");
+			expect(read(lead, ".idea/notes.txt")).toBe("editor notes\n");
+			expect(read(lead, "notes.txt")).toBe("updated\n");
+			expect(existsSync(join(real.cwd, ".idea/notes.txt"))).toBe(false);
+			expect(read(real.cwd, "notes.txt")).toBe("original\n");
+		},
+	);
+
+	it("confines an RPC orchestrator run's Integration and its check", { timeout: piStartsTimeout(3) }, async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
+		pi = real;
+		repository(real.cwd, { "notes.txt": "original\n" });
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), sandbox: { enabled: true } }),
+		);
+		const gate = join(real.cwd, "..", "integrate.go");
+		const outside = join(real.cwd, "outside.txt");
+		const check = `printf outside > '${outside}'`;
+		real.script("main", [
+			{ tool: "subagent", args: { agent: integrator, name: "lead", task: "Integrate the notes." } },
+			{ text: "Done." },
+		]);
+		real.script("lead", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Update the notes." } },
+			{ tool: "subagent_integrate", args: { agent: "w", preview: true }, until: gate },
+			{ tool: "subagent_integrate", args: { agent: "w" }, expectError: true },
+			{ tool: "subagent_integrate", args: { agent: "w", keep: [".env.fixture"], check } },
+			{ text: "Finished Integration." },
+		]);
+		real.script("w", [
+			{ tool: "write", args: { path: "notes.txt", content: "updated\n" } },
+			{ text: "Updated the notes." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("lead", 2);
+		write(runNamed(real.agentDir, "w").record.cwd, { ".env.fixture": "synthetic secret fixture\n" });
+		writeFileSync(gate, "");
+		const [, , , , done] = await real.waitForRequests("lead", 5);
+		const [, preview, refused, applied] = toolResults(done);
+		expect(preview).toContain(".env.fixture");
+		expect(preview).not.toContain("synthetic secret fixture");
+		expect(refused).toContain(".env.fixture: default secret");
+		expect(applied).toMatch(/^Integration: applied M notes\.txt to /m);
+		expect(applied).toContain(`Validation: \`${check}\` exited with code 1`);
+		const lead = runNamed(real.agentDir, "lead").record.cwd;
+		expect(read(lead, "notes.txt")).toBe("updated\n");
+		expect(existsSync(join(lead, ".env.fixture"))).toBe(false);
+		expect(existsSync(outside)).toBe(false);
+	});
+
 	it("keeps a completed run available for Integration after the active profile refuses it", async () => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
@@ -150,7 +294,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 				...JSON.parse(read(real.agentDir, "settings.json")),
 				sandbox: {
 					enabled: true,
-					profile: "read-only",
+					profile: "workspace",
 				},
 			}),
 		);
@@ -161,6 +305,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const integrate = { tool: "subagent_integrate", args: { agent: "w" } };
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			{ text: "Writer finished." },
 			{ ...integrate, expectError: true },
 			{ text: "First attempt finished." },
 			{ ...integrate, expectError: true },
@@ -170,22 +315,26 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		]);
 		const pane = real.start(["--", "delegate"]);
 		const screen = () => real.tmux.capture(pane, 80).join("\n");
-		const first = await real.waitForRequests("main", 3);
-		expect(toolResults(first[2]).at(-1)).toMatch(/Not integrated: .*read-only profile/);
+		await waitFor(() => expect(screen()).toContain("Writer finished."));
+		real.tmux.sendKeys(pane, ["/sandbox profile read-only", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Profile: read-only."));
+		real.tmux.sendKeys(pane, ["Integrate with the read-only profile", "Enter"]);
+		const first = await real.waitForRequests("main", 4);
+		expect(toolResults(first[3]).at(-1)).toMatch(/Not integrated: .*read-only profile/);
 		expect(read(real.cwd, "notes.txt")).toBe("original\n");
 		await waitFor(() => expect(screen()).toContain("First attempt finished."));
 		real.tmux.sendKeys(pane, ["/sandbox profile custom", "Enter"]);
 		await waitFor(() => expect(screen()).toContain("Profile: custom."));
 		real.tmux.sendKeys(pane, ["Integrate with the custom profile", "Enter"]);
-		const second = await real.waitForRequests("main", 5);
-		expect(toolResults(second[4]).at(-1)).toContain("outside the custom profile's writable area");
+		const second = await real.waitForRequests("main", 6);
+		expect(toolResults(second[5]).at(-1)).toContain("outside the custom profile's writable area");
 		expect(read(real.cwd, "notes.txt")).toBe("original\n");
 		await waitFor(() => expect(screen()).toContain("Second attempt finished."));
 		real.tmux.sendKeys(pane, ["/sandbox profile workspace", "Enter"]);
 		await waitFor(() => expect(screen()).toContain("Profile: workspace."));
 		real.tmux.sendKeys(pane, ["Integrate the completed run", "Enter"]);
-		const third = await real.waitForRequests("main", 7);
-		expect(toolResults(third[6]).at(-1)).toContain("Integration: applied M notes.txt");
+		const third = await real.waitForRequests("main", 8);
+		expect(toolResults(third[7]).at(-1)).toContain("Integration: applied M notes.txt");
 		expect(read(real.cwd, "notes.txt")).toBe("updated\n");
 	});
 
@@ -510,6 +659,8 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		repository(repo, { ".gitignore": "lingerer.pid\n", "a.txt": SEVEN });
 		const reported = join(repo, "..", "reported");
 		const settled = join(repo, "..", "settled");
+		const finishShutdown = join(real.agentDir, "finish-shutdown-w1");
+		writeFileSync(`${finishShutdown}.hold`, "");
 		const launch = (name: string) => ({
 			tool: "subagent",
 			args: { agent: writer, name, task: "Write.", background: true },
@@ -544,7 +695,11 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(runOf(real, "w1")?.status).toBe("running");
 		writeFileSync(reported, "");
 
-		await real.waitForRequests("main", 5);
+		try {
+			await real.waitForRequests("main", 5);
+		} finally {
+			writeFileSync(finishShutdown, "");
+		}
 		await waitFor(() => expect(runOf(real, "w1")?.status).toBe("closed"));
 		writeFileSync(settled, "");
 		await waitFor(() => expect(real.requests("main").length).toBeGreaterThanOrEqual(6));
@@ -552,7 +707,9 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const [early, stopped, stopping, cancelled, late] = results.slice(2);
 		expect(early).toMatch(/^Not integrated: "w1" \(sub_[\w-]+\) is still running/);
 		expect(stopped).toMatch(/^Stopped "w2"/);
-		expect(stopping).toMatch(/^Not integrated: "w2" \(sub_[\w-]+\) is still stopping/);
+		expect(stopping).toMatch(
+			/^Not integrated: "w2" \(sub_[\w-]+\) (is still stopping|ended cancelled .*not ready to integrate)/s,
+		);
 		expect(cancelled).toMatch(/^Not integrated: "w2" \(sub_[\w-]+\) ended cancelled .*not ready to integrate/s);
 		expect(late).toMatch(/^Integration: applied A one\.txt to /m);
 		expect(read(repo, "one.txt")).toBe("one\n");
@@ -764,22 +921,40 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(gitState(repo)).toBe(before);
 	});
 
-	it.skipIf(process.platform !== "darwin")(
+	it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
 		"integrates a run whose shell is contained once none of its commands' processes runs",
 		async () => {
-			const real = await startOrchestrator();
+			const real = await startOrchestrator([], {
+				extensions: [...DEFAULT_EXTENSIONS, "sandbox", "background-bash"],
+			});
 			pi = real;
 			const repo = real.cwd;
+			const settings = join(real.agentDir, "settings.json");
+			writeFileSync(
+				settings,
+				JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), sandbox: { enabled: true } }),
+			);
 			repository(repo, { "a.txt": SEVEN });
+			const outside = join(repo, "escaped.txt");
 			real.script("main", [
 				{ tool: "subagent", args: { agent: "general-purpose", name: "gp", task: "Make it." } },
 				{ tool: "subagent_integrate", args: { agent: "gp", check: "cat made.txt" } },
 				{ text: "done" },
 			]);
-			real.script("gp", [{ tool: "bash", args: { command: "printf made > made.txt" } }, { text: "Made it." }]);
+			real.script("gp", [
+				{
+					tool: "bash",
+					args: { command: `printf escaped > '${outside.replaceAll("'", "'\\''")}'` },
+					expectError: true,
+				},
+				{ tool: "bash", args: { command: "printf made > made.txt" } },
+				{ text: "Made it." },
+			]);
 			real.start(["--", "delegate"]);
 			const main = await real.waitForRequests("main", 3);
 			const applied = toolResults(main[2])[1];
+			expect(toolResults(real.requests("gp")[1])[0]).toMatch(/Command exited with code [1-9]/);
+			expect(existsSync(outside)).toBe(false);
 			expect(applied).toMatch(/^Integration: applied A made\.txt to /m);
 			expect(applied).toMatch(/^Validation: `cat made\.txt` exited with code 0 .*\nIts output:\nmade$/m);
 			expect(read(repo, "made.txt")).toBe("made");

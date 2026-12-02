@@ -15,10 +15,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { processAlive } from "../daemon/processes.ts";
 import { runMachMarker } from "../daemon/run-members.ts";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { endRunProcesses, prepareRunContainment, runProcesses } from "../ext/sandbox/run-containment.ts";
 import { rpcDenyRules } from "../ext/subagents/rpc-runs.ts";
+import { defaultRunSandboxInputs, type RunSandboxState } from "../ext/subagents/run-sandbox-inputs.ts";
 import { createRunShell, type RunShellScope, runShellTmp } from "../ext/subagents/run-shell.ts";
 import { captureRunBaseline, materializeWorktree, worktreePath } from "../ext/subagents/run-worktree.ts";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
@@ -30,6 +32,12 @@ const supported =
 	SandboxManager.checkDependencies().errors.length === 0;
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+function on(cwd: string, config: Record<string, unknown>): RunSandboxState {
+	const setting = parseSandbox({ enabled: true, ...config });
+	if (setting.kind !== "on") throw new Error("Expected a valid enabled sandbox");
+	return { ...setting, cwd };
+}
 
 function deniedByDefault(agentDir: string) {
 	const read = rpcDenyRules(agentDir, []);
@@ -60,6 +68,132 @@ describe("a run's shell where it cannot be contained", () => {
 			reason: expect.stringMatching(/only on macOS and Linux, not on win32/),
 		});
 	});
+});
+
+it("runs unconfined with the orchestrator's environment except run and pane plumbing", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-off-")));
+	try {
+		const cwd = join(dir, "worktree");
+		mkdirSync(cwd);
+		const outside = join(dir, "outside.txt");
+		writeFileSync(outside, "outside\n");
+		const shell = createRunShell(
+			{ runId: "off", runDir: dir, workspace: { root: cwd, source: cwd, gitDir: join(cwd, ".git") }, deny: [] },
+			{ agentDir: dir, ask: async () => false, sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } } },
+		);
+		let output = "";
+		const result = await shell.exec(
+			`cat ${quote(outside)} && printf changed > ${quote(outside)} && printf '[%s|%s|%s|%s|%s|%s]' "$EXA_API_KEY" "$TMPDIR" "$BLUCLAWD_FIXTURE" "$PI_SERVER_DIR" "$TMUX" "$TMUX_PANE"`,
+			cwd,
+			{
+				env: {
+					PATH: "/usr/bin:/bin",
+					TMPDIR: dir,
+					EXA_API_KEY: "fixture-token",
+					BLUCLAWD_FIXTURE: "fixture",
+					PI_SERVER_DIR: "fixture",
+					TMUX: "fixture",
+					TMUX_PANE: "fixture",
+				},
+				onData: (data) => {
+					output += data.toString();
+				},
+			},
+		);
+		expect(result.exitCode).toBe(0);
+		expect(output).toBe(`outside\n[fixture-token|${dir}||||]`);
+		expect(readFileSync(outside, "utf8")).toBe("changed");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("ends an unconfined command's remaining processes before returning its result", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-off-")));
+	const beats = join(dir, "command.jsonl");
+	const shell = createRunShell(
+		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
+		{ agentDir: dir, ask: async () => false, sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } } },
+	);
+	try {
+		const result = await shell.exec(
+			`${leavingBehind(descendantCommand("inherited-stdio", beats, "off-command", 4 * readinessMs), beats)}; exit 7`,
+			dir,
+			{ onData: () => {}, timeout: (2 * readinessMs) / 1000 },
+		);
+		expect(result.exitCode).toBe(7);
+		const [child] = readHeartbeats(beats);
+		if (!child) throw new Error("The command's child never started");
+		expect(processAlive(child.pid)).toBe(false);
+	} finally {
+		const [child] = readHeartbeats(beats);
+		if (child && processAlive(child.pid)) {
+			for (const pid of [child.pid, child.ppid]) {
+				if (pid > 1) {
+					try {
+						process.kill(pid, "SIGKILL");
+					} catch {}
+				}
+			}
+		}
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("ends an unconfined Bash job in its own process group", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-job-")));
+	const shell = createRunShell(
+		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
+		{ agentDir: dir, ask: async () => false, sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } } },
+	);
+	let output = "";
+	try {
+		await shell.exec(`set -m; sleep ${(4 * readinessMs) / 1000} >/dev/null 2>&1 & echo $!`, dir, {
+			onData: (data) => {
+				output += data.toString();
+			},
+		});
+		const pid = Number(output.trim());
+		expect(pid).toBeGreaterThan(1);
+		expect(processAlive(pid)).toBe(false);
+	} finally {
+		const pid = Number(output.trim());
+		if (pid > 1 && processAlive(pid)) process.kill(pid, "SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("reports uncertainty when an unconfined Bash job survives SIGKILL", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-survivor-")));
+	const pidFile = join(dir, "job.pid");
+	const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
+	const uncertain = vi.fn();
+	const shell = createRunShell(
+		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
+		{
+			agentDir: dir,
+			ask: async () => false,
+			sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } },
+			processCleanupUncertain: uncertain,
+		},
+	);
+	const kill = process.kill;
+	const intercepted = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+		return signal === "SIGKILL" && Math.abs(target) === pid() ? true : kill(target, signal);
+	});
+	try {
+		await shell.exec(`set -m; sleep ${(4 * readinessMs) / 1000} >/dev/null 2>&1 & echo $! > ${quote(pidFile)}`, dir, {
+			onData: () => {},
+		});
+		expect(pid()).toBeGreaterThan(1);
+		expect(processAlive(pid())).toBe(true);
+		expect(uncertain).toHaveBeenCalledOnce();
+	} finally {
+		intercepted.mockRestore();
+		const child = pid();
+		if (child > 1 && processAlive(child)) process.kill(child, "SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 describe.skipIf(!supported)("a run's shell, on the operating system", () => {
@@ -137,18 +271,14 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 		}
 		shell = createRunShell(scope, {
 			agentDir,
-			user: () => ({
-				kind: "on",
-				settings: {
-					allowedDomains: [],
-					allowWrite: [sibling],
-					denyRead: [join(sibling, "s.txt")],
-					denyWrite: [],
-					denyUnixSockets: [],
-					credentialFiles: [],
-					written: { credentials: { envVars: [{ name: "RUN_SHELL_HIDDEN", mode: "deny" }] } },
-				},
-			}),
+			sandbox: {
+				defaultSecrets: true,
+				releases: [],
+				state: on(source, {
+					filesystem: { allowWrite: [sibling], denyRead: [join(sibling, "s.txt")] },
+					credentials: { envVars: [{ name: "RUN_SHELL_HIDDEN", mode: "deny" }] },
+				}),
+			},
 			ask: async (request) => {
 				asked.push(request);
 				return false;
@@ -169,7 +299,7 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 	it.skipIf(process.platform !== "linux")("refuses the run's shell if Linux cannot enforce a write rule", async () => {
 		const restricted = createRunShell(
 			{ ...scope, deny: [...scope.deny, { cwd: source, rules: ["Write(**/.env*)"] }] },
-			{ agentDir, user: () => ({ kind: "off" }), ask: async () => false },
+			{ agentDir, ask: async () => false },
 		);
 		try {
 			await expect(restricted.exec("true", worktree, { onData: () => {} })).rejects.toThrow(
@@ -457,8 +587,17 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 
 	it("releases the whole .claude directory without releasing the run's Git directory", async () => {
 		await SandboxManager.reset();
-		const user = parseSandbox({ enabled: true, filesystem: { allowWrite: [".claude", ".git/config"] } });
-		const released = createRunShell(scope, { agentDir, user: () => user, ask: async () => false });
+		const released = createRunShell(scope, {
+			agentDir,
+			sandbox: {
+				defaultSecrets: true,
+				releases: [
+					{ kind: "protected", name: ".claude" },
+					{ kind: "protected", name: ".git/config" },
+				],
+			},
+			ask: async () => false,
+		});
 		const originalCwd = process.cwd();
 		process.chdir(worktree);
 		try {
@@ -475,5 +614,43 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 		} finally {
 			process.chdir(originalCwd);
 		}
+	});
+
+	it("carries a custom profile's read roots to the run without granting its extra writes", async () => {
+		await SandboxManager.reset();
+		const custom = createRunShell(scope, {
+			agentDir,
+			sandbox: {
+				defaultSecrets: true,
+				releases: [],
+				state: on(source, { profile: "custom", custom: { write: ["../sibling"] } }),
+			},
+			ask: async () => false,
+		});
+		const outside = join(root, "outside.txt");
+		const secret = join(source, ".env");
+		writeFileSync(outside, "outside\n");
+		writeFileSync(secret, "default-secret\n");
+		let output = "";
+		const commands = (command: string) =>
+			custom.exec(command, worktree, {
+				onData: (data) => {
+					output += data;
+				},
+			});
+		await expect(
+			commands(`cat a.txt ${quote(join(source, "a.txt"))} ${quote(join(sibling, "s.txt"))}`),
+		).resolves.toMatchObject({ exitCode: 0 });
+		await expect(commands(`cat ${quote(outside)}`)).resolves.not.toMatchObject({ exitCode: 0 });
+		await expect(commands(`cat ${quote(secret)}`)).resolves.not.toMatchObject({ exitCode: 0 });
+		expect(output).not.toContain("default-secret");
+		const denied = join(sibling, "custom.txt");
+		await expect(commands(`printf denied > ${quote(denied)}`)).resolves.not.toMatchObject({
+			exitCode: 0,
+		});
+		expect(existsSync(denied)).toBe(false);
+		await expect(commands('printf ok > custom.txt && printf ok > "$TMPDIR/custom.txt"')).resolves.toMatchObject({
+			exitCode: 0,
+		});
 	});
 });

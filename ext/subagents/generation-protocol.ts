@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { textOf } from "./results.ts";
 import type { RpcHostSpec, RpcHostState } from "./rpc-host.ts";
@@ -23,7 +24,7 @@ export const promptsFirst = (spec: Pick<RpcHostSpec, "prompt">): boolean => spec
 export type GenerationRecord = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle">;
 
 export interface PiLink {
-	give(text: string): Promise<true | { refused?: string }>;
+	give(text: string, images?: ImageContent[]): Promise<true | { refused?: string }>;
 	quiet(): Promise<boolean>;
 	availableModels(): Promise<{ provider: string; id: string }[]>;
 }
@@ -41,13 +42,14 @@ export interface GenerationWork {
 	toolEnded(event: { toolName?: unknown; isError?: unknown; result?: unknown }): void;
 	send(entry: Omit<RunOutboxMessage, "seq"> | Omit<RunTypedNote, "seq">): void;
 	settled(): Promise<void>;
+	nestedWorkChanged(working: boolean): void;
 	stop(): void;
 	end(outcome?: PiSettlement): void;
 }
 
 export function startGeneration(options: {
 	runDir: string;
-	spec: Pick<RpcHostSpec, "generation" | "prompt" | "model" | "sessionFile">;
+	spec: Pick<RpcHostSpec, "generation" | "prompt" | "promptImages" | "model" | "sessionFile">;
 	link: PiLink;
 	save: (record: GenerationRecord) => void;
 	ended: (outcome: PiSettlement | undefined) => void;
@@ -62,6 +64,8 @@ export function startGeneration(options: {
 	let sent = 0;
 	let done = false;
 	let stopped = false;
+	let nestedWorking = false;
+	let waitingForRuns = false;
 	let watching: ReturnType<typeof setInterval> | undefined;
 
 	let inboxTurn = Promise.resolve();
@@ -139,7 +143,7 @@ export function startGeneration(options: {
 			});
 		}
 		if (promptsFirst(spec)) {
-			const prompted = await link.give(spec.prompt);
+			const prompted = await link.give(spec.prompt, spec.promptImages);
 			if (prompted !== true) return end({ status: "failed", error: prompted.refused ?? "its task was refused" });
 		}
 		if (done || stopped) return;
@@ -155,6 +159,8 @@ export function startGeneration(options: {
 		// pi goes on by itself with what was queued meanwhile, so the work is done once nothing is.
 		const quiet = await link.quiet();
 		if (done || !quiet || waiting.length > 0) return;
+		waitingForRuns = nestedWorking && outcome().status === "completed";
+		if (waitingForRuns) return;
 		const late = sealRunInbox(runDir, generation).filter(({ id }) => !given.has(id));
 		if (late.length > 0) {
 			if (stopped) return;
@@ -198,6 +204,10 @@ export function startGeneration(options: {
 			writeRunOutbox(runDir, generation, { ...entry, seq: ++sent } as RunOutboxMessage | RunTypedNote);
 		},
 		settled: () => oneInboxStepAtATime(settle).catch(fail),
+		nestedWorkChanged(working) {
+			nestedWorking = working;
+			if (!working && waitingForRuns && !stopped) void oneInboxStepAtATime(settle).catch(fail);
+		},
 		stop() {
 			stopped = true;
 			clearInterval(watching);

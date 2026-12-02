@@ -1,13 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { processAlive } from "../daemon/processes.ts";
+import { runPaneSession } from "../daemon/run-queue.ts";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
 import {
 	conversation,
+	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
+	type FauxStep,
 	hasTmux,
 	type RealPi,
 	startRealPi,
@@ -18,6 +24,8 @@ import { piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 const contained = process.platform === "darwin" || process.platform === "linux";
+const DETACHED_LINGERER = fileURLToPath(new URL("./fixtures/real-pi/detached-lingerer.ts", import.meta.url));
+const NO_PROCESS_TABLE = fileURLToPath(new URL("./fixtures/real-pi/no-process-table.ts", import.meta.url));
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8"));
@@ -50,9 +58,11 @@ async function quietAfterBeats(path: string): Promise<{ started: boolean; quiet:
 	return { started: before > 0, quiet: readHeartbeats(path).length === before };
 }
 
-async function startOrchestrator(): Promise<RealPi> {
+async function startOrchestrator(options?: Parameters<typeof startRealPi>[0]): Promise<RealPi> {
 	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
-	const real = await startRealPi();
+	const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"], ...options });
+	const settings = join(real.agentDir, "settings.json");
+	writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: true } }));
 	writeFileSync(join(real.cwd, "a.txt"), "one\n");
 	git(real.cwd, "init", "-q");
 	git(real.cwd, "add", ".");
@@ -79,6 +89,82 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 	afterEach(async () => {
 		await pi?.stop();
 		pi = undefined;
+	});
+
+	it.each([
+		{ kind: "RPC", runsInPanes: false },
+		{ kind: "pane", runsInPanes: true },
+	])(
+		"keeps the $kind run's extension helper through a command and ends it with the generation",
+		async ({ runsInPanes }) => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, DETACHED_LINGERER].join(":"));
+			const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"], runsInPanes });
+			pi = real;
+			const settings = join(real.agentDir, "settings.json");
+			writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
+			git(real.cwd, "init", "-q");
+			git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
+			real.script("main", [
+				{ tool: "subagent", args: { agent: "general-purpose", name: "worker", task: "Check the helper." } },
+				{ text: "Done." },
+			]);
+			real.script("worker", [
+				{ tool: "bash", args: { command: "echo first" } },
+				{ tool: "bash", args: { command: 'kill -0 "$(cat lingerer.pid)" && echo alive' } },
+				{ text: "Finished." },
+			]);
+			real.start(["--", "delegate"]);
+			const pid = await waitFor(() => {
+				const path = join(worktreeOf(real, "worker"), "lingerer.pid");
+				const written = existsSync(path) ? Number(readFileSync(path, "utf8")) : NaN;
+				expect(written).toBeGreaterThan(1);
+				return written;
+			});
+			try {
+				const main = await real.waitForRequests("main", 2);
+				expect(toolResults(real.requests("worker")[2])).toEqual(["first\n", "alive\n"]);
+				expect(toolResults(main[1]).at(-1)).toContain("Outcome: completed");
+				expect(processAlive(pid)).toBe(false);
+			} finally {
+				if (processAlive(pid)) process.kill(pid, "SIGKILL");
+			}
+		},
+	);
+
+	it.each(["Report", "Stop"])("reports process cleanup uncertainty in %s when the walk fails", async (delivery) => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, NO_PROCESS_TABLE].join(":"));
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
+		const stopping = delivery === "Stop";
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: { agent: "general-purpose", name: "worker", task: "Run a command.", background: stopping },
+			},
+			...(stopping
+				? ([
+						{ text: "Waiting." },
+						{ tool: "subagent_stop", args: { agent: "worker" }, expectError: true },
+					] satisfies FauxStep[])
+				: []),
+			{ text: "Done." },
+		]);
+		real.script("worker", [
+			{ tool: "bash", args: { command: "echo ran" } },
+			{ text: "Finished.", ...(stopping ? { until: join(real.cwd, "never") } : {}) },
+		]);
+		const pane = real.start(["--", "delegate"]);
+		if (stopping) {
+			await real.waitForRequests("worker", 2);
+			await waitFor(() => expect(real.tmux.capture(pane, 80).join("\n")).toContain("Waiting."));
+			real.tmux.sendKeys(pane, ["Stop the worker", "Enter"]);
+		}
+		const main = await real.waitForRequests("main", stopping ? 4 : 2);
+		expect(toolResults(main.at(-1) ?? main[0]).at(-1)).toContain("Process cleanup is uncertain");
 	});
 
 	it("runs commands in its own worktree's sandbox: it writes there, reaches neither its checkout nor the daemon, and nothing it started outlives a command", async () => {
@@ -284,11 +370,194 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		expect(read).toBe("bundle fixture\n");
 	});
 
+	it("refuses a run's runtime-backed tools when its orchestrator's sandbox is unavailable", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({
+				...readJson(settings),
+				defaultTools: ["+grep"],
+				sandbox: { enabled: true, filesystem: { denyWrite: ["**/.blocked*"] }, invalidRuntimeKey: true },
+			}),
+		);
+		writeFileSync(join(real.cwd, "a.txt"), "one\n");
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "add", ".");
+		git(real.cwd, "commit", "-qm", "fixture");
+		const agent = {
+			name: "worker",
+			description: "Try each runtime-backed tool",
+			instructions: "Try each runtime-backed tool",
+			tools: ["bash", "write", "edit", "grep"],
+		};
+		real.script("main", [
+			{ tool: "subagent", args: { agent, name: "worker", task: "Try the tools." } },
+			{ text: "Done." },
+		]);
+		real.script("worker", [
+			{ tool: "bash", args: { command: "cat a.txt" }, expectError: true },
+			{ tool: "write", args: { path: "new.txt", content: "new" }, expectError: true },
+			{ tool: "edit", args: { path: "a.txt", edits: [{ oldText: "one", newText: "two" }] }, expectError: true },
+			{ tool: "grep", args: { pattern: "one" }, expectError: true },
+			{ text: "All four refused." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(toolResults(real.requests("worker")[4])).toEqual(
+			Array(4).fill(expect.stringMatching(/its orchestrator's sandbox cannot run.*invalidRuntimeKey/)),
+		);
+	});
+
+	it("admits a read-only run with writer tools in a checkout with no Git history", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({ ...readJson(settings), sandbox: { enabled: true, profile: "read-only" } }),
+		);
+		writeFileSync(join(real.cwd, "a.txt"), "one\n");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "general-purpose", name: "reader", task: "Read the checkout." } },
+			{ text: "Done." },
+		]);
+		real.script("reader", [
+			{ tool: "bash", args: { command: 'cat a.txt && printf temp > "$TMPDIR/allowed.txt"' } },
+			{ tool: "bash", args: { command: "printf denied > a.txt" }, expectError: true },
+			{ text: "Finished." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(toolResults(real.requests("reader")[2])).toEqual([
+			"one\n",
+			expect.stringMatching(/Command exited with code [1-9]/),
+		]);
+		expect(recordOf(real, "reader").cwd).toBe(realpathSync(real.cwd));
+		expect(existsSync(worktreeOf(real, "reader"))).toBe(false);
+		expect(readFileSync(join(real.cwd, "a.txt"), "utf8")).toBe("one\n");
+	});
+
+	it.each(["off", "workspace", "custom"])(
+		"gives a read-only writer its own worktree when it resumes with %s",
+		{ timeout: piStartsTimeout(2) },
+		async (profile) => {
+			const real = await startOrchestrator();
+			pi = real;
+			const settings = join(real.agentDir, "settings.json");
+			writeFileSync(
+				settings,
+				JSON.stringify({ ...readJson(settings), sandbox: { enabled: true, profile: "read-only" } }),
+			);
+			real.script("main", [
+				{ tool: "subagent", args: { agent: "general-purpose", name: "worker", task: "Read the checkout." } },
+				{ text: "First generation finished." },
+				{ tool: "subagent_resume", args: { agent: "worker", task: "Write to your worktree." } },
+				{ text: "Resume started." },
+				{ text: "Resume report received." },
+			]);
+			real.script("worker", [
+				{ tool: "read", args: { path: "a.txt" } },
+				{ text: "I read the checkout." },
+				{ tool: "read", args: { path: "a.txt" } },
+				{ tool: "write", args: { path: "a.txt", content: "worktree\n" } },
+				{ tool: "bash", args: { command: "cat a.txt" } },
+				{ text: "I changed my worktree." },
+			]);
+			const pane = real.start(["--", "delegate"]);
+			const screen = () => real.tmux.capture(pane, 100).join("\n");
+			await real.waitForRequests("main", 2);
+			await waitFor(() => expect(screen()).toContain("First generation finished."));
+			expect(existsSync(worktreeOf(real, "worker"))).toBe(false);
+			real.tmux.sendKeys(pane, [profile === "off" ? "/sandbox off" : `/sandbox profile ${profile}`, "Enter"]);
+			await waitFor(() => expect(screen()).toContain(profile === "off" ? "Sandbox: off." : `Profile: ${profile}.`));
+			real.tmux.sendKeys(pane, ["Resume the writer", "Enter"]);
+			const requests = await real.waitForRequests("worker", 6);
+			expect(toolResults(requests[5]).slice(-3)).toEqual([
+				"one\n",
+				expect.stringContaining("Successfully wrote"),
+				"worktree\n",
+			]);
+			expect(readFileSync(join(real.cwd, "a.txt"), "utf8")).toBe("one\n");
+			expect(readFileSync(join(worktreeOf(real, "worker"), "a.txt"), "utf8")).toBe("worktree\n");
+		},
+	);
+
+	it(
+		"keeps a working run's sandbox and takes the live read-only profile at Resume",
+		{ timeout: piStartsTimeout(2) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+			pi = real;
+			const settings = join(real.agentDir, "settings.json");
+			const gate = join(real.cwd, "..", "finish-first-generation");
+			writeFileSync(join(real.cwd, "a.txt"), "one\n");
+			git(real.cwd, "init", "-q");
+			git(real.cwd, "add", ".");
+			git(real.cwd, "commit", "-qm", "fixture");
+			real.script("main", [
+				{
+					tool: "subagent",
+					args: { agent: "general-purpose", name: "worker", task: "Make a change.", background: true },
+				},
+				{ text: "First generation started." },
+				{ text: "First report received." },
+				{ tool: "subagent_resume", args: { agent: "worker", task: "Check the checkout." } },
+				{ text: "Resume started." },
+				{ text: "Resume report received." },
+			]);
+			const write = { tool: "write", args: { path: "a.txt", content: "worktree\n" } };
+			real.script("worker", [
+				{ ...write, until: gate },
+				{ text: "First generation finished." },
+				{ ...write, expectError: true },
+				{ tool: "edit", args: { path: "a.txt", edits: [{ oldText: "one", newText: "two" }] }, expectError: true },
+				{
+					tool: "bash",
+					args: { command: 'cat a.txt && printf temp > "$TMPDIR/allowed.txt" && cat "$TMPDIR/allowed.txt"' },
+				},
+				{ text: "Resume finished." },
+			]);
+			const pane = real.start(["--", "delegate"]);
+			const screen = () => real.tmux.capture(pane, 100).join("\n");
+			await real.waitForRequests("worker", 1);
+			await waitFor(() => expect(screen()).toContain("First generation started."));
+			real.tmux.sendKeys(pane, ["/sandbox on", "Enter"]);
+			await waitFor(() =>
+				expect(screen()).toMatch(/Runs admitted with the sandbox off keep their current policy:.*worker\./s),
+			);
+			real.tmux.sendKeys(pane, ["/sandbox profile read-only", "Enter"]);
+			await waitFor(() => expect(screen()).toContain("Profile: read-only."));
+			writeFileSync(
+				settings,
+				JSON.stringify({ ...readJson(settings), sandbox: { enabled: true, profile: "workspace" } }),
+			);
+			writeFileSync(gate, "");
+			await waitFor(() => expect(screen()).toContain("First report received."));
+			expect(readFileSync(join(worktreeOf(real, "worker"), "a.txt"), "utf8")).toBe("worktree\n");
+			real.tmux.sendKeys(pane, ["Resume with the live profile", "Enter"]);
+			const requests = await real.waitForRequests("worker", 6);
+			expect(toolResults(requests[5]).slice(-3)).toEqual([
+				expect.stringContaining("outside this run's session temp"),
+				expect.stringContaining("outside this run's session temp"),
+				"one\ntemp",
+			]);
+			expect(recordOf(real, "worker").cwd).toBe(realpathSync(real.cwd));
+			expect(readFileSync(join(real.cwd, "a.txt"), "utf8")).toBe("one\n");
+		},
+	);
+
 	it("carries a terminal session release into the next run's file tools and shell", async () => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
 		pi = real;
 		const home = process.env.HOME ?? "";
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: true } }));
 		mkdirSync(join(home, ".config/gh"), { recursive: true });
 		writeFileSync(join(home, ".config/gh/hosts.yml"), "gh-fixture\n");
 		writeFileSync(join(real.cwd, ".env"), "project-fixture\n");
@@ -330,13 +599,17 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		expect(afterBash).toBe("gh-fixture\n");
 	});
 
-	it("honors the default-secret switch with the orchestrator's sandbox off", async () => {
+	it("reads sandbox-only credential files and honors user deny rules with the sandbox off", async () => {
 		const real = await startOrchestrator();
 		pi = real;
 		const settings = join(real.agentDir, "settings.json");
 		writeFileSync(
 			settings,
-			JSON.stringify({ ...readJson(settings), sandbox: { enabled: false, defaultSecrets: false } }),
+			JSON.stringify({
+				...readJson(settings),
+				sandbox: { enabled: false },
+				permissions: { deny: [`Read(/${join(realpathSync(real.cwd), "a.txt")})`] },
+			}),
 		);
 		writeFileSync(join(real.cwd, ".env"), "project-fixture\n");
 		git(real.cwd, "add", ".env");
@@ -347,15 +620,27 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		]);
 		real.script("reader", [
 			{ tool: "read", args: { path: ".env" } },
-			{ tool: "read", args: { path: join(real.agentDir, "auth.json") }, expectError: true },
+			{ tool: "read", args: { path: join(real.agentDir, "auth.json") } },
+			{ tool: "read", args: { path: "a.txt" }, expectError: true },
+			{ tool: "bash", args: { command: "cat a.txt" }, expectError: true },
+			{ tool: "write", args: { path: join(real.cwd, "a.txt"), content: "changed" }, expectError: true },
+			{
+				tool: "edit",
+				args: { path: ".git", edits: [{ oldText: "gitdir:", newText: "changed:" }] },
+				expectError: true,
+			},
 			{ tool: "bash", args: { command: "cat .env" } },
 			{ text: "Done." },
 		]);
 		real.start(["--", "delegate"]);
 		await real.waitForRequests("main", 2);
-		const [optional, mandatory, bash] = toolResults(real.requests("reader")[3]);
-		expect(optional).toBe("project-fixture\n");
-		expect(mandatory).toMatch(/refused|blocked/i);
+		const [project, auth, read, deniedShell, write, edit, bash] = toolResults(real.requests("reader")[7]);
+		expect(project).toBe("project-fixture\n");
+		expect(auth).toContain('"type":"api_key"');
+		expect(read).toMatch(/Blocked by permission rule.*Read\(.*\/a\.txt\)/);
+		expect(deniedShell).toMatch(/Blocked by permission rule.*Read\(.*\/a\.txt\)/);
+		expect(write).toContain("outside this run's worktree");
+		expect(edit).toContain("is Git's own state");
 		expect(bash).toBe("project-fixture\n");
 	});
 
@@ -487,4 +772,57 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		const [, fetched] = await real.waitForRequests("gp", 2);
 		expect(toolResults(fetched).at(-1)).not.toMatch(/^200/);
 	});
+
+	it.each(["RPC", "pane"])(
+		"asks for network access for a nested %s run",
+		{ timeout: piStartsTimeout(4) },
+		async (kind) => {
+			const server = createServer((_request, response) => response.end("LOCAL RESPONSE"));
+			await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+			try {
+				const address = server.address();
+				if (!address || typeof address === "string") throw new Error("The HTTP fixture has no TCP address");
+				const target = `127.0.0.1:${address.port}`;
+				const runsInPanes = kind === "pane";
+				const real = await startOrchestrator({ runsInPanes, extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
+				pi = real;
+				const settings = join(real.agentDir, "settings.json");
+				writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: true } }));
+				const launch = (name: string) => ({
+					tool: "subagent",
+					args: { agent: "general-purpose", name, task: `Run ${name}.` },
+				});
+				const fetch = {
+					tool: "bash",
+					args: {
+						command: `curl --noproxy '' -fsS --max-time ${Math.ceil((2 * readinessMs) / 1000)} http://${target}/`,
+					},
+				};
+				real.script("main", [launch("fixer"), launch("second"), { text: "Done." }]);
+				real.script("fixer", [launch("reviewer"), { text: "Reviewed." }]);
+				real.script("reviewer", [fetch, { text: "Fetched." }]);
+				real.script("second", [fetch, { text: "Fetched with the shared approval." }]);
+				const root = real.start(["--", "delegate"]);
+				await real.waitForRequests("reviewer", 1);
+				const asking = runsInPanes ? runPaneSession(recordOf(real, "reviewer").runId, 0) : root;
+				const screen = () => unwrapped(real, asking);
+				const question = squeezed(`network access to ${target}`);
+				await waitFor(() => expect(screen()).toContain(question));
+				if (runsInPanes) {
+					expect(screen()).toContain(squeezed("Allow this subagent"));
+					expect(unwrapped(real, root)).not.toContain(question);
+				} else {
+					expect(screen()).toContain(squeezed("reviewer ← fixer ← you"));
+				}
+				expect(real.requests("reviewer")).toHaveLength(1);
+				real.tmux.sendKeys(asking, ["Enter"]);
+				const [, fetched] = await real.waitForRequests("reviewer", 2);
+				expect(toolResults(fetched).at(-1)).toBe("LOCAL RESPONSE");
+				const [, again] = await real.waitForRequests("second", 2);
+				expect(toolResults(again).at(-1)).toBe("LOCAL RESPONSE");
+			} finally {
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+			}
+		},
+	);
 });

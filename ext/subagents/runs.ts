@@ -63,6 +63,7 @@ export interface SubagentRunRecord {
 	stopReason?: string;
 	stopSource?: SubagentStopSource;
 	errorMessage?: string;
+	processCleanupUncertain?: true;
 	usage: SessionUsage;
 	backgroundDeliveryAttempted: boolean;
 	lastDeliveredSeq?: number;
@@ -95,6 +96,7 @@ export interface SubagentRunOutcome {
 	summaryText: string;
 	stopReason?: string;
 	errorMessage?: string;
+	processCleanupUncertain?: true;
 	transcriptPath?: string;
 	reportPath?: string;
 }
@@ -334,7 +336,7 @@ export class SubagentRunScheduler<C = unknown> {
 		runId: string,
 		context: C,
 		stored?: Readonly<SubagentRunRecord>,
-		admitted?: Pick<SubagentRunRecord, "provider" | "modelId" | "thinkingLevel" | "kind">,
+		admitted?: Pick<SubagentRunRecord, "provider" | "modelId" | "thinkingLevel" | "kind"> & { cwd?: string },
 	): AdmitSubagentRunResult {
 		if (!this.runs.has(runId) && stored?.runId === runId && isResumableSubagentStatus(stored.status)) {
 			this.adopt(stored);
@@ -360,6 +362,7 @@ export class SubagentRunScheduler<C = unknown> {
 				stopReason: undefined,
 				stopSource: undefined,
 				errorMessage: undefined,
+				processCleanupUncertain: undefined,
 				summaryText: undefined,
 				lastProgressText: undefined,
 				generation: managed.record.generation + 1,
@@ -541,6 +544,7 @@ export class SubagentRunScheduler<C = unknown> {
 		if (outcome.errorMessage) {
 			managed.record.errorMessage = outcome.errorMessage;
 		}
+		if (outcome.processCleanupUncertain) managed.record.processCleanupUncertain = true;
 
 		let finalized: SubagentRunRecord = { ...structuredClone(managed.record), status: finalStatus };
 		const { onFinalize } = this;

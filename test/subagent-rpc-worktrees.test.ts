@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	conversation,
+	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
 	hasTmux,
@@ -93,8 +94,10 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 	});
 
 	it("edits a worktree of its own, made from the checkout as it was at its Admission, and leaves the checkout alone", async () => {
-		const real = await startOrchestrator();
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
 		pi = real;
+		addSettings(real, { sandbox: { enabled: true } });
 		const repo = real.cwd;
 		dirtyRepository(repo);
 		const before = checkoutState(repo);
@@ -325,8 +328,9 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 			]);
 			real.script("look-repo", [{ tool: "read", args: { path: "a.txt" } }, { text: "Read it." }]);
 			real.start(["--", "delegate"]);
-			await waitFor(() => expect(real.requests("gp")).toHaveLength(2));
+			await real.waitForRequests("gp", 2);
 			writeFileSync(edited, "");
+			await waitFor(() => expect(real.requests("look-repo")).toHaveLength(2), { timeout: piStartsTimeout(1) });
 			const main = await real.waitForRequests("main", 6);
 			writeFileSync(gate, "");
 			await real.waitForRequests("main", 7);
@@ -354,8 +358,15 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 				...(process.platform === "darwin" || process.platform === "linux" ? ["bash"] : []),
 				"codemode",
 				"edit",
+				"find",
+				"grep",
+				"ls",
 				"read",
+				"subagent",
+				"subagent_integrate",
 				"subagent_message",
+				"subagent_resume",
+				"subagent_stop",
 				"write",
 			]);
 			expect(runRecord(real.agentDir, "gp")?.cwd).not.toBe(realpathSync(repo));

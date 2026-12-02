@@ -132,7 +132,7 @@ describe.skipIf(!hasTmux)("a tasks batch of RPC runs", () => {
 		expect(invalid).not.toMatch(/tasks\[0\]/);
 		expect(twins).toMatch(/tasks\[1\] \("twin"\): .*also the name of tasks\[0\]/);
 		expect(reserved).toMatch(/tasks\[0\] \("batch_mine"\): Invalid subagent name/);
-		expect(none).toMatch(/Missing required parameter: agent/);
+		expect(none).toMatch(/Missing required parameter: task/);
 		expect(taskless).toMatch(/tasks\.0\.task: missing/);
 		expect(records(real.agentDir)).toEqual([]);
 		expect(readdirSync(join(real.agentDir, "faux")).filter((file) => file.endsWith(".requests.jsonl"))).toEqual([
@@ -174,7 +174,12 @@ describe.skipIf(!hasTmux)("a tasks batch of RPC runs", () => {
 								thinkingLevel: "low",
 							},
 							{
-								agent: { name: "scout", description: "Scouts.", instructions: "You are SCOUT-ROLE." },
+								agent: {
+									name: "scout",
+									description: "Scouts.",
+									instructions: "You are SCOUT-ROLE.",
+									tools: ["read"],
+								},
 								name: "tc",
 								task: "Look, tc.",
 							},

@@ -8,6 +8,7 @@ export interface AgentRow {
 	id: string;
 	label: string;
 	cwd: string;
+	sessionId?: string;
 	sessionFile?: string;
 	state: RowState;
 	alive: boolean;
@@ -28,6 +29,7 @@ export interface AgentRow {
 	silent?: true;
 	wakesAt?: number;
 	unlisted?: true;
+	storedRun?: true;
 }
 
 export function rowFromShell(info: ShellInfo): AgentRow {
@@ -91,6 +93,7 @@ export function rowFromSummary(inst: InstanceSummary, selfId: string | undefined
 		label:
 			inst.label?.trim() || (self ? "current session" : state === "working" ? "new session" : "untitled session"),
 		cwd: inst.cwd,
+		sessionId: inst.sessionId,
 		sessionFile: inst.sessionFile,
 		state,
 		alive,
@@ -107,6 +110,7 @@ export function rowFromSummary(inst: InstanceSummary, selfId: string | undefined
 		...(inst.settled !== undefined ? { settled: inst.settled } : {}),
 		...(inst.status === "starting" ? { starting: true } : {}),
 		...(inst.silent ? { silent: true } : {}),
+		...(inst.parent && !inst.external ? { storedRun: true } : {}),
 		...(alive && stateBandOf({ state }) === "idle" && inst.wakesAt !== undefined ? { wakesAt: inst.wakesAt } : {}),
 	};
 }
@@ -148,18 +152,42 @@ export function otherRows(instances: InstanceSummary[], pane: string): AgentRow[
 	return collectRows(instances, undefined).filter((r) => r.id !== own?.id);
 }
 
+export interface RunRow extends AgentRow {
+	depth: number;
+}
+
 export function collectRuns(
 	instances: InstanceSummary[],
 	rows: AgentRow[],
 	self?: InstanceSummary,
-): Map<string, AgentRow[]> {
-	const owners = new Map(rows.flatMap((row) => (row.pane && row.alive ? [[row.pane, row.id]] : [])));
-	const runs = new Map<string, AgentRow[]>();
+): Map<string, RunRow[]> {
+	const children = new Map<string, InstanceSummary[]>();
 	for (const instance of instances) {
-		const owner = instance.parent && owners.get(instance.parent);
-		const own = self?.pane !== undefined && instance.external && instance.pane === self.pane;
-		const run = owner ? rowFromSummary(instance, own ? instance.id : undefined) : undefined;
-		if (owner && run?.alive) runs.set(owner, [...(runs.get(owner) ?? []), run]);
+		if (!instance.parent) continue;
+		const siblings = children.get(instance.parent);
+		if (siblings) siblings.push(instance);
+		else children.set(instance.parent, [instance]);
+	}
+	const runs = new Map<string, RunRow[]>();
+	const owners = new Map(rows.filter((row) => row.alive).map((row) => [row.pane ?? row.id, row.id]));
+	for (const parent of children.keys()) {
+		const owner = owners.get(parent);
+		if (!owner) continue;
+		const descendants: RunRow[] = [];
+		const seen = new Set([owner]);
+		const visit = (parent: string, depth: number) => {
+			for (const instance of children.get(parent) ?? []) {
+				if (seen.has(instance.id)) continue;
+				seen.add(instance.id);
+				const own = self?.pane !== undefined && instance.pane === self.pane;
+				const run = rowFromSummary(instance, own ? instance.id : undefined);
+				if (!run.alive) continue;
+				descendants.push({ ...run, depth });
+				visit(instance.pane ?? instance.id, depth + 1);
+			}
+		};
+		visit(parent, 1);
+		if (descendants.length) runs.set(owner, descendants);
 	}
 	return runs;
 }

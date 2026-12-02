@@ -170,7 +170,7 @@ function holdsDirectory(source: string, commit: string, rel: string): boolean {
 
 export function dropRunBaseline(baseline: RunBaseline): void {
 	try {
-		gitSync(baseline.source, ["update-ref", "-d", baseline.ref]);
+		gitSync(baseline.gitDir, ["--git-dir", baseline.gitDir, "update-ref", "-d", baseline.ref]);
 	} catch {}
 }
 
@@ -187,7 +187,8 @@ export function worktreeOwner(workspace: IsolatedWorkspace, agentDir: string, pa
 
 function removeWorktree({ root, baseline }: IsolatedWorkspace, owner: WorktreeOwner): void {
 	assertOwned(root, owner);
-	const remove = () => gitSync(baseline.source, ["worktree", "remove", "--force", "--force", root]);
+	const remove = () =>
+		gitSync(baseline.gitDir, ["--git-dir", baseline.gitDir, "worktree", "remove", "--force", "--force", root]);
 	const removeLeftoverAtOwnedPath = () => rmSync(root, { recursive: true, force: true });
 	try {
 		remove();
@@ -264,7 +265,10 @@ async function worktreeUnchanged({ root, baseline }: IsolatedWorkspace): Promise
 
 function baselineKept(baseline: RunBaseline): boolean {
 	try {
-		return gitSync(baseline.source, ["rev-parse", "--verify", "-q", baseline.ref]) === baseline.commit;
+		return (
+			gitSync(baseline.gitDir, ["--git-dir", baseline.gitDir, "rev-parse", "--verify", "-q", baseline.ref]) ===
+			baseline.commit
+		);
 	} catch {
 		return false;
 	}
@@ -309,17 +313,29 @@ export async function cleanWorktree(
 	workspace: IsolatedWorkspace,
 	owner: WorktreeOwner,
 	busy: () => string | undefined,
+	allowChanges = true,
 ): Promise<WorktreeRemoval> {
-	const recorded = readWorktreeRemoval(owner.runDir);
-	const removal = recorded ?? {
-		restorable: await worktreeUnchanged(workspace),
-		changes: await worktreeChanges(workspace).catch(() => []),
-	};
+	const removal = await inspectWorktreeRemoval(workspace, owner);
 	const whyBusyAfterAwait = busy();
 	if (whyBusyAfterAwait) throw new Error(whyBusyAfterAwait);
+	if (!allowChanges && !removal.restorable && existsSync(workspace.root)) {
+		throw new Error("The worktree holds changes. Run /clean-workspace again to review them.");
+	}
 	removeRecorded(workspace, owner, removal);
 	if (!removal.restorable) dropRunBaseline(workspace.baseline);
 	return removal;
+}
+
+export async function inspectWorktreeRemoval(
+	workspace: IsolatedWorkspace,
+	owner: WorktreeOwner,
+): Promise<WorktreeRemoval> {
+	return (
+		readWorktreeRemoval(owner.runDir) ?? {
+			restorable: await worktreeUnchanged(workspace),
+			changes: await worktreeChanges(workspace).catch(() => []),
+		}
+	);
 }
 
 export async function restoreWorktree(workspace: IsolatedWorkspace, owner: WorktreeOwner): Promise<string | undefined> {
@@ -381,7 +397,13 @@ export async function describeWorkspace(workspace: IsolatedWorkspace, runDir: st
 	];
 }
 
-export function workspaceInstructions({ root, baseline }: IsolatedWorkspace, writes = true, shell = false): string {
+export function workspaceInstructions(
+	{ root, baseline }: IsolatedWorkspace,
+	writes = true,
+	shell = false,
+	contained = true,
+	includeLocation = true,
+): string {
 	if (!writes) {
 		return [
 			"",
@@ -392,10 +414,15 @@ export function workspaceInstructions({ root, baseline }: IsolatedWorkspace, wri
 	return [
 		"",
 		"## Your workspace",
-		`You work in an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when you were admitted, its uncommitted changes included and its ignored files left out. You may change files only inside it, never its .git. Your changes stay there for your orchestrator to review; later changes in its checkout do not reach you.`,
-		shell
-			? "Your commands run in a sandbox of this run: they write only in the worktree and in $TMPDIR, cannot commit or change other Git state, reach a host only once the user allows it, and every process a command starts ends with it, so start nothing to outlive a command."
-			: "You have no shell.",
+		(includeLocation
+			? `You work in an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when you were admitted, its uncommitted changes included and its ignored files left out.`
+			: "You work in an isolated Git worktree.") +
+			" You may change files only inside it, never its .git. Your changes stay there for your orchestrator to review; later changes in its checkout do not reach you.",
+		!shell
+			? "You have no shell."
+			: contained
+				? "Your commands run in a sandbox of this run: they write only in the worktree and in $TMPDIR, cannot commit or change other Git state, reach a host only once the user allows it, and every process a command starts ends with it, so start nothing to outlive a command."
+				: "The sandbox is off. Run foreground commands and keep your changes inside the worktree.",
 	].join("\n");
 }
 

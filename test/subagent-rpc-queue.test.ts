@@ -79,11 +79,12 @@ describe.skipIf(!hasTmux)("the daemon's queue of RPC runs", () => {
 	});
 
 	it(
-		"runs four children at once, and holds the rest back with no process and no model call until a slot frees",
+		"keeps queued runs from starting a process or calling the model until a slot frees",
 		{ timeout: piStartsTimeout(3) },
 		async () => {
 			const real = await startOrchestrator();
 			pi = real;
+			addSettings(real, { subagents: { panes: false, maxActive: 4 } });
 			const names = Array.from({ length: 9 }, (_, i) => `q${i + 1}`);
 			const gate = (name: string) => join(real.cwd, `${name}.go`);
 			real.script("main", [{ calls: names.map(launch) }, ...Array(12).fill({ text: "waiting" })]);
@@ -189,6 +190,7 @@ describe.skipIf(!hasTmux)("the daemon's queue of RPC runs", () => {
 						"---",
 						"name: auditor",
 						"description: Audits.",
+						"tools: read",
 						`model: ${model}`,
 						`thinkingLevel: ${thinking}`,
 						"---",

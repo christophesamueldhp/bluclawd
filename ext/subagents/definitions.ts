@@ -26,12 +26,14 @@ export function parseSubagentModelSpec(value: string): SubagentModelSpec | undef
 	return MODEL_SPEC_RE.test(trimmed) ? (trimmed as `${string}/${string}`) : undefined;
 }
 
-export type AgentDefinitionSource = "bundled" | "user" | "project" | "inline";
+export type AgentDefinitionSource = "bundled" | "user" | "project" | "inline" | "fork";
+export const FORK_NAME = "fork";
 
 export interface AgentDefinition {
 	readonly name: string;
 	readonly description: string;
 	readonly tools?: readonly string[];
+	readonly disallowedTools?: readonly string[];
 	readonly model: SubagentModelSpec;
 	readonly thinkingLevel?: ThinkingLevel;
 	readonly instructions: string;
@@ -44,6 +46,7 @@ export interface InlineAgentRole {
 	readonly description: string;
 	readonly instructions: string;
 	readonly tools?: readonly string[];
+	readonly disallowedTools?: readonly string[];
 	readonly model?: string;
 	readonly thinkingLevel?: string;
 }
@@ -70,7 +73,14 @@ export type ResolveAgentDefinitionResult =
 	| { readonly ok: true; readonly definition: AgentDefinition }
 	| { readonly ok: false; readonly error: string };
 
-const SUPPORTED_FRONTMATTER_KEYS = new Set(["name", "description", "tools", "model", "thinkingLevel"]);
+const SUPPORTED_FRONTMATTER_KEYS = new Set([
+	"name",
+	"description",
+	"tools",
+	"disallowedTools",
+	"model",
+	"thinkingLevel",
+]);
 const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const RESERVED_NAME_PREFIXES = ["sub_", "bg_", "mon_", "agent_", "task_"];
 const TOOL_NAME_OPTIONAL_SUFFIX_RE = /^[A-Za-z0-9_.:-]{1,128}\??$/;
@@ -81,6 +91,7 @@ const BUNDLED_AGENTS_DIR = join(dirname(fileURLToPath(import.meta.url)), "agents
 
 function deepFreezeDefinition(def: AgentDefinition): AgentDefinition {
 	if (def.tools) Object.freeze(def.tools);
+	if (def.disallowedTools) Object.freeze(def.disallowedTools);
 	return Object.freeze(def);
 }
 
@@ -99,7 +110,10 @@ function extractHeuristicName(raw: string, filePath: string): string {
 	return match?.[1]?.trim() || stem;
 }
 
-function parseToolsField(rawTools: unknown): { ok: true; tools?: string[] } | { ok: false; error: string } {
+function parseToolsField(
+	rawTools: unknown,
+	field: "tools" | "disallowedTools",
+): { ok: true; tools?: string[] } | { ok: false; error: string } {
 	if (rawTools === undefined) {
 		return { ok: true };
 	}
@@ -112,15 +126,19 @@ function parseToolsField(rawTools: unknown): { ok: true; tools?: string[] } | { 
 			.map((s) => s.trim())
 			.filter((s) => s.length > 0);
 	} else {
-		return { ok: false, error: 'field "tools" must be a list of tool names' };
+		return { ok: false, error: `field "${field}" must be a list of tool names` };
 	}
-	if (items.length === 0) {
+	if (items.length === 0 && field === "tools") {
 		return { ok: false, error: 'field "tools" must not be empty' };
 	}
 	const deduped: string[] = [];
 	for (const item of items) {
-		if (typeof item !== "string" || !TOOL_NAME_OPTIONAL_SUFFIX_RE.test(item)) {
-			return { ok: false, error: `invalid tool name "${String(item)}" in "tools"` };
+		if (
+			typeof item !== "string" ||
+			!TOOL_NAME_OPTIONAL_SUFFIX_RE.test(item) ||
+			(field === "disallowedTools" && item.endsWith("?"))
+		) {
+			return { ok: false, error: `invalid tool name "${String(item)}" in "${field}"` };
 		}
 		if (!deduped.includes(item)) {
 			deduped.push(item);
@@ -129,7 +147,10 @@ function parseToolsField(rawTools: unknown): { ok: true; tools?: string[] } | { 
 	return { ok: true, tools: deduped };
 }
 
-type RoleFields = Pick<AgentDefinition, "name" | "description" | "tools" | "model" | "thinkingLevel">;
+type RoleFields = Pick<
+	AgentDefinition,
+	"name" | "description" | "tools" | "disallowedTools" | "model" | "thinkingLevel"
+>;
 
 function validateRoleFields(
 	fields: Record<string, unknown>,
@@ -154,10 +175,12 @@ function validateRoleFields(
 		return { ok: false, error: `Invalid "description" ${where}: must not contain control characters` };
 	}
 
-	const toolsResult = parseToolsField(fields.tools);
+	const toolsResult = parseToolsField(fields.tools, "tools");
 	if (!toolsResult.ok) {
 		return { ok: false, error: `Invalid tools ${where}: ${toolsResult.error}` };
 	}
+	const disallowed = parseToolsField(fields.disallowedTools, "disallowedTools");
+	if (!disallowed.ok) return { ok: false, error: `Invalid disallowedTools ${where}: ${disallowed.error}` };
 
 	let model: SubagentModelSpec = "inherit";
 	if (fields.model !== undefined) {
@@ -191,6 +214,7 @@ function validateRoleFields(
 			name: rawName,
 			description: rawDescription,
 			tools: toolsResult.tools,
+			...(disallowed.tools === undefined ? {} : { disallowedTools: disallowed.tools }),
 			model,
 			thinkingLevel,
 		},
@@ -485,6 +509,15 @@ export function createInlineAgentDefinition(role: InlineAgentRole): ResolveAgent
 		return { ok: false, error: `Inline role "${fields.value.name}" must have non-empty instructions` };
 	}
 	return { ok: true, definition: deepFreezeDefinition({ ...fields.value, instructions, source: "inline" }) };
+}
+
+export function createForkDefinition(tools?: string[], disallowedTools?: string[]): ResolveAgentDefinitionResult {
+	const fields = validateRoleFields(
+		{ name: FORK_NAME, description: "Continues from its orchestrator's conversation.", tools, disallowedTools },
+		"for a forked run",
+	);
+	if (!fields.ok) return fields;
+	return { ok: true, definition: { ...fields.value, source: "fork", instructions: "" } };
 }
 
 export function resolveAgentDefinition(

@@ -32,7 +32,9 @@ export const PI_CLI = join(
 	"bundle/cli.js",
 );
 export const FAUX = fileURLToPath(new URL("../fixtures/real-pi/faux.ts", import.meta.url));
+export const FAUX_ANTHROPIC = fileURLToPath(new URL("../fixtures/real-pi/faux-anthropic.ts", import.meta.url));
 export const DEFAULT_EXTENSIONS = ["agent-view", "subagents"];
+export const RUN_READER_FLAGS = ["+grep", "+find", "+ls"];
 
 export interface FauxMessage {
 	role: "system" | "user" | "assistant" | "toolResult";
@@ -176,7 +178,7 @@ function killPanePisWithoutHandOff(tmux: Tmux): number[] {
 }
 
 export async function startRealPi(
-	options: { extensions?: string[]; runsInPanes?: boolean; defaultTools?: string[] } = {},
+	options: { extensions?: string[]; runsInPanes?: boolean; defaultTools?: string[]; fauxAnthropic?: true } = {},
 ): Promise<RealPi> {
 	const base = mkdtempSync(join(tmpdir(), "bc-real-"));
 	const serverDir = join(base, "s");
@@ -191,21 +193,23 @@ export async function startRealPi(
 	vi.stubEnv("BLUCLAWD_DIAG", "1");
 	watchRealPi(agentDir);
 	stubDaemonBuildIdentity();
+	const provider = options.fauxAnthropic ? "anthropic" : "faux";
+	const fixture = options.fauxAnthropic ? FAUX_ANTHROPIC : FAUX;
 	const extensions = (options.extensions ?? DEFAULT_EXTENSIONS).map((name) => join(root, "ext", name, "index.ts"));
 	writeFileSync(
 		join(agentDir, "settings.json"),
 		JSON.stringify({
-			extensions: [FAUX, ...extensions],
+			extensions: [fixture, ...extensions],
 			quietStartup: true,
 			compaction: { enabled: false },
 			retry: { enabled: false },
 			...(options.runsInPanes ? {} : { subagents: { panes: false } }),
-			...(options.defaultTools ? { defaultTools: options.defaultTools } : {}),
+			defaultTools: [...(options.defaultTools ?? []), ...RUN_READER_FLAGS],
 		}),
 	);
 	// A stored credential, as a real provider has. Without one, pi 1.5.2 may resume a session before it has checked
 	// the faux provider's auth, and the session is left without a model (#318).
-	writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ faux: { type: "api_key", key: "faux" } }));
+	writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ [provider]: { type: "api_key", key: "faux" } }));
 	const tmux = new Tmux(serverDir);
 	const terminal = join(base, "t.sock");
 	const client = new OrchestratorClient();
@@ -272,7 +276,11 @@ export async function startRealPi(
 			return requests(session);
 		},
 		start: (args = []) =>
-			tmux.newSession({ cwd, args: ["--model", "faux/faux-1", ...args], command: [process.execPath, PI_CLI] }),
+			tmux.newSession({
+				cwd,
+				args: ["--model", `${provider}/faux-1`, ...args],
+				command: [process.execPath, PI_CLI],
+			}),
 		rows: () => client.list(),
 		screens,
 		attach: (pane) => {

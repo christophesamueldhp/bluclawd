@@ -38,17 +38,30 @@ export interface CallResult<D> {
 	isError?: boolean;
 }
 
+export type WaitForRuns = <T>(settled: Promise<T>, signal: AbortSignal | undefined) => Promise<T>;
+
 type CallKind = "batch" | "chain";
 
 export class CallsUnderWay {
 	private readonly calls = new Map<string, { kind: CallKind; stop: AbortController }>();
+	private readonly changed?: () => void;
+
+	constructor(changed?: () => void) {
+		this.changed = changed;
+	}
+
+	get active(): boolean {
+		return this.calls.size > 0;
+	}
 
 	add(id: string, kind: CallKind, stop = new AbortController()): void {
 		this.calls.set(id, { kind, stop });
+		this.changed?.();
 	}
 
 	settled(id: string): void {
 		this.calls.delete(id);
+		this.changed?.();
 	}
 
 	kind(id: string): CallKind | undefined {
@@ -77,7 +90,12 @@ export function whileCalled<T>(
 
 export async function settleCall<D>(
 	settled: Promise<{ text: string; details: D }>,
-	call: { background: boolean; signal?: AbortSignal; notify(notice: { parentText: string; details: D }): void },
+	call: {
+		background: boolean;
+		signal?: AbortSignal;
+		waitForRuns?: WaitForRuns;
+		notify(notice: { parentText: string; details: D }): void;
+	},
 	launched: () => CallResult<D>,
 	cancelled: () => CallResult<D | undefined>,
 ): Promise<CallResult<D | undefined>> {
@@ -85,7 +103,8 @@ export async function settleCall<D>(
 		void settled.then(({ text, details }) => call.notify({ parentText: text, details }));
 		return launched();
 	}
-	const outcome = await whileCalled(settled, call.signal);
+	const waiting = whileCalled(settled, call.signal);
+	const outcome = await (call.waitForRuns?.(waiting, call.signal) ?? waiting);
 	if (outcome) return { content: [{ type: "text", text: outcome.text }], details: outcome.details };
 	return cancelled();
 }
@@ -114,17 +133,15 @@ export interface RunSettleDeps {
 export async function settleRun(
 	deps: RunSettleDeps,
 	handle: AdmittedSubagentHandle,
-	call: { background: boolean; signal?: AbortSignal },
+	call: { background: boolean; signal?: AbortSignal; waitForRuns?: WaitForRuns },
 ): Promise<CallResult<unknown>> {
 	const { signal } = call;
 	if (!call.background) {
 		const name = handle.record.name ?? handle.runId;
 		const ended = new AbortController();
 		void deps.whenFinal(handle.runId)?.then(() => ended.abort());
-		const report: RunReport | undefined = await deps.reports.next(
-			handle.runId,
-			signal ? AbortSignal.any([signal, ended.signal]) : ended.signal,
-		);
+		const waiting = deps.reports.next(handle.runId, signal ? AbortSignal.any([signal, ended.signal]) : ended.signal);
+		const report: RunReport | undefined = await (call.waitForRuns?.(waiting, signal) ?? waiting);
 		const run = deps.getRun(handle.runId);
 		const details = { runId: handle.runId, name, pane: run?.pane, agentName: handle.record.agentName };
 		if (!report)

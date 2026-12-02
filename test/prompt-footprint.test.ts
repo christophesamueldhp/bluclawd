@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ALL_TOOLS, capturePrefixes, capturePrompt } from "../scripts/prompt-footprint.ts";
 
 const PROFILES = { "the default profile": {}, "all tools declared": ALL_TOOLS };
-const CEILINGS = { "the default profile": 15_746, "all tools declared": 22_068 };
+const CEILINGS = { "the default profile": 16_168, "all tools declared": 22_490 };
 
-const RUN_CEILINGS = { explorer: 2_789, "general-purpose": 3_858, reviewer: 2_989 };
+const RUN_CEILINGS = { explorer: 2_789, "general-purpose": 3_862, reviewer: 2_989 };
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 

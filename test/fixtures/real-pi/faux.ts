@@ -42,12 +42,12 @@ export const unexpectedToolErrorsPath = (agentDir: string): string =>
 
 export default fauxModels(FAUX_MODELS);
 
-export function fauxModels(models: typeof FAUX_MODELS) {
-	return (pi: ExtensionAPI) => fauxPi(pi, models);
+export function fauxModels(models: typeof FAUX_MODELS, provider = "faux") {
+	return (pi: ExtensionAPI) => fauxPi(pi, models, provider);
 }
 
-function fauxPi(pi: ExtensionAPI, models: typeof FAUX_MODELS): void {
-	const faux = fauxProvider({ provider: "faux", models });
+function fauxPi(pi: ExtensionAPI, models: typeof FAUX_MODELS, provider: string): void {
+	const faux = fauxProvider({ provider, models });
 	const fauxFiles = () => {
 		const dir = fauxDir(getAgentDir());
 		const key = pi.getSessionName() ?? "main";

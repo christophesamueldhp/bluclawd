@@ -1,34 +1,51 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
-import type { RunHostLaunch } from "../../daemon/run-queue.ts";
+import { type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type StartedPi, startGeneration } from "./generation-protocol.ts";
-import { claimGeneration, type HostSeat } from "./generation-state.ts";
+import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
 import {
+	NESTED_WORK_STATUS,
+	RPC_PROVIDER_EXTENSIONS_ENV,
+	RUN_OWNER_ENV,
+	RUN_SLOT_ENV,
+	type RunOwner,
+} from "./nested-runtime.ts";
+import {
+	APPROVAL_CHECK_MS,
 	dialogAnswer,
-	type RunApprovalAnswer,
+	ORCHESTRATOR_ABSENT_AFTER_MS,
+	type RunQuestionAnswer,
 	runApprovalAnswer,
-	runApprovalAsked,
 	runApprovalSeenAt,
+	runDialogAsked,
 	storeRunApprovalRequest,
 	withdrawRunApproval,
 } from "./run-approvals.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
+import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-reaper.ts";
+import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
-import { storeRunReport } from "./storage.ts";
+import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
 
 export interface RpcHostSpec {
 	args: string[];
 	cwd: string;
 	agentDir: string;
 	prompt: string;
+	promptImages?: ImageContent[];
 	model: { provider: string; id: string; thinkingLevel: string };
 	generation: number;
 	sessionFile?: string;
+	fork?: { systemPrompt: string; full?: { source: string; version: string; task: string } };
+	orchestrates?: true;
+	owner?: RunOwner;
+	contained?: true;
 	pane?: { session: string; parent: string };
 }
 
@@ -37,6 +54,7 @@ export interface RpcHostState {
 	generation?: number;
 	hostStarted?: string;
 	childPid?: number;
+	fullFork?: true;
 	/** The run's session; pi writes the file only once it holds a message. */
 	sessionFile?: string;
 	sessionId?: string;
@@ -56,44 +74,60 @@ export const PANE_ENDED = "its pane was ended";
 const stderrPath = (runDir: string) => join(runDir, "rpc-child.stderr");
 export const noteRunError = (runDir: string, text: string): void =>
 	appendFileSync(stderrPath(runDir), `${text}\n`, { mode: 0o600 });
-export const STOP_GRACE_MS = 10_000;
-const APPROVAL_CHECK_MS = 50;
-export const ORCHESTRATOR_ABSENT_AFTER_MS = 5000;
+export { ORCHESTRATOR_ABSENT_AFTER_MS } from "./run-approvals.ts";
+
 const DIALOGS = ["select", "confirm", "input", "editor"];
 const HOST_FILE = fileURLToPath(import.meta.url);
 
 export function prepareRpcHost(runDir: string, spec: RpcHostSpec): RunHostLaunch {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(
-			(entry): entry is [string, string] => entry[1] !== undefined && keptByRuns(entry[0]),
+			(entry): entry is [string, string] =>
+				entry[1] !== undefined &&
+				(keptByRuns(entry[0]) || (spec.orchestrates === true && entry[0] === RPC_PROVIDER_EXTENSIONS_ENV)),
 		),
 	);
 	return { runDir, env, ...(spec.pane ? { pane: spec.pane.session } : {}) };
 }
 
-function piEntry(): string {
+function piRuntime(): { entry: string; version: string | undefined } {
 	const root =
 		process.env.PI_PACKAGE_ROOT ??
 		piPackageRoot(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
 	if (!root) throw new Error("pi's install was not found");
-	const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin?: { pi?: unknown } };
-	if (typeof bin?.pi !== "string") throw new Error(`${root} names no pi to start`);
-	return join(root, bin.pi);
-}
-
-export function stopRpcHost(hostPid: number): void {
-	try {
-		process.kill(hostPid, "SIGTERM");
-	} catch {}
+	const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+	if (
+		!manifest ||
+		typeof manifest !== "object" ||
+		!("bin" in manifest) ||
+		!manifest.bin ||
+		typeof manifest.bin !== "object" ||
+		!("pi" in manifest.bin) ||
+		typeof manifest.bin.pi !== "string"
+	)
+		throw new Error(`${root} names no pi to start`);
+	return {
+		entry: join(root, manifest.bin.pi),
+		version: "version" in manifest && typeof manifest.version === "string" ? manifest.version : undefined,
+	};
 }
 
 const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
 
-function childEnv(env: NodeJS.ProcessEnv, agentDir: string): NodeJS.ProcessEnv {
+function childEnv(env: NodeJS.ProcessEnv, runDir: string, spec: RpcHostSpec): NodeJS.ProcessEnv {
 	const kept = Object.fromEntries(
-		Object.entries(env).filter(([key]) => keptByRuns(key) && !ENDPOINT_ENV.includes(key)),
+		Object.entries(env).filter(
+			([key]) =>
+				(keptByRuns(key) && !ENDPOINT_ENV.includes(key)) ||
+				(spec.orchestrates && (key === "PI_SERVER_DIR" || key === RPC_PROVIDER_EXTENSIONS_ENV)),
+		),
 	);
-	return { ...kept, PI_CODING_AGENT_DIR: agentDir };
+	return {
+		...kept,
+		PI_CODING_AGENT_DIR: spec.agentDir,
+		...(spec.orchestrates ? { [RUN_OWNER_ENV]: JSON.stringify({ runDir, generation: spec.generation }) } : {}),
+		...(spec.orchestrates || spec.pane ? { [RUN_SLOT_ENV]: runQueueKey(basename(runDir), spec.generation) } : {}),
+	};
 }
 
 function paneChildEnv(
@@ -101,16 +135,16 @@ function paneChildEnv(
 	own: NodeJS.ProcessEnv,
 	runDir: string,
 	pane: NonNullable<RpcHostSpec["pane"]>,
-	agentDir: string,
+	spec: RpcHostSpec,
 ): NodeJS.ProcessEnv {
 	const kept = Object.entries(own).filter(
 		(entry): entry is [string, string] =>
 			entry[1] !== undefined && (ENDPOINT_ENV.includes(entry[0]) || /^PI_\w*(DIR|ROOT)$/.test(entry[0])),
 	);
 	return {
-		...childEnv(launched, agentDir),
+		...childEnv(launched, runDir, spec),
 		...Object.fromEntries(kept),
-		PI_CODING_AGENT_DIR: agentDir,
+		PI_CODING_AGENT_DIR: spec.agentDir,
 		[RUN_PANE_ENV]: runDir,
 		[RUN_HOST_ENV]: String(process.pid),
 		[PANE_ENV]: pane.session,
@@ -157,18 +191,95 @@ function connect(child: ChildProcess, onEvent: (event: RpcRecord) => void) {
 		});
 }
 
+function setSessionCwd({ cwd, sessionFile }: RpcHostSpec): void {
+	if (!sessionFile) return;
+	const transcript = readFileSync(sessionFile, "utf8");
+	const end = transcript.indexOf("\n");
+	const header: unknown = JSON.parse(transcript.slice(0, end));
+	if (!header || typeof header !== "object" || !("type" in header) || header.type !== "session") {
+		throw new Error("the saved conversation has no session header");
+	}
+	if ("cwd" in header && header.cwd === cwd) return;
+	writeAtomicPrivateFile(sessionFile, JSON.stringify({ ...header, cwd }) + transcript.slice(end));
+}
+
+function generationProcesses(runDir: string, generation: number, child: ChildProcess) {
+	const off = generationDefinition(runDir, generation)?.sandbox?.state?.kind === "off";
+	const reaper = off ? watchRunProcesses(child) : undefined;
+	const signal = async (requested: NodeJS.Signals) => {
+		if (reaper) await reaper.capture();
+		child.kill(requested);
+	};
+	return {
+		stop(requested: NodeJS.Signals) {
+			void signal(requested);
+			setTimeout(() => void signal("SIGKILL"), STOP_GRACE_MS).unref();
+		},
+		async capture() {
+			await reaper?.capture();
+		},
+		async reap() {
+			if (reaper && !(await reaper.reap())) noteProcessCleanupUncertain(runDir, generation);
+		},
+	};
+}
+
 async function host(runDir: string): Promise<void> {
 	const seat = claimGeneration(runDir);
 	if (!seat) return;
 	const { spec } = seat;
+	try {
+		setSessionCwd(spec);
+	} catch (error) {
+		seat.save({ notStarted: `its saved conversation could not be opened in ${spec.cwd} (${String(error)})` });
+		return;
+	}
 	diag(spec.agentDir, "host.start", { run: basename(runDir), pane: spec.pane !== undefined });
-	if (spec.pane) return paneHost(runDir, seat, spec.pane);
+	const owner = spec.owner;
+	if (owner && !runOwnerAlive(owner)) {
+		seat.save({ notStarted: "its orchestrator run's generation ended" });
+		return;
+	}
+	const checkOwner =
+		owner &&
+		setInterval(() => {
+			if (runOwnerAlive(owner)) return;
+			clearInterval(checkOwner);
+			process.kill(process.pid, "SIGTERM");
+		}, 500);
+	try {
+		const pi = piRuntime();
+		const snapshot = spec.fork?.full;
+		const full = snapshot?.version === pi.version ? snapshot : undefined;
+		if (snapshot && !full) rmSync(snapshot.source, { force: true });
+		const command = [
+			pi.entry,
+			...spec.args,
+			...(full ? ["--fork", full.source] : spec.fork ? ["--system-prompt", spec.fork.systemPrompt] : []),
+		];
+		if (spec.pane) {
+			if (full) seat.save({ fullFork: true });
+			await paneHost(runDir, seat, spec.pane, command);
+		} else {
+			await rpcHost(runDir, seat, command, full ? { ...spec, prompt: full.task, promptImages: undefined } : spec);
+		}
+	} finally {
+		clearInterval(checkOwner);
+		if (spec.orchestrates) {
+			const { nestedSessionId, stopNestedRuns } = await import("./run-tree.ts");
+			const sessionId = nestedSessionId(runDir, spec.generation);
+			if (sessionId) await stopNestedRuns(spec.agentDir, sessionId);
+		}
+	}
+}
 
-	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
+async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: RpcHostSpec): Promise<void> {
+	const child = spawn(process.execPath, command, {
 		cwd: spec.cwd,
-		env: childEnv(process.env, spec.agentDir),
+		env: childEnv(process.env, runDir, spec),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
+	const processes = generationProcesses(runDir, spec.generation, child);
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 		child.on("exit", (code, signal) => resolve({ code, signal }));
 		// A pi that could not be spawned never exits, so the reason goes where its stderr would have gone.
@@ -181,7 +292,7 @@ async function host(runDir: string): Promise<void> {
 	diag(spec.agentDir, "host.spawned", { run: basename(runDir), child: child.pid });
 
 	const approvals = new Map<string, number>();
-	const answerDialog = (id: string, answer: RunApprovalAnswer | undefined) => {
+	const answerDialog = (id: string, answer: RunQuestionAnswer | undefined) => {
 		approvals.delete(id);
 		child.stdin?.write(`${JSON.stringify({ type: "extension_ui_response", id, ...dialogAnswer(answer) })}\n`);
 	};
@@ -208,6 +319,7 @@ async function host(runDir: string): Promise<void> {
 	const stored = new Promise<void>((resolve) => {
 		reported = resolve;
 	});
+	let agentBusy = false;
 	const work = startGeneration({
 		runDir,
 		spec,
@@ -216,8 +328,8 @@ async function host(runDir: string): Promise<void> {
 			 * A prompt steers pi at its next safe point when it works and starts it when it is idle, because a bare steer would
 			 * wait on an idle pi for a prompt that never comes.
 			 */
-			give: async (text) => {
-				const reply = await request({ type: "prompt", message: text, streamingBehavior: "steer" });
+			give: async (text, images) => {
+				const reply = await request({ type: "prompt", message: text, images, streamingBehavior: "steer" });
 				return reply.success ? true : { refused: reply.error === undefined ? undefined : String(reply.error) };
 			},
 			quiet: async () => {
@@ -225,7 +337,7 @@ async function host(runDir: string): Promise<void> {
 					isStreaming?: boolean;
 					pendingMessageCount?: number;
 				};
-				return !now.isStreaming && !now.pendingMessageCount;
+				return !agentBusy && !now.isStreaming && !now.pendingMessageCount;
 			},
 			availableModels: async () =>
 				((await request({ type: "get_available_models" })).data as { models?: { provider: string; id: string }[] })
@@ -241,7 +353,7 @@ async function host(runDir: string): Promise<void> {
 		work.stop();
 		withdrawApprovals();
 		// pi ends its work in order on a SIGTERM, its shell commands included.
-		child.kill("SIGTERM");
+		processes.stop("SIGTERM");
 	});
 	void exited.then((exit) =>
 		work.end(
@@ -255,19 +367,36 @@ async function host(runDir: string): Promise<void> {
 	);
 
 	const request = connect(child, (event) => {
+		if (event.type === "agent_start") agentBusy = true;
 		if (event.type === "message_end") work.messageEnded(event.message as Parameters<typeof work.messageEnded>[0]);
 		if (event.type === "tool_execution_end")
 			work.toolEnded({ toolName: event.toolName, isError: event.isError, result: event.result });
 		if (event.type === "agent_settled") {
+			agentBusy = false;
 			if (event.aborted === true || stopped) work.end({ status: "stopped", error: "its work was stopped" });
 			else void work.settled();
+		}
+		if (
+			spec.orchestrates &&
+			event.type === "extension_ui_request" &&
+			event.method === "setStatus" &&
+			event.statusKey === NESTED_WORK_STATUS
+		) {
+			work.nestedWorkChanged(event.statusText === "Waiting");
 		}
 		if (
 			event.type === "extension_ui_request" &&
 			typeof event.id === "string" &&
 			DIALOGS.includes(String(event.method))
 		) {
-			const ask = event.method === "select" && !stopped ? runApprovalAsked(event.title) : undefined;
+			const ask = !stopped
+				? runDialogAsked({
+						method: event.method,
+						title: event.title,
+						options: event.options,
+						message: event.message,
+					})
+				: undefined;
 			if (ask && storeRunApprovalRequest(runDir, spec.generation, { id: event.id, ...ask })) {
 				approvals.set(event.id, Date.now());
 			} else answerDialog(event.id, undefined);
@@ -281,22 +410,29 @@ async function host(runDir: string): Promise<void> {
 	await stored;
 	clearInterval(watching);
 	withdrawApprovals();
+	await processes.capture();
 	child.stdin?.end();
-	seat.save({ exit: await exited });
+	const exit = await exited;
+	await processes.reap();
+	seat.save({ exit });
 }
 
-async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHostSpec["pane"]>): Promise<void> {
+async function paneHost(
+	runDir: string,
+	seat: HostSeat,
+	pane: NonNullable<RpcHostSpec["pane"]>,
+	command: string[],
+): Promise<void> {
 	const { spec } = seat;
 	// Ctrl+C reaches the pane's process group while its pi does not hold the terminal, so it is not the host's to act on.
 	process.on("SIGINT", () => {});
 	// Its pane ended from outside, as by tmux kill-session, hangs its process group up. The hang-up may reach the host
 	// alone, its pane's session leader, so its pi is passed it.
 	let paneEnded = false;
-	let running: ChildProcess | undefined;
+	let processes: ReturnType<typeof generationProcesses> | undefined;
 	process.on("SIGHUP", () => {
 		paneEnded = true;
-		running?.kill("SIGHUP");
-		setTimeout(() => running?.kill("SIGKILL"), STOP_GRACE_MS).unref();
+		processes?.stop("SIGHUP");
 	});
 	let launched: Record<string, string>;
 	try {
@@ -312,12 +448,12 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 		return;
 	}
 	const saidBefore = stderrSize(runDir);
-	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
+	const child = spawn(process.execPath, command, {
 		cwd: spec.cwd,
-		env: paneChildEnv(launched, process.env, runDir, pane, spec.agentDir),
+		env: paneChildEnv(launched, process.env, runDir, pane, spec),
 		stdio: "inherit",
 	});
-	running = child;
+	processes = generationProcesses(runDir, spec.generation, child);
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 		child.on("exit", (code, signal) => resolve({ code, signal }));
 		child.on("error", (error) => {
@@ -331,9 +467,10 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 	process.on("SIGTERM", () => {
 		stopped = true;
 		sealRunInbox(runDir, spec.generation);
-		child.kill("SIGTERM");
+		processes?.stop("SIGTERM");
 	});
 	const exit = await exited;
+	await processes.reap();
 	const stored = seat.takeChild();
 	let failed: Pick<RpcHostState, "outcome" | "reportSeq"> = {};
 	if (stored.reportSeq === undefined && !stored.idle) {

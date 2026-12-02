@@ -654,6 +654,7 @@ const agentView: InlineExtension = {
 									projectTrusted: ctx.isProjectTrusted(),
 								}).getExternalEditorCommand(),
 							loadPastSessions,
+							agentDir: getAgentDir(),
 							loadViewMode: () => loadViewMode(getAgentDir()),
 							saveViewMode: (mode) => saveViewModeIfWritable(getAgentDir(), mode),
 							setTitle: (title) => ctx.ui.setTitle(title ?? sessionTitle()),

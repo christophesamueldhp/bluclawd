@@ -1,3 +1,4 @@
+import { PROCESS_CLEANUP_UNCERTAIN } from "./run-process-reaper.ts";
 import { formatRunLabel, isLegacyRun, type SubagentRunRecord, type SubagentRunScheduler } from "./runs.ts";
 import { type CallResult, type CallsUnderWay, whileCalled } from "./settling.ts";
 import { legacyRunRefusal } from "./tmux-runs.ts";
@@ -6,7 +7,7 @@ import type { ParentScopeViews } from "./views.ts";
 export interface StopDeps {
 	scheduler: Pick<SubagentRunScheduler, "cancelRun" | "whenFinal">;
 	runs: Pick<ParentScopeViews, "open" | "findOpen">;
-	calls: Pick<CallsUnderWay, "kind" | "stop">;
+	calls: Pick<CallsUnderWay, "kind" | "stop" | "stopAll">;
 }
 
 export async function stopTarget(
@@ -55,7 +56,8 @@ function stopMembersThenChain(
 	const stopping = members.map(({ record }) =>
 		stopRun(deps, record, signal, kind ? `Its ${kind} ${target} was stopped` : undefined),
 	);
-	if (chain) deps.calls.stop(target);
+	if (target === "all") deps.calls.stopAll();
+	else if (chain) deps.calls.stop(target);
 	return Promise.all(stopping);
 }
 
@@ -68,6 +70,12 @@ async function stopRun(
 	const label = formatRunLabel(run);
 	scheduler.cancelRun(run.runId, "model", reason);
 	const final = await whileCalled(scheduler.whenFinal(run.runId), signal);
+	if (final?.processCleanupUncertain) {
+		return {
+			text: `Could not confirm all processes for ${label} stopped. ${PROCESS_CLEANUP_UNCERTAIN}`,
+			stopped: false,
+		};
+	}
 	if (isLegacyRun(run) && final?.status === "closed") {
 		return { text: `Stopped ${label}: its pi in tmux ended. ${legacyRunRefusal(final)}`, stopped: true };
 	}
