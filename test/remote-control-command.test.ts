@@ -64,8 +64,9 @@ describe("/remote-control", () => {
 		secret = "Qm3xZ8vT1pLk9sWc2rYb0A";
 		vi.spyOn(OrchestratorClient.prototype, "ensureDaemon").mockResolvedValue(true);
 		vi.spyOn(OrchestratorClient.prototype, "getDaemonInfo").mockResolvedValue({
+			running: true,
 			buildId: currentDaemonBuildId(),
-		} as never);
+		});
 		vi.spyOn(OrchestratorClient.prototype, "remote").mockImplementation(async (action) => {
 			actions.push(action);
 			if (action.action === "on") enabled = true;
