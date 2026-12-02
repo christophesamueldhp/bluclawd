@@ -124,7 +124,11 @@ export class ServerSupervisor {
 			if (paneId === record.id || file === record.sessionFile) this.droppedPaneOn.delete(file);
 		}
 		if (record.sessionFile) this.releaseDeletedFile(record.sessionFile);
-		const found = this.paneRow(record.id);
+		let found = this.paneRow(record.id);
+		if (found && found.pane.record.sessionFile !== record.sessionFile) {
+			this.paneEnded(found, "resume");
+			found = undefined;
+		}
 		const previous = found && this.isLive(found) ? found : undefined;
 		const silent = found && !previous ? found : undefined;
 		const back = silent && wokeFromSilence(silent, record) ? silent : undefined;
@@ -135,15 +139,14 @@ export class ServerSupervisor {
 		const started = this.takeStarting(record);
 		const claimed = previous ? undefined : started;
 		const last = previous ?? back;
-		const renewedBySlashNew = previous !== undefined && previous.pane.record.sessionFile !== record.sessionFile;
 		const carriedOver = last
 			? {
-					...(renewedBySlashNew ? {} : { createdAt: last.pane.record.createdAt }),
+					createdAt: last.pane.record.createdAt,
 					pinned: last.pane.record.pinned,
 					sortOrder: last.pane.record.sortOrder,
 				}
 			: stored && paneMeta(stored);
-		const label = renewedBySlashNew ? record.label : nameOf(previous?.pane.record ?? stored, record.label);
+		const label = nameOf(previous?.pane.record ?? stored, record.label);
 		const pane: Pane = {
 			record: cloneInstance({ ...record, ...carriedOver, label, paneLabel: record.label }),
 			activity,
@@ -165,8 +168,6 @@ export class ServerSupervisor {
 			row.start = undefined;
 			this.enterLast(rowId, row, "live");
 		}
-		if (renewedBySlashNew && !(record.sessionFile && existsSync(record.sessionFile)))
-			removeInstance(this.deps.dir, rowId);
 		this.persistRow(rowId, pane);
 		if (back || supersededSilent) this.persistSilent();
 		this.closeOrphanedRun(rowId, record, activity);

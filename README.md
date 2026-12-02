@@ -311,7 +311,9 @@ session `pi` starts in a terminal is normal until ← opens agent view. Ctrl+c t
 one. Ctrl+c twice, `exit` or `/exit` leave tmux while it keeps running, even with the terminal
 closed, and so does a single ctrl+d; running `pi` again starts a new session and lists them all.
 Ctrl+c while a turn runs stops the turn, and `/quit` ends any session. Ending a session kills a
-turn in progress with its pi, and the session stays listed as a stopped row. In agent view,
+turn in progress with its pi, and the session stays listed as a stopped row. `/new` keeps the
+previous saved session as a stopped row and gives the new session its own row. Open the old
+row with enter or → to resume it. In agent view,
 ctrl+c twice or `exit` leave tmux, and ctrl+x on a running session ends its pi and keeps its row as
 stopped, and a second press deletes the row; on this terminal's own session the first press stops
 its turn and the second moves the terminal to agent view with no session of its own once the session you came from is deleted. The list can be empty, and esc quits from
