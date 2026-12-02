@@ -35,7 +35,7 @@ import type { RunEntry } from "./directory.ts";
 import { generationSlot } from "./generation-slot.ts";
 import { generationDefinition } from "./generation-state.ts";
 import { createGenerations, type ParentNotice } from "./generations.ts";
-import { registerIntegration } from "./integration.ts";
+import { type IntegrationDeps, registerIntegration } from "./integration.ts";
 import { SUBAGENT_TOOL_PARAMETERS, subagentInvocation } from "./invocation.ts";
 import {
 	PARENT_MESSAGE_ADDRESS,
@@ -94,6 +94,7 @@ export interface SubagentExtensionOptions {
 	batchWindowMs?: number;
 	now?: () => number;
 	runPolicy?: () => RunPolicy | undefined;
+	runIntegration?: IntegrationDeps["runIntegration"];
 	relayQuestion?: Parameters<typeof createGenerations>[0]["relayQuestion"];
 }
 
@@ -710,12 +711,15 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		if (!options.runPolicy && !launchedBy) {
 			collaborateAsParent(pi, { agentDir: resolveAgentDir });
 			registerWorkspaceCleanup(pi, { agentDir: resolveAgentDir, scope: () => parentScope.current(), directory });
+		}
+		if (!launchedBy) {
 			registerIntegration(pi, {
 				agentDir: resolveAgentDir,
 				scope: () => parentScope.current(),
 				onBranch: (entryId) => parentScope.onBranch(entryId),
 				directory,
 				whenFinal: (runId) => scheduler.whenFinal(runId),
+				runIntegration: options.runIntegration,
 			});
 		}
 
