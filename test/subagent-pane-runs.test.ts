@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -70,6 +70,61 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 	afterEach(async () => {
 		await pi?.stop();
 		pi = undefined;
+	});
+
+	it.each([
+		{ mode: "print", args: ["-p", "--", "Delegate the look."] },
+		{ mode: "json", args: ["--mode", "json", "--", "Delegate the look."] },
+		{ mode: "rpc", args: ["--mode", "rpc"] },
+	])("launches an RPC run from a $mode session in agent view's tmux", async ({ mode, args }) => {
+		const real = await startOrchestrator();
+		pi = real;
+		const gate = join(real.cwd, "look.go");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look." } },
+			{ text: "done" },
+		]);
+		real.script("look", [{ text: "Looked.", until: gate }]);
+		const pane = real.start(args);
+		if (mode === "rpc") {
+			real.tmux.sendKeys(pane, [JSON.stringify({ type: "prompt", message: "Delegate the look." }), "Enter"]);
+		}
+		await real.waitForRequests("look", 1);
+		const { runId } = runRecord(real.agentDir, "look");
+		expect(real.tmux.hasSession(runPaneSession(runId, 0))).toBe(false);
+		writeFileSync(gate, "");
+		await real.waitForRequests("main", 2);
+	});
+
+	it("ignores project subagents.panes and shows one warning naming global settings", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		const projectSettings = join(real.cwd, ".pi");
+		mkdirSync(projectSettings);
+		writeFileSync(join(projectSettings, "settings.json"), JSON.stringify({ subagents: { panes: false } }));
+		const gate = join(real.cwd, "second.go");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "explorer", name: "first", task: "Look once." } },
+			{ tool: "subagent", args: { agent: "explorer", name: "second", task: "Look again." } },
+			{ text: "done" },
+		]);
+		real.script("first", [{ text: "Looked." }]);
+		real.script("second", [{ text: "Looked again.", until: gate }]);
+		const pane = real.start(["--approve"]);
+		const warning = "Project subagents.panes is ignored.";
+		await waitFor(() => {
+			const screen = real.tmux.capture(pane, 200).join("\n");
+			expect(screen.match(/Project subagents\.panes is ignored\./g)).toHaveLength(1);
+			expect(screen).toContain("global settings.json");
+		});
+		real.tmux.sendKeys(pane, ["Delegate twice.", "Enter"]);
+		await real.waitForRequests("second", 1);
+		const { runId } = runRecord(real.agentDir, "second");
+		expect(real.tmux.hasSession(runPaneSession(runId, 0))).toBe(true);
+		const warnings = real.tmux.capture(pane, 200).filter((line) => line.includes(warning));
+		expect(warnings.length).toBeLessThanOrEqual(1);
+		writeFileSync(gate, "");
+		await real.waitForRequests("main", 3);
 	});
 
 	it("works in a pane the user can watch, as it would on RPC, and its pane closes once its Report is stored", async () => {
@@ -218,6 +273,9 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 			real.attach(pane);
 			await waitFor(() => expect(real.shown()).toBe(pane));
 			crash(real, orchestrator);
+			const settingsPath = join(real.agentDir, "settings.json");
+			const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+			writeFileSync(settingsPath, JSON.stringify({ ...settings, subagents: { panes: false } }));
 			const reopened = real.start(["--session", sessionFile]);
 			const panel = () => real.tmux.capture(reopened, 80).join("\n");
 			await waitFor(() => expect(panel()).toMatch(/look\s.*needs input/));

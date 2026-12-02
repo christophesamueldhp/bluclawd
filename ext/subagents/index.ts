@@ -17,7 +17,12 @@ import { commandBlock } from "../_shared/command-block.ts";
 import { focusedComponent, isPromptEditor } from "../_shared/focus.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { pistatuslineDrawsFooter } from "../_shared/pistatusline.ts";
-import { DEFAULT_SUBAGENT_MAX_DEPTH, runsInPanes, subagentMaxDepth } from "../_shared/settings.ts";
+import {
+	DEFAULT_SUBAGENT_MAX_DEPTH,
+	hasProjectPaneSetting,
+	runsInPanes,
+	subagentMaxDepth,
+} from "../_shared/settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
 import { publishSubagentPanel } from "../_shared/subagent-panel.ts";
 import { timed } from "../_shared/timing.ts";
@@ -150,6 +155,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		let activeTurnIndex = 0;
+		const warnedAboutProjectPanes = new Set<string>();
 		let catalog: AgentDefinitionCatalog | undefined;
 		let unpublish: (() => void) | undefined;
 		const now = options.now ?? Date.now;
@@ -331,12 +337,10 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 
 		const runPane = async (): Promise<string | undefined> => {
 			const ctx = parentScope.context();
-			if (!ctx) return undefined;
+			if (ctx?.mode !== "tui") return undefined;
 			const root = options.runPolicy?.()?.rootOrchestrator;
 			if (!root && !pane) return undefined;
-			const settings = SettingsManager.create(root?.cwd ?? ctx.cwd, resolveAgentDir(), {
-				projectTrusted: root?.projectTrusted ?? ctx.isProjectTrusted(),
-			});
+			const settings = SettingsManager.create(ctx.cwd, resolveAgentDir(), { projectTrusted: false });
 			if (!runsInPanes(settings)) return undefined;
 			if (!root) return pane;
 			const instances = await new OrchestratorClient().list().catch(() => []);
@@ -502,10 +506,17 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			parentScope.enter(ctx, `Session replaced (${event.reason})`);
 			activeTurnIndex = 0;
 			extensions = discoveredExtensions;
-			maxDepth = subagentMaxDepth(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), (message) =>
-				ctx.ui.notify(message, "warning"),
-			);
-			if (!options.runPolicy) userMaxActiveRuns(agentDir, (message) => ctx.ui.notify(message, "warning"));
+			const settings = SettingsManager.create(ctx.cwd, agentDir);
+			maxDepth = subagentMaxDepth(settings, (message) => ctx.ui.notify(message, "warning"));
+			if (!options.runPolicy) {
+				userMaxActiveRuns(agentDir, (message) => ctx.ui.notify(message, "warning"));
+				if (!warnedAboutProjectPanes.has(ctx.cwd) && hasProjectPaneSetting(settings)) {
+					warnedAboutProjectPanes.add(ctx.cwd);
+					const message = "Project subagents.panes is ignored. Set it in the global settings.json.";
+					if (ctx.mode === "print" || ctx.mode === "json") process.stderr.write(`Warning: ${message}\n`);
+					else ctx.ui.notify(message, "warning");
+				}
+			}
 			catalog = discoverAgentDefinitions({
 				cwd: ctx.cwd,
 				agentDir,
@@ -543,6 +554,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 					retellReport,
 				},
 				ctx,
+				await runPane(),
 			);
 
 			unpublish?.();

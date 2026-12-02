@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { piPackageRoot } from "../daemon/orchestrator-client.ts";
+import { runPaneSession } from "../daemon/run-queue.ts";
+import { PANE_ENV } from "../daemon/tmux.ts";
 import { relayedRunOutbox } from "../ext/subagents/run-mailbox.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
 import {
@@ -240,8 +242,8 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		4 * readinessMs,
 	);
 
-	async function crashWithQueuedMember(real: RealPi, cli?: string, agent?: typeof writer) {
-		addSettings(real, { subagents: { panes: false, maxActive: 1 } });
+	async function crashWithQueuedMember(real: RealPi, cli?: string, agent?: typeof writer, panes = false) {
+		addSettings(real, { subagents: { panes, maxActive: 1 } });
 		const names = ["first", "second"];
 		const gate = (name: string) => join(real.cwd, `${name}.go`);
 		const launchBatch = batch(names, agent);
@@ -266,6 +268,42 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		expect(hostState(runDirOf(real.agentDir, queued))).toBeUndefined();
 		return { sessionFile, working, queued, launchBatch };
 	}
+
+	it.each([
+		{ wasPane: false, nowInPane: true, panesEnabled: true, kind: "pane" },
+		{ wasPane: true, nowInPane: false, panesEnabled: true, kind: "rpc" },
+		{ wasPane: true, nowInPane: true, panesEnabled: false, kind: "rpc" },
+	])(
+		"recovers an unstarted generation as $kind (wasPane=$wasPane, nowInPane=$nowInPane, panesEnabled=$panesEnabled)",
+		{ timeout: 4 * readinessMs },
+		async ({ wasPane, nowInPane, panesEnabled, kind }) => {
+			const real = await startOrchestrator();
+			pi = real;
+			const { sessionFile, working, queued } = await crashWithQueuedMember(real, undefined, undefined, wasPane);
+			expect(recordOf(real, queued).kind).toBe(wasPane ? "pane" : "rpc");
+			const workingPid = hostOf(real, working).hostPid;
+			addSettings(real, { subagents: { panes: panesEnabled, maxActive: 1 } });
+			const gate = join(real.cwd, "recovered.go");
+			real.script(queued, [{ text: "Recovered.", until: gate }]);
+			const args = ["--session", sessionFile];
+			const pane = nowInPane
+				? real.start(args)
+				: real.tmux.newSession({
+						cwd: real.cwd,
+						command: ["env", "-u", PANE_ENV, "-u", "TMUX", process.execPath, PI_CLI],
+						args: ["--model", "faux/faux-1", ...args],
+					});
+			await real.waitForRequests(queued, 1);
+			const record = recordOf(real, queued);
+			expect(real.tmux.hasSession(runPaneSession(record.runId, record.generation))).toBe(kind === "pane");
+			expect(record.kind).toBe(kind);
+			expect(hostOf(real, queued).launch?.pane?.parent).toBe(kind === "pane" ? pane : undefined);
+			expect(hostOf(real, working).hostPid).toBe(workingPid);
+			expect(recordOf(real, working).kind).toBe(wasPane ? "pane" : "rpc");
+			writeFileSync(gate, "");
+			await waitFor(() => expect(recordOf(real, queued).status).toBe("closed"));
+		},
+	);
 
 	it(
 		"fails a queued generation whose pi is gone and resumes it with the current pi",

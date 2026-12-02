@@ -73,7 +73,7 @@ export interface SubagentRunRecord {
 }
 
 export interface SubagentRunController {
-	markRunning(): void;
+	markRunning(kind?: LatestGenerationKind): void;
 	recordPane(pane: string): void;
 	updateActivity(activity: AgentActivity): void;
 	updateUsage(totals: SessionUsage): void;
@@ -461,8 +461,9 @@ export class SubagentRunScheduler<C = unknown> {
 		const inactive = () =>
 			managed.record.generation !== generation || isTerminalSubagentStatus(managed.record.status);
 		const controller: SubagentRunController = {
-			markRunning: () => {
+			markRunning: (kind) => {
 				if (inactive() || managed.record.status === "stopping") return;
+				if (kind) managed.record.kind = kind;
 				managed.record.status = "running";
 				this.emitChange(managed);
 			},

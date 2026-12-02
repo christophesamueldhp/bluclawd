@@ -175,7 +175,7 @@ export interface RunAdmission {
 		changes?: ResumeChanges,
 	): Promise<AdmissionResult>;
 	adopt(run: Readonly<SubagentRunRecord>): void;
-	recover(run: Readonly<SubagentRunRecord>, ctx: AdmissionContext): boolean;
+	recover(run: Readonly<SubagentRunRecord>, ctx: AdmissionContext, eligiblePane?: string): boolean;
 }
 
 interface Entry {
@@ -961,7 +961,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			);
 		},
 
-		recover(run, ctx) {
+		recover(run, ctx, eligiblePane) {
 			const scope = deps.scope.current();
 			const agentDir = deps.agentDir();
 			const storage = ensureRunStorageDir(agentDir, run.parentSessionId, run.runId);
@@ -977,7 +977,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				workspace !== undefined &&
 				spec.sessionFile !== undefined &&
 				!workspaceDefinition(runDir, run.generation - 1);
-			const pane = spec.pane && { ...spec.pane, parent: deps.pane() ?? spec.pane.parent };
 			const plan = run.chain && readChainPlan(chainPlanPath(agentDir, run.parentSessionId, run.chain));
 			const stepKeepsWorktree =
 				plan &&
@@ -1000,8 +999,9 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 							...(inheritsChainWorktree ? { worktreeMade: true } : {}),
 							...(firstResumeWorktree ? { worktreeMade: false } : {}),
 							...(stepKeepsWorktree ? { keepWorktree: true } : {}),
-							...(pane ? { parentPane: pane.parent } : {}),
-							recovered: pane ? { ...spec, pane } : spec,
+							parentPane: eligiblePane,
+							recovered: spec,
+							currentPane: deps.pane(),
 						},
 						{ cwd: ctx.cwd, trusted: ctx.isProjectTrusted() },
 					),
