@@ -109,7 +109,7 @@ function deadOwner(base: string): boolean {
 	return started !== undefined && started !== owner[2];
 }
 
-function stopPrivateTmux(base: string): number[] {
+export function stopPrivateTmux(base: string): number[] {
 	const groups: number[] = [];
 	for (const socket of [new Tmux(join(base, "s")).socket, join(base, "t.sock")]) {
 		if (!lstatSync(dirname(socket), { throwIfNoEntry: false })?.isDirectory()) continue;

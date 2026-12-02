@@ -8,7 +8,7 @@ import { runTrial } from "../scripts/eval-delegation.ts";
 import { fauxDir } from "./fixtures/real-pi/faux.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
 import { FAUX, hasTmux, startRealPi } from "./helpers/real-pi.ts";
-import { endLeftovers, isZombie } from "./helpers/test-processes.ts";
+import { endLeftovers, isZombie, stopPrivateTmux } from "./helpers/test-processes.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 const LIFETIME_MS = 3 * readinessMs;
@@ -184,9 +184,11 @@ if (crashReady) {
 	it("runs until its test process is killed", async () => {
 		const real = await startRealPi();
 		try {
-			const pane = real.start();
+			real.script("main", [{ text: "Ready." }]);
+			const pane = real.start(["--", "Say ready."]);
 			real.attach(pane);
 			await waitFor(() => expect(real.shown()).toBe(pane));
+			await waitFor(async () => expect((await real.rows()).some((row) => row.pane === pane)).toBe(true));
 			writeFileSync(crashReady, String(process.pid));
 			await new Promise((resolve) => setTimeout(resolve, readinessMs));
 		} finally {
@@ -264,13 +266,13 @@ if (crashReady) {
 				await waitFor(() => expect(processes.filter(alive)).toEqual([]));
 				expect(existsSync(untouched)).toBe(true);
 			} finally {
-				if (alive(owner)) process.kill(owner, "SIGKILL");
+				if (alive(owner)) {
+					process.kill(owner, "SIGKILL");
+					await waitFor(() => expect(alive(owner)).toBe(false));
+				}
 				for (const name of readdirSync(root).filter((dir) => dir.startsWith("bc-real-"))) {
 					const base = join(root, name);
-					for (const socket of [join(base, "s", "tmux.sock"), join(base, "t.sock")]) {
-						spawnSync("tmux", ["-S", socket, "kill-server"], { stdio: "ignore" });
-					}
-					await endLeftovers(base);
+					await endLeftovers(base, stopPrivateTmux(base));
 				}
 			}
 		},
