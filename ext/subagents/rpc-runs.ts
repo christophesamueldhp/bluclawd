@@ -268,6 +268,9 @@ function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: st
 	const extensions = launch.parentPane
 		? [child, PANE_CHILD_EXTENSION, ...inherited, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
 		: [child, ...inherited, ...providers];
+	const excludedTools = launch.definition.disallowedTools?.includes(SUBAGENT_MESSAGE_TOOL)
+		? [...MCP_TOOLS, SUBAGENT_MESSAGE_TOOL]
+		: MCP_TOOLS;
 	return [
 		...(launch.parentPane ? [] : ["--mode", "rpc"]),
 		"-ne",
@@ -281,7 +284,7 @@ function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: st
 		"--tools",
 		[...new Set([...launch.tools, SUBAGENT_MESSAGE_TOOL])].join(","),
 		"--exclude-tools",
-		MCP_TOOLS.join(","),
+		excludedTools.join(","),
 		"--name",
 		launch.name,
 		"--append-system-prompt",

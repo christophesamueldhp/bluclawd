@@ -100,7 +100,7 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 				description: "Reads.",
 				instructions: "Read pages.",
 				tools: ["read", "grep", "webfetch", "websearch?"],
-				disallowedTools: ["grep"],
+				disallowedTools: ["grep", "subagent_message"],
 			};
 			const again = join(real.agentDir, "again.go");
 			const finish = join(real.agentDir, "finish.go");
@@ -119,6 +119,7 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 			const pane = real.start(["--tools", "read,grep,subagent,write,webfetch,websearch", "--", "delegate"]);
 			const notice = /researcher\s+names\s+no\s+tools/;
 			const screenText = async () => (await real.tmux.captureAsync(pane, 200)).join("\n");
+			await real.waitForRequests("main", 1);
 			await waitFor(async () => {
 				const screen = await screenText();
 				expect(screen).toMatch(notice);
@@ -135,7 +136,7 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 			await real.waitForRequests("main", 3);
 			const lead = real.requests("lead");
 			expect(toolNames(lead[0])).toEqual(["grep", "read", "subagent", "subagent_message", "webfetch"]);
-			expect(toolNames(real.requests("reader")[0])).toEqual(["read", "subagent_message", "webfetch"]);
+			expect(toolNames(real.requests("reader")[0])).toEqual(["read", "webfetch"]);
 			expect(lastToolResult(lead[2])?.text).toContain("cannot give a child: websearch");
 			expect(real.requests("refused")).toHaveLength(0);
 		},
