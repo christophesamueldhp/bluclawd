@@ -28,6 +28,7 @@ import {
 	runTaskText,
 	SUBAGENT_MESSAGE_TOOL,
 } from "./messages.ts";
+import { RPC_PROVIDER_EXTENSIONS_ENV } from "./nested-runtime.ts";
 import { truncateUtf8Safe } from "./results.ts";
 import { type RpcDenyRules, RUN_DEFINITION_FLAG, WRITE_TOOLS } from "./rpc-child.ts";
 import { prepareRpcHost, type RpcHostSpec, STOP_GRACE_MS, stopRpcHost } from "./rpc-host.ts";
@@ -72,13 +73,14 @@ import {
 import { readChainResult, readRunReports, storedRunReportTextPath } from "./storage.ts";
 import { sessionUsage } from "./usage.ts";
 
-const RPC_PROVIDER_EXTENSIONS_ENV = "BLUCLAWD_RPC_PROVIDER_EXTENSIONS";
 const CHILD_EXTENSION = fileURLToPath(new URL("./rpc-child.ts", import.meta.url));
 const PANE_CHILD_EXTENSION = fileURLToPath(new URL("./pane-child.ts", import.meta.url));
+const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", import.meta.url));
 
 const READ_TOOLS = ["read", "grep", "find", "ls"];
 export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
-const RPC_TOOLS = [...READ_TOOLS, "codemode", ...WORKTREE_TOOLS];
+export const DELEGATE_TOOL = "subagent";
+const RPC_TOOLS = [...READ_TOOLS, "codemode", ...WORKTREE_TOOLS, DELEGATE_TOOL];
 const OPTIONAL_TOOL = "?";
 const DEFAULT_RPC_TOOLS = [...READ_TOOLS, "codemode"].map((tool) => `${tool}${OPTIONAL_TOOL}`);
 
@@ -109,6 +111,7 @@ export interface RpcLaunch {
 }
 
 export interface RunDefinition extends AgentDefinition {
+	depth?: number;
 	tools: string[];
 	deny: RpcDenyRules[];
 	cwd: string;
@@ -159,14 +162,17 @@ export function rpcRunTools(
 	definition: Pick<AgentDefinition, "name" | "tools">,
 	available: readonly string[],
 	shell: RunContainmentReady | undefined,
+	canDelegate = true,
 ): { ok: true; tools: string[] } | { ok: false; error: string } {
-	const listed = definition.tools ?? DEFAULT_RPC_TOOLS;
+	const listed = (definition.tools ?? DEFAULT_RPC_TOOLS).filter(
+		(tool) => canDelegate || toolName(tool) !== DELEGATE_TOOL,
+	);
 	const givable = (tool: string) => available.includes(tool) && (tool !== "bash" || shell?.ok === true);
 	const refused = listed.map(toolName).filter((tool) => !RPC_TOOLS.includes(tool));
 	if (refused.length > 0) {
 		return {
 			ok: false,
-			error: `Subagent role "${definition.name}" names tools a run on pi's RPC cannot have: ${refused.join(", ")}. It may only read, script its reads with codemode, and edit files and run commands in a worktree of its own (${RPC_TOOLS.join(", ")}): no MCP, tool search or subagents.`,
+			error: `Subagent role "${definition.name}" names tools a run cannot have: ${refused.join(", ")}. Supported tools: ${RPC_TOOLS.join(", ")}.`,
 		};
 	}
 	const unknown = listed.filter((tool) => !tool.endsWith(OPTIONAL_TOOL) && !available.includes(tool));
@@ -250,9 +256,10 @@ function paneExtensions(agentDir: string, cwd: string): string[] {
 
 function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: string): string[] {
 	const providers = (process.env[RPC_PROVIDER_EXTENSIONS_ENV] ?? "").split(":").filter(Boolean);
+	const child = launch.tools.includes(DELEGATE_TOOL) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
 	const extensions = launch.parentPane
-		? [CHILD_EXTENSION, PANE_CHILD_EXTENSION, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
-		: [CHILD_EXTENSION, ...providers];
+		? [child, PANE_CHILD_EXTENSION, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
+		: [child, ...providers];
 	return [
 		...(launch.parentPane ? [] : ["--mode", "rpc"]),
 		"-ne",
@@ -400,6 +407,7 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 	openRunInbox(launch.runDir, record.generation);
 	const spec: RpcHostSpec = {
 		args: rpcArgs(launch, instructions, runDefinitionPath(launch.runDir, record.generation)),
+		...(launch.tools.includes(DELEGATE_TOOL) ? { orchestrates: true } : {}),
 		cwd: launch.cwd,
 		agentDir: launch.agentDir,
 		prompt: launch.typed

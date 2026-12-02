@@ -163,6 +163,13 @@ export function pathRule(rule: string): { verb: "Read" | "Edit" | "Write"; path:
 	return verb === "Read" || verb === "Edit" || verb === "Write" ? { verb, path: parts.subject } : undefined;
 }
 
+export function fileToolRule(rule: string): { verb: string; path: string } | undefined {
+	const parts = ruleParts(rule);
+	if (!parts) return undefined;
+	const verb = capitalize(parts.verb);
+	return PATH_VERBS.has(verb) ? { verb, path: parts.subject } : undefined;
+}
+
 export function legacyAbsoluteDenyRule(rule: string): string | undefined {
 	const parts = ruleParts(rule);
 	if (!parts || !PATH_VERBS.has(capitalize(parts.verb))) return undefined;

@@ -42,13 +42,24 @@ type CallKind = "batch" | "chain";
 
 export class CallsUnderWay {
 	private readonly calls = new Map<string, { kind: CallKind; stop: AbortController }>();
+	private readonly changed?: () => void;
+
+	constructor(changed?: () => void) {
+		this.changed = changed;
+	}
+
+	get active(): boolean {
+		return this.calls.size > 0;
+	}
 
 	add(id: string, kind: CallKind, stop = new AbortController()): void {
 		this.calls.set(id, { kind, stop });
+		this.changed?.();
 	}
 
 	settled(id: string): void {
 		this.calls.delete(id);
+		this.changed?.();
 	}
 
 	kind(id: string): CallKind | undefined {

@@ -60,3 +60,16 @@ export function remotePort(sm: SettingsManager): number {
 export function runsInPanes(sm: SettingsManager): boolean {
 	return (mergedOneLevel(sm).subagents as { panes?: unknown } | undefined)?.panes !== false;
 }
+
+export const DEFAULT_SUBAGENT_MAX_DEPTH = 3;
+
+export function subagentMaxDepth(sm: SettingsManager, warn: (message: string) => void): number {
+	const global: unknown = sm.getGlobalSettings();
+	const subagents = isPlainObject(global) ? global.subagents : undefined;
+	const maxDepth = isPlainObject(subagents) ? subagents.maxDepth : undefined;
+	if (typeof maxDepth === "number" && Number.isSafeInteger(maxDepth) && maxDepth >= 1) return maxDepth;
+	if (maxDepth !== undefined) {
+		warn(`subagents.maxDepth must be a positive integer; using ${DEFAULT_SUBAGENT_MAX_DEPTH}.`);
+	}
+	return DEFAULT_SUBAGENT_MAX_DEPTH;
+}

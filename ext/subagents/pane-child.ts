@@ -4,6 +4,7 @@ import { PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.
 import { BLOCKING_PROMPT_KINDS } from "../agent-view/self-registration.ts";
 import { promptsFirst, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, type HostSeat } from "./generation-state.ts";
+import { NESTED_WORK_EVENT } from "./nested-runtime.ts";
 import { noteRunError, ORCHESTRATOR_ABSENT_AFTER_MS, PANE_ENDED } from "./rpc-host.ts";
 import { paneApprovalsUnanswerable } from "./run-approvals.ts";
 import { bestEffort, tryTmux } from "./runs.ts";
@@ -155,6 +156,9 @@ export default function paneChild(pi: ExtensionAPI): void {
 
 	pi.on("message_end", (event) => work.messageEnded(event.message));
 	pi.on("tool_execution_end", (event) => work.toolEnded(event));
+	if (spec.orchestrates) {
+		pi.events.on(NESTED_WORK_EVENT, (working) => work.nestedWorkChanged(working === true));
+	}
 
 	pi.on("agent_settled", (event, settled) => {
 		ctx = settled;
