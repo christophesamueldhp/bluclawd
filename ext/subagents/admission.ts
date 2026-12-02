@@ -133,7 +133,7 @@ export interface RunAdmissionDeps {
 	parentThinkingLevel: () => string;
 	scope: ParentScopeChecks;
 	pane: () => string | undefined;
-	runPane: () => string | undefined;
+	runPane: () => string | undefined | Promise<string | undefined>;
 	tools: () => readonly string[];
 	registeredTools: () => readonly string[];
 	ensureQueue: () => Promise<boolean>;
@@ -339,10 +339,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		return { ...entry, runDir, admitted, sessionFile };
 	};
 
-	const paneOf = (): { parentPane?: string } => {
-		const parentPane = deps.runPane();
-		return parentPane ? { parentPane } : {};
-	};
 	const kindOf = (pane: { parentPane?: string }): LatestGenerationKind => (pane.parentPane ? "pane" : "rpc");
 
 	const recheckAtQueueTurn =
@@ -554,6 +550,11 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			);
 		}
 		if (!(await deps.ensureQueue())) return cannot(QUEUE_DOWN);
+		const parentPane = await deps.runPane();
+		const pane = parentPane ? { parentPane } : {};
+		const rootOrchestrator = deps.runPolicy
+			? orchestrator?.rootOrchestrator
+			: { sessionId: scope.parentSessionId, cwd: ctx.cwd, projectTrusted, pane: deps.pane() };
 		const admitWithoutAwaiting = (): AdmissionResult => {
 			if (!entry.inScope()) return entry.invalidated;
 			const sandbox = readSandbox();
@@ -635,7 +636,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			if (entry.kind === "resume") {
 				const { run: current, runDir, admitted, changes } = entry;
 				const { instruction } = entry;
-				const typed = "typed" in instruction && deps.runPane() !== undefined;
+				const typed = "typed" in instruction && parentPane !== undefined;
 				const task = "typed" in instruction ? "" : instruction.text();
 				const invalidTask = typed ? undefined : invalidTaskText(task);
 				if (invalidTask) return refuse(invalidTask);
@@ -646,6 +647,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const held: RunDefinition = {
 					...narrowRunDefinition(original, grantable, deny),
 					depth,
+					rootOrchestrator,
 					sandbox: narrowRunSandboxInputs(
 						priorSandbox &&
 							rebaseRunSandboxInputs(
@@ -664,7 +666,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					return cannot("its worktree was cleaned up meanwhile.");
 				}
 				const generation = current.generation + 1;
-				const pane = paneOf();
 				try {
 					if (!admitGeneration(runDir, generation, held)) {
 						return cannot(`another Resume of it already started its generation ${generation}.`);
@@ -701,7 +702,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 
 			const { toolCallId, parentTurnId, params, signal, group } = entry.launch;
 			const isBackground = params.background === true;
-			const pane = paneOf();
 			const startSnapshot = captureWorkspaceSnapshot(target);
 			const runId = entry.launch.runId ?? createRunId();
 			const storageBeforeListing = ensureRunStorageDir(agentDir, entry.parentSessionId, runId);
@@ -743,6 +743,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			const held: RunDefinition = {
 				...definition,
 				depth,
+				rootOrchestrator,
 				tools,
 				deny,
 				cwd: runCwd,

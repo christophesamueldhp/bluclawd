@@ -1,6 +1,7 @@
 import type { InstanceSummary, OrchestratorClient } from "../../daemon/orchestrator-client.ts";
 import { type AgentRow, collectRows, rowFromShell } from "../../daemon/rows.ts";
 import type { ShellInfo } from "../../daemon/tmux.ts";
+import { withStoredRuns } from "./run-roster.ts";
 import { HEARTBEAT_MS } from "./self-registration.ts";
 
 const RESTART_MARGIN_MS = 2000;
@@ -8,6 +9,7 @@ const RESTART_GRACE_MS = HEARTBEAT_MS + RESTART_MARGIN_MS;
 const POLL_MS = 1000;
 
 export interface RosterDeps {
+	agentDir?: string;
 	client: Pick<OrchestratorClient, "list" | "setMeta">;
 	shells: { list(): ShellInfo[]; listAsync(): Promise<ShellInfo[]> };
 	now?: () => number;
@@ -54,7 +56,7 @@ export class Roster {
 		const rows = [...collectRows(instances, self), ...this.shells.map(rowFromShell)].filter(
 			(r) => !this.deleting.has(r.id),
 		);
-		return { instances, rows };
+		return { instances: this.deps.agentDir ? withStoredRuns(this.deps.agentDir, instances, rows) : instances, rows };
 	}
 
 	refresh(): Promise<void> {

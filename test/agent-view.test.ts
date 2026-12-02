@@ -29,10 +29,14 @@ import {
 	rowFromSummary,
 	STATE_WORDS,
 } from "../daemon/rows.ts";
+import { runPaneSession } from "../daemon/run-queue.ts";
 import { setSharedTheme } from "../ext/_shared/theme.ts";
 import { AgentView, type PaneOps } from "../ext/agent-view/agent-view.ts";
 import { withoutAgentViewCommand } from "../ext/agent-view/index.ts";
+import { claimGeneration, storeLaunch } from "../ext/subagents/generation-state.ts";
+import { subagentRunDir, writePersistedRunRecord } from "../ext/subagents/storage.ts";
 import { focusedLine } from "./helpers/agent-view-focus.ts";
+import { runRecord } from "./helpers/fake-runs.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 // Also drops the fake-cursor markers pi-tui's TUI turns into reverse video when it renders.
@@ -166,6 +170,7 @@ function fakePanes(calls: Calls): PaneOps {
 
 function makeView(
 	opts: {
+		agentDir?: string;
 		self?: InstanceSummary;
 		rows?: number;
 		list?: () => InstanceSummary[];
@@ -194,6 +199,7 @@ function makeView(
 		client: fakeClient(calls, opts.list ?? (() => instances)),
 		panes: fakePanes(calls),
 		appName: "bluclawd",
+		agentDir: opts.agentDir,
 		version: "1.0.0",
 		model: { provider: "opencode-go", id: "kimi" },
 		cwd: HERE,
@@ -689,6 +695,82 @@ describe("AgentView keys", () => {
 		view.handleInput("\x1b[A");
 		view.handleInput(ENTER);
 		expect(screen()).not.toContain("probe r1");
+	});
+
+	it("shows a run's descendants under their orchestrators in the root session's fold", () => {
+		const run = (id: string, parent: string): InstanceSummary => ({
+			id,
+			status: "online",
+			external: true,
+			pane: `p-${id}`,
+			parent,
+			activity: "idle",
+			cwd: THERE,
+			label: id,
+		});
+		const instances = [
+			...sessions,
+			run("reviewer", "p-explorer"),
+			run("fixer", "p-work"),
+			run("sibling", "p-work"),
+			run("explorer", "p-fixer"),
+		];
+		const { view, text } = makeView({ instances });
+		for (let i = 0; i < 10 && !focusedLine(view)?.includes("subagents"); i++) view.handleInput(DOWN);
+		expect(focusedLine(view)).toContain("▸ 4 subagents");
+		view.handleInput(ENTER);
+		const rendered = text().filter((line) => /fixer|explorer|reviewer|sibling/.test(line));
+		expect(rendered.map((line) => line.match(/fixer|explorer|reviewer|sibling/)?.[0])).toEqual([
+			"fixer",
+			"explorer",
+			"reviewer",
+			"sibling",
+		]);
+		const [fixer, explorer, reviewer, sibling] = rendered;
+		expect(explorer.indexOf("explorer")).toBe(fixer.indexOf("fixer") + 2);
+		expect(reviewer.indexOf("reviewer")).toBe(fixer.indexOf("fixer") + 4);
+		expect(sibling.indexOf("sibling")).toBe(fixer.indexOf("fixer"));
+	});
+
+	it("lists an RPC run and its pane child under their logical orchestrators", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "bluclawd-run-roster-"));
+		const lead = runRecord({ name: "rpc-lead", parentSessionId: "root-session" });
+		const child = runRecord({ name: "pane-child", parentSessionId: "rpc-session", kind: "pane" });
+		expect(writePersistedRunRecord(agentDir, lead).ok).toBe(true);
+		expect(writePersistedRunRecord(agentDir, child).ok).toBe(true);
+		const childPane = runPaneSession(child.runId, 0);
+		const host = (run: typeof lead, pane?: string) => {
+			const runDir = subagentRunDir(agentDir, run.parentSessionId, run.runId);
+			storeLaunch(runDir, {
+				args: [],
+				cwd: THERE,
+				agentDir,
+				prompt: "Delegate",
+				generation: 0,
+				model: { provider: "faux", id: "faux-1", thinkingLevel: "off" },
+				...(pane ? { pane: { session: pane, parent: "p-work" } } : {}),
+			});
+			return claimGeneration(runDir);
+		};
+		host(lead)?.save({ sessionId: "rpc-session" });
+		host(child, childPane)?.saveChild({ sessionId: "pane-session", sessionFile: join(agentDir, "pane.jsonl") });
+		const instances = sessions.map((session) =>
+			session.id === "work" ? { ...session, sessionId: "root-session" } : session,
+		);
+		const { view, text, calls, flush } = makeView({ agentDir, instances });
+		for (let i = 0; i < 10 && !focusedLine(view)?.includes("subagents"); i++) view.handleInput(DOWN);
+		expect(focusedLine(view)).toContain("▸ 2 subagents");
+		view.handleInput(ENTER);
+		const [leadLine, childLine] = text().filter((line) => /rpc-lead|pane-child/.test(line));
+		expect(leadLine).toContain("rpc-lead");
+		expect(childLine.indexOf("pane-child")).toBe(leadLine.indexOf("rpc-lead") + 2);
+		view.handleInput(DOWN);
+		view.handleInput(ENTER);
+		await flush();
+		expect(calls).not.toContainEqual(["switchTo", childPane]);
+		view.handleInput(DOWN);
+		view.handleInput(ENTER);
+		expect(calls).toContainEqual(["switchTo", childPane]);
 	});
 
 	it("reaches its own runs' line when this window's session is the only one listed", () => {
