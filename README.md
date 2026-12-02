@@ -488,8 +488,8 @@ queued launches before receiving the Report. A run's process ends once it report
 
 What a run may do is its role's, held by the run's own pi at every call, nested codemode calls
 included, never by its instructions:
-- A role that omits `tools` inherits the orchestrator's tools, including `websearch` and `webfetch`
-  when available. Set `tools` to name the allowed tools or `disallowedTools` to remove specific
+- A role that omits `tools` inherits the orchestrator's tools, including web, user extension and MCP
+  tools when available. Set `tools` to name the allowed tools or `disallowedTools` to remove specific
   tools. The first launch of each custom role without `tools` shows a notice in the orchestrator's
   session. A run that only reads works in your checkout.
 - A run given `edit`, `write` or `bash` normally works in an isolated Git worktree of its own, outside the
@@ -527,11 +527,12 @@ Its model and thinking level are chosen independently: the call's, else the role
 (`inherit` takes yours). A level set nowhere is yours, so a role naming a model that does not reason
 needs `thinkingLevel: off`. An unknown model, missing auth, a virtual router or a level the model does
 not support is refused before the run starts, and the run's pi checks it got exactly that model and
-level before its first request. Nothing is substituted. A run's pi loads none of your extensions
-(`-ne`), only bluclawd's own for runs, with your agent dir. Pi's built-in providers, `models.json` and
-the logins in `auth.json` (`/accounts` among them) reach it, and so does your environment. A provider an
-extension registers does not, so a run of one is refused at the call, and an API key given only to
-this pi at runtime (`--api-key`) does not reach it.
+level before its first request. The run loads the orchestrator's enabled extensions, with its
+admitted tool list and its own connections to Pi's MCP servers. It supplies its own shell, file
+tools and deny checks. Bluclawd's sandbox, permissions, background-bash, memory, checkpoints,
+remote, prompt-assist and tmux-launch extensions stay in the user's session. Pane runs load
+Bluclawd's pane extensions. A run uses your agent directory and environment for model configuration
+and authentication. An API key supplied to the orchestrator only through `--api-key` stays there.
 
 A Report is the run's last message, cut to 8 KiB, followed by what the runtime saw: `Outcome`,
 `Process`, `Checks` (the commands it ran and their exit codes, or that none ran), its changes or its

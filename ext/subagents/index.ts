@@ -53,6 +53,7 @@ import { createPanel, formatRunElapsed, SUBAGENT_PANEL_WIDGET } from "./panel.ts
 import { createParentScope, type ParentInboxItem } from "./parent-scope.ts";
 import type { RunPolicy } from "./rpc-child.ts";
 import { DELEGATE_TOOL, daemonRunSlots } from "./rpc-runs.ts";
+import { orchestratorExtensions } from "./run-extensions.ts";
 import { createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import { messageAsRun } from "./run-messages.ts";
 import { sandboxOffRunNames } from "./run-sandbox-inputs.ts";
@@ -155,6 +156,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		let publishedStatus: string | undefined;
 		let offPanelKeys: (() => void) | undefined;
 		let latestLoadout: ToolLoadout | undefined;
+		let extensions: readonly string[] = [];
 		let maxDepth = DEFAULT_SUBAGENT_MAX_DEPTH;
 		let nestedUpdate: ReturnType<typeof setImmediate> | undefined;
 		let nestedWorking = false;
@@ -375,6 +377,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			runPane,
 			tools: () => (latestLoadout ? orchestratorTools(latestLoadout) : []),
 			registeredTools: () => latestLoadout?.registered.map((tool) => tool.name) ?? [],
+			extensions: () => extensions,
 			ensureQueue: () => slots.ensure(),
 			roleInherited: (role) => {
 				const ctx = parentScope.context();
@@ -488,6 +491,10 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 
 			const agentDir = resolveAgentDir();
 			const projectTrusted = ctx.isProjectTrusted();
+			extensions = await orchestratorExtensions(ctx.cwd, agentDir, projectTrusted).catch(() => {
+				ctx.ui.notify("Subagents could not resolve the orchestrator's extensions.", "warning");
+				return [];
+			});
 			maxDepth = subagentMaxDepth(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), (message) =>
 				ctx.ui.notify(message, "warning"),
 			);

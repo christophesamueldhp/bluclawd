@@ -76,15 +76,13 @@ import { sessionUsage } from "./usage.ts";
 const CHILD_EXTENSION = fileURLToPath(new URL("./rpc-child.ts", import.meta.url));
 const PANE_CHILD_EXTENSION = fileURLToPath(new URL("./pane-child.ts", import.meta.url));
 const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", import.meta.url));
-const WEB_EXTENSION = fileURLToPath(new URL("../web/index.ts", import.meta.url));
 
 export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
 export const DELEGATE_TOOL = "subagent";
 const SESSION_TOOLS = new Set(["schedule_wakeup", "monitor", "memory"]);
 const OPTIONAL_TOOL = "?";
 
-/** pi's names for MCP tools, which its `--tools` list does not filter. */
-const MCP_TOOLS = ["mcp__*", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
+const MCP_RESOURCES = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
 
 export interface RpcLaunch {
 	name: string;
@@ -93,6 +91,7 @@ export interface RpcLaunch {
 	modelId: string;
 	thinkingLevel: string;
 	tools: string[];
+	extensions?: readonly string[];
 	task: string;
 	cwd: string;
 	runDir: string;
@@ -148,11 +147,6 @@ export function rpcGrantableTools(callable: readonly string[], registered: reado
 }
 
 const toolName = (listed: string) => (listed.endsWith(OPTIONAL_TOOL) ? listed.slice(0, -1) : listed);
-
-export function rpcRunProviderRefusal(provider: string, extensionProviders: readonly string[]): string | undefined {
-	if (!extensionProviders.includes(provider) || process.env[RPC_PROVIDER_EXTENSIONS_ENV]) return undefined;
-	return `Cannot launch subagent: provider "${provider}" is registered by an extension of this pi, which a run's pi does not load, so the run would not have it as you do. Choose a model of a provider pi has built in, or one configured in models.json.`;
-}
 
 type RoleTools = Pick<AgentDefinition, "name" | "tools" | "disallowedTools">;
 
@@ -272,20 +266,22 @@ function paneExtensions(agentDir: string, cwd: string): string[] {
 function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: string): string[] {
 	const providers = (process.env[RPC_PROVIDER_EXTENSIONS_ENV] ?? "").split(":").filter(Boolean);
 	const child = launch.tools.includes(DELEGATE_TOOL) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
-	const inherited = [
-		...(launch.tools.includes("websearch") || launch.tools.includes("webfetch") ? [WEB_EXTENSION] : []),
-		...(launch.tools.includes("tool_search") ? ["builtin:tool-search"] : []),
-	];
-	const extensions = launch.parentPane
-		? [child, PANE_CHILD_EXTENSION, ...inherited, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
-		: [child, ...inherited, ...providers];
-	const excludedTools = launch.definition.disallowedTools?.includes(SUBAGENT_MESSAGE_TOOL)
-		? [...MCP_TOOLS, SUBAGENT_MESSAGE_TOOL]
-		: MCP_TOOLS;
+	const extensions = new Set([
+		child,
+		...(launch.parentPane ? [PANE_CHILD_EXTENSION] : []),
+		...(launch.extensions ?? []),
+		...providers,
+		...(launch.parentPane ? paneExtensions(launch.agentDir, launch.cwd) : []),
+	]);
+	// Pi makes --tools an MCP allowlist only if it sees a name beginning with mcp__.
+	const excludedTools = launch.tools.some((tool) => tool.startsWith("mcp__"))
+		? []
+		: ["mcp__*", ...MCP_RESOURCES.filter((tool) => !launch.tools.includes(tool))];
+	if (launch.definition.disallowedTools?.includes(SUBAGENT_MESSAGE_TOOL)) excludedTools.push(SUBAGENT_MESSAGE_TOOL);
 	return [
 		...(launch.parentPane ? [] : ["--mode", "rpc"]),
 		"-ne",
-		...extensions.flatMap((path) => ["-e", path]),
+		...[...extensions].flatMap((path) => ["-e", path]),
 		"--provider",
 		launch.provider,
 		"--model",
@@ -294,8 +290,7 @@ function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: st
 		launch.thinkingLevel,
 		"--tools",
 		[...new Set([...launch.tools, SUBAGENT_MESSAGE_TOOL])].join(","),
-		"--exclude-tools",
-		excludedTools.join(","),
+		...(excludedTools.length ? ["--exclude-tools", excludedTools.join(",")] : []),
 		"--name",
 		launch.name,
 		"--append-system-prompt",
