@@ -184,15 +184,16 @@ export interface WakeupsRequest {
 }
 
 /**
- * A subagent run's turn in the daemon's queue (daemon/run-queue.ts): a claim waits up to 25 s for a slot, a launch
- * starts the granted run's host, a release gives up a claim or a slot not yet launched.
+ * A claim waits for a slot and a launch starts the run's host. Release cancels an unlaunched claim.
+ * Suspend frees a live run's slot. Wake waits to reclaim that slot before the run works again.
  */
 export type RunQueueRequest = { type: "run_queue" } & (
-	| { action: "claim"; run: string; parent: string }
+	| { action: "claim"; run: string; parent: string; parentRun?: string }
 	/** A slot granted at once, or none. The run is never queued. */
-	| { action: "claim_now"; run: string; parent: string }
+	| { action: "claim_now"; run: string; parent: string; parentRun?: string }
 	| { action: "launch"; run: string; host: RunHostLaunch }
 	| { action: "release"; run: string }
+	| { action: "suspend" | "wake"; run: string }
 	/** Sent by a run's host in a pane (ADR-0013) for the environment its run was launched with, given once. */
 	| { action: "take_env"; pane: string }
 );

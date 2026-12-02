@@ -34,9 +34,9 @@ function fixture(capacity: () => number | undefined = () => 4) {
 		capacity,
 	});
 	queues.push(queue);
-	const claim = (run: string, parent: string) => {
+	const claim = (run: string, parent: string, parentRun?: string) => {
 		const state: { granted?: boolean } = {};
-		const done = queue.claim(run, parent).then((granted) => {
+		const done = queue.claim(run, parent, parentRun).then((granted) => {
 			state.granted = granted;
 			return granted;
 		});
@@ -71,20 +71,50 @@ describe("the daemon's queue of runs", () => {
 		expect(b2.state.granted).toBe(true);
 	});
 
-	it("holds a run's slot while its processes run, though its orchestrator released it", async () => {
+	it("gives up a waiting run's slot and reclaims it before a queued launch", async () => {
 		const f = fixture(() => 1);
 		f.claim("a1", "alpha");
 		await settle();
 		f.launch("a1");
-		const next = f.claim("a2", "alpha");
-		f.queue.release("a1");
-		f.queue.check();
+		const nested = f.claim("nested", "a1-session", "a1");
+		f.queue.suspend("a1");
 		await settle();
+		expect(nested.state.granted).toBe(true);
+		f.launch("nested");
+		const next = f.claim("a2", "alpha");
+		const wake = vi.fn();
+		void f.queue.wake("a1").then(wake);
+		await settle();
+		expect(wake).not.toHaveBeenCalled();
 		expect(next.state.granted).toBeUndefined();
+
+		f.end("nested");
+		await settle();
+		expect(wake).toHaveBeenCalledWith(true);
+		expect(next.state.granted).toBeUndefined();
+		expect(f.spawned).toEqual([host("a1"), host("nested")]);
 
 		f.end("a1");
 		await settle();
 		expect(next.state.granted).toBe(true);
+	});
+
+	it("rotates between root sessions even when nested runs have different orchestrators", async () => {
+		const f = fixture(() => 2);
+		await f.claim("a1", "alpha").done;
+		await f.claim("a2", "alpha").done;
+		f.launch("a1");
+		f.launch("a2");
+		const first = f.claim("nested1", "a1-session", "a1");
+		const second = f.claim("nested2", "a2-session", "a2");
+		const other = f.claim("b1", "beta");
+		f.queue.suspend("a1");
+		await settle();
+		expect([first.state.granted, second.state.granted, other.state.granted]).toEqual([undefined, undefined, true]);
+		f.launch("b1");
+		f.queue.suspend("a2");
+		await settle();
+		expect([first.state.granted, second.state.granted]).toEqual([true, undefined]);
 	});
 
 	it("launches each run's host as its orchestrator gave it", async () => {
@@ -250,18 +280,24 @@ describe("the daemon's queue of runs", () => {
 });
 
 describe("userMaxActiveRuns: the user's bound on active runs", () => {
-	it("is four unless the user's own settings give a positive whole number", () => {
+	it("defaults to twenty and warns about an invalid global limit", () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "bluclawd-max-active-"));
 		try {
+			const warn = vi.fn();
 			const bound = (settings: unknown) => {
 				writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
-				return userMaxActiveRuns(agentDir);
+				return userMaxActiveRuns(agentDir, warn);
 			};
 			expect(bound({ subagents: { maxActive: 2 } })).toBe(2);
-			for (const maxActive of [0, -1, 2.5, "6"]) expect(bound({ subagents: { maxActive } })).toBe(4);
-			expect(bound({})).toBe(4);
+			expect(bound({})).toBe(20);
 			rmSync(join(agentDir, "settings.json"));
-			expect(userMaxActiveRuns(agentDir)).toBe(4);
+			expect(userMaxActiveRuns(agentDir, warn)).toBe(20);
+			expect(warn).not.toHaveBeenCalled();
+			for (const maxActive of [0, -1, 2.5, "6", null, Number.MAX_SAFE_INTEGER + 1]) {
+				expect(bound({ subagents: { maxActive } })).toBe(20);
+				expect(warn).toHaveBeenLastCalledWith("subagents.maxActive must be a positive integer; using 20.");
+			}
+			expect(warn).toHaveBeenCalledTimes(6);
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
 		}

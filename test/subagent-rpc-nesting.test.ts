@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { conversation, FAUX, hasTmux, type RealPi, startRealPi, toolNames } from "./helpers/real-pi.ts";
-import { definitionOf, runDirOf } from "./helpers/run-files.ts";
+import { definitionOf, runDirOf, runNamed } from "./helpers/run-files.ts";
 import { nothingWithin, piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -25,12 +25,116 @@ function setDepth(real: RealPi, maxDepth: number | string, projectDepth: number)
 	writeFileSync(join(project, "settings.json"), JSON.stringify({ subagents: { maxDepth: projectDepth } }));
 }
 
+function setCapacity(real: RealPi, maxActive: number): void {
+	const path = join(real.agentDir, "settings.json");
+	const settings = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ ...settings, subagents: { ...settings.subagents, maxActive } }));
+}
+
 describe.skipIf(!hasTmux)("nested runs", () => {
 	let real: RealPi | undefined;
 	afterEach(async () => {
 		await real?.stop();
 		real = undefined;
 	});
+
+	it.each([false, true])(
+		"finishes a nested run at capacity one with background=%s",
+		{ timeout: piStartsTimeout(3) },
+		async (background) => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi();
+			real = pi;
+			setCapacity(pi, 1);
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Ask an explorer." } },
+				{ text: "Received the lead's Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Find the answer.", background } },
+				...(background ? [{ text: "Waiting for the explorer." }] : []),
+				{ text: "The explorer confirmed quartz." },
+			]);
+			pi.script("look", [{ text: "Found quartz." }]);
+
+			pi.start(["--", "delegate"]);
+			await pi.waitForRequests("lead", background ? 2 : 1);
+			await pi.waitForRequests("look", 1);
+			const lead = (await pi.waitForRequests("lead", background ? 3 : 2)).at(-1);
+			const root = (await pi.waitForRequests("main", 2)).at(-1);
+			expect(
+				lead &&
+					conversation(lead)
+						.map(({ text }) => text)
+						.join("\n"),
+			).toContain("Found quartz.");
+			expect(root && conversation(root).find(({ role }) => role === "toolResult")?.text).toContain(
+				"The explorer confirmed quartz.",
+			);
+		},
+	);
+
+	it(
+		"holds a nested Report at capacity and wakes its lead ahead of a queued launch",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi();
+			real = pi;
+			setCapacity(pi, 2);
+			const explorerGate = join(pi.agentDir, "explorer.go");
+			const leadGate = join(pi.agentDir, "lead.go");
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Ask an explorer." } },
+				{ text: "Received the lead's Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Find the answer.", background: true } },
+				{ text: "Waiting for the explorer." },
+				{ text: "The explorer confirmed quartz.", until: leadGate },
+			]);
+			pi.script("look", [{ text: "Found quartz.", until: explorerGate }]);
+
+			pi.start(["--", "delegate"]);
+			await pi.waitForRequests("lead", 2);
+			await pi.waitForRequests("look", 1);
+			await waitFor(async () =>
+				expect(await pi.client.claimRunNow("occupied", "another-session")).toMatchObject({ granted: true }),
+			);
+			setCapacity(pi, 1);
+			const stop = new AbortController();
+			let granted = false;
+			const next = pi.client.claimRun("next", "another-session", stop.signal).then((result) => {
+				granted = result;
+				return result;
+			});
+			void next.catch(() => {});
+			try {
+				writeFileSync(explorerGate, "");
+				await waitFor(() => expect(runNamed(pi.agentDir, "look").record).toMatchObject({ status: "closed" }));
+				await nothingWithin(300);
+				expect(pi.requests("lead")).toHaveLength(2);
+				expect(granted).toBe(false);
+
+				await pi.client.releaseRun("occupied");
+				const [, , lead] = await pi.waitForRequests("lead", 3);
+				expect(
+					conversation(lead)
+						.map(({ text }) => text)
+						.join("\n"),
+				).toContain("Found quartz.");
+				expect(granted).toBe(false);
+
+				writeFileSync(leadGate, "");
+				await pi.waitForRequests("main", 2);
+				expect(await next).toBe(true);
+			} finally {
+				stop.abort();
+				await pi.client.releaseRun("occupied");
+				await pi.client.releaseRun("next");
+			}
+		},
+	);
 
 	it.each(["RPC", "pane"])(
 		"holds a %s orchestrator run's Report until its explorer's Report reaches it",
@@ -39,6 +143,7 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 			const pi = await startRealPi({ runsInPanes: kind === "pane" });
 			real = pi;
+			setCapacity(pi, 1);
 			execFileSync("git", ["init", "-q"], { cwd: pi.cwd });
 			execFileSync(
 				"git",
