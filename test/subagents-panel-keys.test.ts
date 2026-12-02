@@ -306,7 +306,7 @@ describe("the prompt's editor wrappers with the panel present", () => {
 		t.script([launch(["scout"], { background: true })], (context) =>
 			fauxAssistantMessage(JSON.stringify(context.messages).includes("Predict the next") ? "Check the report" : ""),
 		);
-		await prompt(t);
+		t.press(..."Delegate.", "\r");
 		await waitFor(() => row(t, "scout"));
 		const shown = () => stripTerminalSequences(t.editor().render(100).join("\n"));
 		await waitFor(() => shown().includes("Check the report"));
