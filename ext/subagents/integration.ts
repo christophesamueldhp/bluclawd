@@ -517,7 +517,7 @@ async function unsettled(
 	const definition = generationDefinition(runDir, run.generation);
 	if (!definition)
 		return `nothing confirms what ${label} could run: the definition of its generation ${run.generation} cannot be read.`;
-	if (definition.shell) {
+	if (definition.shell && definition.sandbox?.state?.kind !== "unavailable") {
 		const ready = await prepareRunContainment();
 		const members = ready.ok
 			? await runProcesses({ helper: ready.helper, marker: runMachMarker(definition.shell.runId) }).catch(

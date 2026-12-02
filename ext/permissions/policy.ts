@@ -47,6 +47,7 @@ export function evaluateToolCallDeny(
 	toolName: string,
 	rawInput: Record<string, unknown>,
 	cwd: string,
+	shellEnv?: NodeJS.ProcessEnv,
 ): ToolCallEventResult | undefined {
 	const deny = [...denyRules];
 	const { tool, input } = governedToolCall(toolName, rawInput);
@@ -60,7 +61,7 @@ export function evaluateToolCallDeny(
 		}
 	}
 	const rule = batchItems(tool, input)
-		.map((item) => deniedBy(deny, tool, item, cwd))
+		.map((item) => deniedBy(deny, tool, item, cwd, shellEnv))
 		.find((r) => r !== undefined);
 	return rule === undefined ? undefined : { block: true, reason: denyReason(rule) };
 }

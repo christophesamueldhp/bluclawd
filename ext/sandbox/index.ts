@@ -21,16 +21,18 @@ import { sharedRef } from "../_shared/global-state.ts";
 import { denyRules, invalidDenyScopes } from "../_shared/settings.ts";
 import { readSettings, startupSettings } from "../_shared/startup-settings.ts";
 import { timed } from "../_shared/timing.ts";
+import { liveRunSandbox, type RunSandboxState, sandboxOffRunNames } from "../subagents/run-sandbox-inputs.ts";
 import {
 	globalSandboxSetting,
 	isSandboxProfileName,
+	parseDefaultSecrets,
 	realPathOfExistingPrefix,
 	SANDBOX_PROFILES,
 	saveSandboxSettings,
 } from "./config.ts";
 import { createSearchGrep } from "./confined-grep.ts";
 import { createConfinement } from "./confinement.ts";
-import { releasedProjectPaths } from "./confinement-config.ts";
+import { type PROTECTED_PROJECT_PATHS, releasedProjectPaths } from "./confinement-config.ts";
 import { prepareReaper } from "./reaper.ts";
 import {
 	globalFolderReleases,
@@ -135,7 +137,7 @@ function factory(pi: ExtensionAPI): void {
 	let filePolicy: Confinement | undefined;
 	let unconfinedSearch: Pick<Confinement["fileTools"], "grep" | "find">;
 	let folderReleases: ReturnType<typeof scopedFolderReleases> = [];
-	let globalWriteReleases: string[] = [];
+	let globalWriteReleases: (typeof PROTECTED_PROJECT_PATHS)[number][] = [];
 	const asker = networkAsker(() => ctx);
 
 	function registerFileTools(cwd: string) {
@@ -204,6 +206,24 @@ function factory(pi: ExtensionAPI): void {
 		folderReleases = [];
 		globalWriteReleases = [];
 		asker.forget();
+		let defaultSecrets = true;
+		let respectGitignore = true;
+		const capture = (state: RunSandboxState) => {
+			const policy = filePolicy;
+			liveRunSandbox.set({
+				inputs: {
+					state,
+					defaultSecrets,
+					respectGitignore,
+					releases: [
+						...sessionReleases.get(),
+						...folderReleases.map(({ release }) => release),
+						...globalWriteReleases.map((name) => ({ kind: "protected" as const, name })),
+					],
+				},
+				...(policy && { checkRead: (path: string) => policy.checkPath("read", path) }),
+			});
+		};
 		try {
 			const { settings: sm, errors } = startEvent ? startupSettings(startEvent, startCtx) : readSettings(startCtx);
 			const globalError = errors.find(({ scope }) => scope === "global");
@@ -215,7 +235,8 @@ function factory(pi: ExtensionAPI): void {
 			if (setting.kind === "invalid") throw new Error(setting.reason);
 			const globalSettings = sm.getGlobalSettings();
 			const globalSandbox = "sandbox" in globalSettings ? globalSettings.sandbox : undefined;
-			const respectGitignore = globalRespectGitignore(sm);
+			defaultSecrets = parseDefaultSecrets(globalSandbox) !== false;
+			respectGitignore = globalRespectGitignore(sm);
 			const search = { cwd: startCtx.cwd, respectGitignore };
 			unconfinedSearch = {
 				grep: createSearchGrep({ ...search, runCommand: runLocalCommand }),
@@ -229,6 +250,7 @@ function factory(pi: ExtensionAPI): void {
 			}
 			if (setting.kind === "off") {
 				await stopSandbox();
+				capture({ kind: "off" });
 				registerFileTools(startCtx.cwd);
 				return;
 			}
@@ -263,6 +285,8 @@ function factory(pi: ExtensionAPI): void {
 					globalAllowWrite: setting.settings.allowWrite,
 				}),
 			];
+			const policy = { cwd: realPathOfExistingPrefix(startCtx.cwd), settings: setting.settings };
+			capture(status.kind === "unavailable" ? { ...status, policy } : { kind: "on", ...policy });
 			registerFileTools(startCtx.cwd);
 			notifyUnavailable(startCtx, status, filePolicy);
 			const problem = status.kind === "ready" ? await prepareReaper() : undefined;
@@ -273,6 +297,7 @@ function factory(pi: ExtensionAPI): void {
 				);
 		} catch (error) {
 			const status = markSandboxUnavailable(error instanceof Error ? error.message : String(error));
+			if (status.kind === "unavailable") capture({ ...status, policyInvalid: true });
 			notifyUnavailable(startCtx, status, filePolicy);
 			registerFileTools(startCtx.cwd);
 		}
@@ -373,6 +398,15 @@ function factory(pi: ExtensionAPI): void {
 					return;
 				}
 				await applySettings(commandCtx);
+				if (action === "on") {
+					const names = sandboxOffRunNames.get()(commandCtx.sessionManager.getSessionId());
+					if (names.length) {
+						commandCtx.ui.notify(
+							`Runs admitted with the sandbox off keep their current policy: ${names.join(", ")}.`,
+							"warning",
+						);
+					}
+				}
 			}
 			const status = sandboxStatus();
 			const releases = [
@@ -405,6 +439,7 @@ function factory(pi: ExtensionAPI): void {
 		if (!endsBackgroundShells(event.reason)) return;
 		sessionReleases.set([]);
 		await stopSandbox();
+		liveRunSandbox.set(undefined);
 		const temp = sessionTemp.get();
 		if (temp) rmSync(temp, { recursive: true, force: true });
 		sessionTemp.set(undefined);
