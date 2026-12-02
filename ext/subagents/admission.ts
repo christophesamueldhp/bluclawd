@@ -47,7 +47,13 @@ import {
 	rpcRunTools,
 	WORKTREE_TOOLS,
 } from "./rpc-runs.ts";
-import { admitRunSandboxInputs, narrowRunSandboxInputs, rebaseRunSandboxInputs } from "./run-sandbox-inputs.ts";
+import {
+	admitRunSandboxInputs,
+	liveRunSandbox,
+	narrowRunSandboxInputs,
+	rebaseRunSandboxInputs,
+	runSandboxPolicy,
+} from "./run-sandbox-inputs.ts";
 import { captureWorkspaceSnapshot, resolveRunWorkspace, within } from "./run-workspace.ts";
 import {
 	captureRunBaseline,
@@ -311,7 +317,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		return refused ? { ok: false as const, error: refused } : resolved;
 	};
 
-	const resumedFrom = async (entry: ResumeEntry): Promise<Refusal | (ResumeEntry & ResumedFrom)> => {
+	const resumedFrom = async (
+		entry: ResumeEntry,
+		readOnly: boolean,
+	): Promise<Refusal | (ResumeEntry & ResumedFrom)> => {
 		const { run: current, cannot } = entry;
 		const agentDir = deps.agentDir();
 		const storage = ensureRunStorageDir(agentDir, current.parentSessionId, current.runId);
@@ -324,7 +333,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		const left = runProcessesLeft(runDir);
 		if (left?.host) return cannot("its pi from before is still running.");
 		if (left) return cannot(`processes its earlier Generation started still run (process group ${left.group}).`);
-		if (admitted.workspace) {
+		if (admitted.workspace && !readOnly) {
 			const owner = worktreeOwner(admitted.workspace, agentDir, current.parentSessionId);
 			const lost = await restoreWorktree(admitted.workspace, owner);
 			if (lost) {
@@ -374,10 +383,14 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		run: { runId: string; generation: number },
 		runDir: string,
 		held: RunDefinition,
-		start: Omit<RpcLaunch, "tools" | "cwd" | "runDir" | "agentDir" | "projectTrusted" | "workspace" | "recheck">,
+		start: Omit<
+			RpcLaunch,
+			"definition" | "tools" | "cwd" | "runDir" | "agentDir" | "projectTrusted" | "workspace" | "recheck"
+		>,
 		parent: { cwd: string; trusted: boolean },
 	): RpcLaunch => ({
 		...start,
+		definition: held,
 		tools: held.tools,
 		cwd: held.cwd,
 		runDir,
@@ -414,17 +427,25 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				`Background subagents are not supported in one-shot "${ctx.mode}" mode because the process exits before background completion. Omit background: true to run in the foreground.`,
 			);
 		}
-		const entry = asked.kind === "resume" ? await resumedFrom(asked) : asked;
+		const readOnlyAtCheck =
+			runSandboxPolicy(liveRunSandbox.get()?.inputs.state)?.settings.profile?.kind === "read-only";
+		const entry = asked.kind === "resume" ? await resumedFrom(asked, readOnlyAtCheck) : asked;
 		if ("ok" in entry) return entry;
 
 		const projectTrusted = ctx.isProjectTrusted();
-		const resolved = resolveRunWorkspace(entry.kind === "resume" ? entry.admitted.cwd : entry.launch.params.cwd, {
+		const requestedCwd =
+			entry.kind === "resume" ? (readOnlyAtCheck ? undefined : entry.admitted.cwd) : entry.launch.params.cwd;
+		const resolved = resolveRunWorkspace(requestedCwd, {
 			cwd: ctx.cwd,
 			projectTrusted,
 			agentDir,
 			denyRules: forkSettings.denyRules(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted })),
 		});
-		if (entry.kind === "resume" && (!resolved.ok || resolved.workspace.cwd !== entry.admitted.cwd)) {
+		if (
+			entry.kind === "resume" &&
+			!readOnlyAtCheck &&
+			(!resolved.ok || resolved.workspace.cwd !== entry.admitted.cwd)
+		) {
 			return cannot(
 				`its workspace ${entry.admitted.cwd} is no longer available (${resolved.ok ? `it now leads to ${resolved.workspace.cwd}` : resolved.error}). It resumes only in its own workspace; spawn a new subagent and point it at ${entry.run.reportPath ?? "its report"}.`,
 			);
@@ -441,8 +462,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		]);
 		if (!read.ok) return refuse(read.error);
 		const deny = orchestrator ? [...read.deny, ...inheritedRunDeny(orchestrator)] : read.deny;
-		const sandbox = admitRunSandboxInputs(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), ctx.cwd);
-		if (!sandbox.ok) return refuse(sandbox.error);
+		const readSandbox = () =>
+			admitRunSandboxInputs(() => SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), ctx.cwd);
+		const checkedSandbox = readSandbox();
+		if (!checkedSandbox.ok) return refuse(checkedSandbox.error);
 
 		const role =
 			entry.kind === "resume"
@@ -464,27 +487,34 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools()).filter(
 			(tool) => (canDelegate || tool !== DELEGATE_TOOL) && (!orchestrator || orchestrator.tools.includes(tool)),
 		);
+		const parentSandboxUnavailable = checkedSandbox.inputs.state?.kind === "unavailable";
 		let tools: string[];
 		if (entry.kind === "resume") {
 			tools = narrowRunDefinition(entry.admitted, grantable, []).tools;
-			if (tools.includes("bash")) {
+			if (tools.includes("bash") && !parentSandboxUnavailable) {
 				const shell = await prepareRunContainment();
 				if (!shell.ok) return cannot(`it runs commands, and a run gets no shell here: ${shell.reason}.`);
 			}
 		} else {
-			const shell = rpcRunMayShell(definition) ? await prepareRunContainment() : undefined;
+			const shell = rpcRunMayShell(definition)
+				? parentSandboxUnavailable
+					? { ok: true as const }
+					: await prepareRunContainment()
+				: undefined;
 			const given = rpcRunTools(definition, grantable, shell, canDelegate);
 			if (!given.ok) return refuse(given.error);
 			tools = given.tools;
 		}
-		const writes = tools.some((tool) => WORKTREE_TOOLS.includes(tool));
+		const writer = tools.some((tool) => WORKTREE_TOOLS.includes(tool));
+		const writes = writer && !readOnlyAtCheck;
 		const cannotIsolate = (why: string) =>
 			refuse(
 				`Subagent role "${definition.name}" may edit files or run commands, so it works in an isolated Git worktree, and none can be made: ${why}. Such a run never works in a shared checkout: give it a cwd in a Git repository with a commit, or a role that only reads.`,
 			);
 		const shared = entry.kind === "launch" ? entry.launch.workspace : undefined;
 		if (entry.kind === "launch") {
-			const unisolated = writes || shared === "isolated" ? worktreeUnavailable(cwd) : undefined;
+			const unisolated =
+				!readOnlyAtCheck && (writer || shared === "isolated") ? worktreeUnavailable(cwd) : undefined;
 			if (unisolated) return cannotIsolate(unisolated);
 			if (typeof shared === "object" && !within(shared.baseline.source, cwd)) {
 				return refuse(
@@ -532,6 +562,33 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!(await deps.ensureQueue())) return cannot(QUEUE_DOWN);
 		const admitWithoutAwaiting = (): AdmissionResult => {
 			if (!entry.inScope()) return entry.invalidated;
+			const sandbox = readSandbox();
+			if (!sandbox.ok) return refuse(sandbox.error);
+			const profile = runSandboxPolicy(sandbox.inputs.state)?.settings.profile?.kind;
+			const readOnly = profile === "read-only";
+			if (entry.kind === "resume" && readOnly !== readOnlyAtCheck) {
+				return cannot("the sandbox's profile changed during its Resume. Try again.");
+			}
+			const target = readOnly ? realpathSync(ctx.cwd) : cwd;
+			const needsWorktree = !readOnly && (writer || shared === "isolated");
+			if (profile === "custom") {
+				const checkRead = liveRunSandbox.get()?.checkRead;
+				const source =
+					entry.kind === "resume"
+						? entry.admitted.workspace?.baseline.source
+						: typeof shared === "object"
+							? shared.baseline.source
+							: needsWorktree
+								? workspace.root
+								: undefined;
+				const path = source ?? target;
+				const denied = checkRead?.(path);
+				if (denied) return refuse(`Subagent workspace "${path}": ${denied}.`);
+			}
+			if (entry.kind === "launch" && needsWorktree && readOnlyAtCheck) {
+				const unisolated = worktreeUnavailable(cwd);
+				if (unisolated) return cannotIsolate(unisolated);
+			}
 			if (entry.kind === "resume") {
 				const latest = deps.scheduler.getRun(entry.run.runId) ?? entry.run;
 				if (!isResumableSubagentStatus(latest.status) || latest.generation !== entry.run.generation) {
@@ -562,8 +619,9 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				name = runName;
 				if (entry.launch.signal?.aborted) return refuse("Subagent request was aborted before admission.");
 			}
-			const root =
-				entry.kind === "resume"
+			const root = readOnly
+				? undefined
+				: entry.kind === "resume"
 					? entry.admitted.workspace?.root
 					: typeof shared === "object"
 						? shared.root
@@ -588,17 +646,27 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const invalidTask = typed ? undefined : invalidTaskText(task);
 				if (invalidTask) return refuse(invalidTask);
 				const model = { provider: childModel.model.provider, modelId: childModel.model.id, thinkingLevel };
+				const { workspace: originalWorkspace, ...original } = admitted;
+				const priorSandbox = generationDefinition(runDir, current.generation)?.sandbox ?? admitted.sandbox;
+				const source = readOnly ? target : (originalWorkspace?.baseline.source ?? target);
 				const held: RunDefinition = {
-					...narrowRunDefinition(admitted, grantable, deny),
+					...narrowRunDefinition(original, grantable, deny),
 					depth,
 					sandbox: narrowRunSandboxInputs(
-						admitted.sandbox,
-						rebaseRunSandboxInputs(sandbox.inputs, ctx.cwd, admitted.workspace?.baseline.source ?? cwd),
+						priorSandbox &&
+							rebaseRunSandboxInputs(
+								priorSandbox,
+								priorSandbox.releaseCwd ?? originalWorkspace?.baseline.source ?? admitted.cwd,
+								source,
+							),
+						rebaseRunSandboxInputs(sandbox.inputs, sandbox.inputs.releaseCwd ?? ctx.cwd, source),
 					),
-					projectTrusted: admitted.projectTrusted && workspace.trusted(cwd),
+					cwd: target,
+					...(!readOnly && originalWorkspace && { workspace: originalWorkspace }),
+					projectTrusted: admitted.projectTrusted && workspace.trusted(target),
 					admitted: model,
 				};
-				if (admitted.workspace && !worktreeInPlace(admitted.workspace, runDir)) {
+				if (held.workspace && !worktreeInPlace(held.workspace, runDir)) {
 					return cannot("its worktree was cleaned up meanwhile.");
 				}
 				const generation = current.generation + 1;
@@ -619,7 +687,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 							held,
 							{
 								name,
-								definition: held,
 								...model,
 								task,
 								sessionFile: entry.sessionFile,
@@ -632,7 +699,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 						),
 					},
 					entry.known ? undefined : { ...current, sessionEpoch: scope.sessionEpoch },
-					{ ...model, kind: kindOf(pane) },
+					{ ...model, kind: kindOf(pane), cwd: held.cwd },
 				);
 				if (!resumed.ok) return refuse(resumed.error);
 				return { ok: true, handle: resumed.handle };
@@ -641,14 +708,14 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			const { toolCallId, parentTurnId, params, signal, group } = entry.launch;
 			const isBackground = params.background === true;
 			const pane = paneOf();
-			const startSnapshot = captureWorkspaceSnapshot(cwd);
+			const startSnapshot = captureWorkspaceSnapshot(target);
 			const runId = entry.launch.runId ?? createRunId();
 			const storageBeforeListing = ensureRunStorageDir(agentDir, entry.parentSessionId, runId);
 			if (!storageBeforeListing.ok) return cannot(`storage is unavailable (${storageBeforeListing.error}).`);
-			const childTrusted = workspace.trusted(cwd);
+			const childTrusted = workspace.trusted(target);
 			let isolated: IsolatedWorkspace | undefined;
-			let runCwd = cwd;
-			if (typeof shared === "object") {
+			let runCwd = target;
+			if (!readOnly && typeof shared === "object") {
 				isolated = shared;
 				let stepCwdResolvedNow: string;
 				try {
@@ -664,7 +731,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					);
 				}
 				runCwd = stepCwdResolvedNow;
-			} else if (writes || shared === "isolated") {
+			} else if (needsWorktree) {
 				const captured = captureRunBaseline(cwd, runId);
 				if (!captured.ok) return cannotIsolate(captured.error);
 				isolated = { root: worktreePath(agentDir, runId), baseline: captured.baseline };
@@ -687,7 +754,11 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				cwd: runCwd,
 				projectTrusted: childTrusted,
 				admitted,
-				sandbox: rebaseRunSandboxInputs(sandbox.inputs, ctx.cwd, isolated?.baseline.source ?? cwd),
+				sandbox: rebaseRunSandboxInputs(
+					sandbox.inputs,
+					sandbox.inputs.releaseCwd ?? ctx.cwd,
+					isolated?.baseline.source ?? target,
+				),
 				...(isolated ? { workspace: isolated } : {}),
 				...(tools.includes("bash") ? { shell: { runId, runDir: storageBeforeListing.runDir } } : {}),
 			};
@@ -727,10 +798,9 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 						held,
 						{
 							name,
-							definition,
 							...admitted,
 							task: params.task,
-							...(typeof shared === "object" ? { worktreeMade: true } : {}),
+							...(!readOnly && typeof shared === "object" ? { worktreeMade: true } : {}),
 							...(entry.launch.keepWorktree ? { keepWorktree: true } : {}),
 							...pane,
 						},
@@ -835,7 +905,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 						definition,
 						{
 							name: run.name ?? run.runId,
-							definition,
 							provider: spec.model.provider,
 							modelId: spec.model.id,
 							thinkingLevel: spec.model.thinkingLevel,

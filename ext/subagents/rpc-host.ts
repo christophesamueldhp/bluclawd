@@ -21,7 +21,7 @@ import {
 import { sealRunInbox } from "./run-mailbox.ts";
 import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
-import { storeRunReport } from "./storage.ts";
+import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
 
 export interface RpcHostSpec {
 	args: string[];
@@ -162,10 +162,28 @@ function connect(child: ChildProcess, onEvent: (event: RpcRecord) => void) {
 		});
 }
 
+function setSessionCwd({ cwd, sessionFile }: RpcHostSpec): void {
+	if (!sessionFile) return;
+	const transcript = readFileSync(sessionFile, "utf8");
+	const end = transcript.indexOf("\n");
+	const header: unknown = JSON.parse(transcript.slice(0, end));
+	if (!header || typeof header !== "object" || !("type" in header) || header.type !== "session") {
+		throw new Error("the saved conversation has no session header");
+	}
+	if ("cwd" in header && header.cwd === cwd) return;
+	writeAtomicPrivateFile(sessionFile, JSON.stringify({ ...header, cwd }) + transcript.slice(end));
+}
+
 async function host(runDir: string): Promise<void> {
 	const seat = claimGeneration(runDir);
 	if (!seat) return;
 	const { spec } = seat;
+	try {
+		setSessionCwd(spec);
+	} catch (error) {
+		seat.save({ notStarted: `its saved conversation could not be opened in ${spec.cwd} (${String(error)})` });
+		return;
+	}
 	diag(spec.agentDir, "host.start", { run: basename(runDir), pane: spec.pane !== undefined });
 	const owner = spec.owner;
 	if (owner && !runOwnerAlive(owner)) {

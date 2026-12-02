@@ -284,6 +284,142 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		expect(read).toBe("bundle fixture\n");
 	});
 
+	it("refuses a run's runtime-backed tools when its orchestrator's sandbox is unavailable", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({
+				...readJson(settings),
+				defaultTools: ["+grep"],
+				sandbox: { enabled: true, filesystem: { denyWrite: ["**/.blocked*"] }, invalidRuntimeKey: true },
+			}),
+		);
+		writeFileSync(join(real.cwd, "a.txt"), "one\n");
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "add", ".");
+		git(real.cwd, "commit", "-qm", "fixture");
+		const agent = {
+			name: "worker",
+			description: "Try each runtime-backed tool",
+			instructions: "Try each runtime-backed tool",
+			tools: ["bash", "write", "edit", "grep"],
+		};
+		real.script("main", [
+			{ tool: "subagent", args: { agent, name: "worker", task: "Try the tools." } },
+			{ text: "Done." },
+		]);
+		real.script("worker", [
+			{ tool: "bash", args: { command: "cat a.txt" }, expectError: true },
+			{ tool: "write", args: { path: "new.txt", content: "new" }, expectError: true },
+			{ tool: "edit", args: { path: "a.txt", edits: [{ oldText: "one", newText: "two" }] }, expectError: true },
+			{ tool: "grep", args: { pattern: "one" }, expectError: true },
+			{ text: "All four refused." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(toolResults(real.requests("worker")[4])).toEqual(
+			Array(4).fill(expect.stringMatching(/its orchestrator's sandbox cannot run.*invalidRuntimeKey/)),
+		);
+	});
+
+	it("admits a read-only run with writer tools in a checkout with no Git history", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({ ...readJson(settings), sandbox: { enabled: true, profile: "read-only" } }),
+		);
+		writeFileSync(join(real.cwd, "a.txt"), "one\n");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "general-purpose", name: "reader", task: "Read the checkout." } },
+			{ text: "Done." },
+		]);
+		real.script("reader", [
+			{ tool: "bash", args: { command: 'cat a.txt && printf temp > "$TMPDIR/allowed.txt"' } },
+			{ tool: "bash", args: { command: "printf denied > a.txt" }, expectError: true },
+			{ text: "Finished." },
+		]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(toolResults(real.requests("reader")[2])).toEqual([
+			"one\n",
+			expect.stringMatching(/Command exited with code [1-9]/),
+		]);
+		expect(recordOf(real, "reader").cwd).toBe(realpathSync(real.cwd));
+		expect(existsSync(worktreeOf(real, "reader"))).toBe(false);
+		expect(readFileSync(join(real.cwd, "a.txt"), "utf8")).toBe("one\n");
+	});
+
+	it(
+		"keeps a working run's sandbox and takes the live read-only profile at Resume",
+		{ timeout: piStartsTimeout(2) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
+			pi = real;
+			const settings = join(real.agentDir, "settings.json");
+			const gate = join(real.cwd, "..", "finish-first-generation");
+			writeFileSync(join(real.cwd, "a.txt"), "one\n");
+			git(real.cwd, "init", "-q");
+			git(real.cwd, "add", ".");
+			git(real.cwd, "commit", "-qm", "fixture");
+			real.script("main", [
+				{
+					tool: "subagent",
+					args: { agent: "general-purpose", name: "worker", task: "Make a change.", background: true },
+				},
+				{ text: "First generation started." },
+				{ text: "First report received." },
+				{ tool: "subagent_resume", args: { agent: "worker", task: "Check the checkout." } },
+				{ text: "Resume started." },
+				{ text: "Resume report received." },
+			]);
+			const write = { tool: "write", args: { path: "a.txt", content: "worktree\n" } };
+			real.script("worker", [
+				{ ...write, until: gate },
+				{ text: "First generation finished." },
+				{ ...write, expectError: true },
+				{ tool: "edit", args: { path: "a.txt", edits: [{ oldText: "one", newText: "two" }] }, expectError: true },
+				{
+					tool: "bash",
+					args: { command: 'cat a.txt && printf temp > "$TMPDIR/allowed.txt" && cat "$TMPDIR/allowed.txt"' },
+				},
+				{ text: "Resume finished." },
+			]);
+			const pane = real.start(["--", "delegate"]);
+			const screen = () => real.tmux.capture(pane, 100).join("\n");
+			await real.waitForRequests("worker", 1);
+			await waitFor(() => expect(screen()).toContain("First generation started."));
+			real.tmux.sendKeys(pane, ["/sandbox on", "Enter"]);
+			await waitFor(() =>
+				expect(screen()).toMatch(/Runs admitted with the sandbox off keep their current policy:.*worker\./s),
+			);
+			real.tmux.sendKeys(pane, ["/sandbox profile read-only", "Enter"]);
+			await waitFor(() => expect(screen()).toContain("Profile: read-only."));
+			writeFileSync(
+				settings,
+				JSON.stringify({ ...readJson(settings), sandbox: { enabled: true, profile: "workspace" } }),
+			);
+			writeFileSync(gate, "");
+			await waitFor(() => expect(screen()).toContain("First report received."));
+			expect(readFileSync(join(worktreeOf(real, "worker"), "a.txt"), "utf8")).toBe("worktree\n");
+			real.tmux.sendKeys(pane, ["Resume with the live profile", "Enter"]);
+			const requests = await real.waitForRequests("worker", 6);
+			expect(toolResults(requests[5]).slice(-3)).toEqual([
+				expect.stringContaining("outside this run's session temp"),
+				expect.stringContaining("outside this run's session temp"),
+				"one\ntemp",
+			]);
+			expect(recordOf(real, "worker").cwd).toBe(realpathSync(real.cwd));
+			expect(readFileSync(join(real.cwd, "a.txt"), "utf8")).toBe("one\n");
+		},
+	);
+
 	it("carries a terminal session release into the next run's file tools and shell", async () => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });

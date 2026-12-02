@@ -7,6 +7,7 @@ import { processAlive, processGroupAlive, processStarted } from "../../daemon/pr
 import { type RunOwner, runOwnerSchema } from "./nested-runtime.ts";
 import type { PaneChildState, RpcHostSpec, RpcHostState } from "./rpc-host.ts";
 import type { RunDefinition } from "./rpc-runs.ts";
+import { isRunSandboxInputs } from "./run-sandbox-inputs.ts";
 import type { IsolatedWorkspace } from "./run-worktree.ts";
 import { writeAtomicPrivateFile } from "./storage.ts";
 
@@ -29,10 +30,11 @@ function readJson(path: string): unknown {
 
 export function generationDefinition(runDir: string, generation: number): RunDefinition | undefined {
 	const definition = readJson(runDefinitionPath(runDir, generation)) as RunDefinition | undefined;
-	const { tools, deny, cwd, admitted, instructions } = definition ?? {};
+	const { tools, deny, cwd, admitted, instructions, sandbox } = definition ?? {};
 	const valid =
 		Array.isArray(tools) &&
 		Array.isArray(deny) &&
+		(sandbox === undefined || isRunSandboxInputs(sandbox)) &&
 		typeof cwd === "string" &&
 		typeof instructions === "string" &&
 		typeof admitted?.provider === "string" &&

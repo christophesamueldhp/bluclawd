@@ -334,7 +334,7 @@ export class SubagentRunScheduler<C = unknown> {
 		runId: string,
 		context: C,
 		stored?: Readonly<SubagentRunRecord>,
-		admitted?: Pick<SubagentRunRecord, "provider" | "modelId" | "thinkingLevel" | "kind">,
+		admitted?: Pick<SubagentRunRecord, "provider" | "modelId" | "thinkingLevel" | "kind"> & { cwd?: string },
 	): AdmitSubagentRunResult {
 		if (!this.runs.has(runId) && stored?.runId === runId && isResumableSubagentStatus(stored.status)) {
 			this.adopt(stored);
