@@ -493,15 +493,15 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			if (process.platform === "darwin" || process.platform === "linux") {
 				void prepareRunContainment().catch(() => {});
 			}
-			parentScope.enter(ctx, `Session replaced (${event.reason})`);
-			activeTurnIndex = 0;
-
 			const agentDir = resolveAgentDir();
 			const projectTrusted = ctx.isProjectTrusted();
-			extensions = await orchestratorExtensions(ctx.cwd, agentDir, projectTrusted).catch(() => {
+			const discoveredExtensions = await orchestratorExtensions(ctx.cwd, agentDir, projectTrusted).catch(() => {
 				ctx.ui.notify("Subagents could not resolve the orchestrator's extensions.", "warning");
 				return [];
 			});
+			parentScope.enter(ctx, `Session replaced (${event.reason})`);
+			activeTurnIndex = 0;
+			extensions = discoveredExtensions;
 			maxDepth = subagentMaxDepth(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), (message) =>
 				ctx.ui.notify(message, "warning"),
 			);
