@@ -216,6 +216,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 				{ text: "Finished Integration." },
 			]);
 			const pane = real.start(["--", "delegate"]);
+			await real.waitForRequests("lead", 2);
 			const screen = () => real.tmux.capture(pane, 80).join("");
 			await waitFor(() => {
 				expect(screen().includes("Integrate everything else") || real.requests("lead").length >= 3).toBe(true);
