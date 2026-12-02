@@ -49,13 +49,13 @@ describe("agent-view stored rows", () => {
 		expect(supervisor.listInstances().filter((i) => i.sessionFile === "/nonexistent/phone.jsonl")).toEqual([]);
 	});
 
-	it("rename and delete act on a stored row; the session file stays", () => {
+	it("rename and delete act on a stored row; the session file stays", async () => {
 		const supervisor = testRegistry(dir);
 		const saved = savedRow(supervisor, { cwd: "/p", sessionFile: "/nonexistent/s.jsonl" });
 		expect(supervisor.renameInstance(saved.id, "renamed")).toMatchObject({ label: "renamed" });
-		expect(supervisor.deleteInstance(saved.id)).toBe(true);
+		expect(await supervisor.deleteInstance(saved.id)).toBe(true);
 		expect(loadInstances(dir)).toEqual([]);
-		expect(supervisor.deleteInstance(saved.id)).toBe(false);
+		expect(await supervisor.deleteInstance(saved.id)).toBe(false);
 	});
 
 	it("keeps its rows in its own storage dir, stamped by its clock", () => {
@@ -147,11 +147,11 @@ describe("one row per session through quit and resume", () => {
 		expect(rows(supervisor)).toEqual([expect.objectContaining({ ...stopped, outcome: "done" })]);
 	});
 
-	it("a stopped row deleted before its hand-off saves stays deleted", () => {
+	it("a stopped row deleted before its hand-off saves stays deleted", async () => {
 		const supervisor = testRegistry(dir);
 		supervisor.registerExternal(pane("pi-a"), "idle");
 		supervisor.unregisterExternal("pi-a", "quit");
-		expect(supervisor.deleteInstance("pi-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-a")).toBe(true);
 
 		expect(supervisor.saveInstance({ cwd: "/p", label: "fix tests", sessionFile: file })).toBeUndefined();
 		expect(rows(supervisor)).toEqual([]);
@@ -163,10 +163,10 @@ describe("one row per session through quit and resume", () => {
 		expect(rows(supervisor)).toEqual([expect.objectContaining({ id: "pi-b", status: "stopped" })]);
 	});
 
-	it("a live row deleted before its quit lands stays deleted once hand-off saves", () => {
+	it("a live row deleted before its quit lands stays deleted once hand-off saves", async () => {
 		const supervisor = testRegistry(dir);
 		supervisor.registerExternal(pane("pi-a"), "idle");
-		expect(supervisor.deleteInstance("pi-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-a")).toBe(true);
 		supervisor.unregisterExternal("pi-a", "quit");
 
 		expect(supervisor.saveInstance({ cwd: "/p", label: "fix tests", sessionFile: file })).toBeUndefined();
@@ -289,7 +289,7 @@ describe("one row per session through quit and resume", () => {
 
 		supervisor.setInstanceMeta("pi-a", { sortOrder: 7 });
 		expect(rows(supervisor)).toEqual([expect.objectContaining({ id: "pi-a", sortOrder: 7, pane: "pi-b" })]);
-		expect(supervisor.deleteInstance("pi-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-a")).toBe(true);
 		expect(rows(supervisor)).toEqual([]);
 		expect(loadInstances(dir)).toEqual([]);
 	});
@@ -377,7 +377,7 @@ describe("a session switch, fork or crash in a pane keeps the session it left as
 		expect(await supervisor.sendExternal("pi-a", { type: "abort" })).toBe(false);
 		expect(rows(supervisor)).toEqual([stopped("pi-a", "sa", "a done", true), live(fresh, "sb", "pi-a")]);
 
-		expect(supervisor.deleteInstance("pi-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-a")).toBe(true);
 		expect(rows(supervisor)).toEqual([live(fresh, "sb", "pi-a")]);
 		expect(await supervisor.sendExternal("pi-a", { type: "abort" })).toBe(true);
 		expect(supervisor.drainExternal("pi-a")).toEqual([{ type: "abort" }]);
@@ -490,7 +490,7 @@ describe("a session switch, fork or crash in a pane keeps the session it left as
 		expect(asked).not.toContain("d-1");
 	});
 
-	it("kill + delete: the row goes and stays gone once its pane's TTL lapses", () => {
+	it("kill + delete: the row goes and stays gone once its pane's TTL lapses", async () => {
 		let now = Date.parse("2026-10-30T10:00:00.000Z");
 		const supervisor = new ServerSupervisor({
 			now: () => now,
@@ -500,7 +500,7 @@ describe("a session switch, fork or crash in a pane keeps the session it left as
 		supervisor.registerExternal(pane("pi-a", session("a", "a done"), "sa"), "idle");
 		supervisor.setInstanceMeta("pi-a", { pinned: true });
 
-		expect(supervisor.deleteInstance("pi-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-a")).toBe(true);
 		now += 20_000;
 		expect(rows(supervisor)).toEqual([]);
 		expect(loadInstances(dir)).toEqual([]);
@@ -642,11 +642,11 @@ describe("a resume goes through the registry: starting, then live", () => {
 		});
 	});
 
-	it("deleting a resuming session's stored row does not free its file while its pane starts", () => {
+	it("deleting a resuming session's stored row does not free its file while its pane starts", async () => {
 		const supervisor = testRegistry(dir);
 		const { id } = savedRow(supervisor, { cwd: "/p", sessionFile: file });
 		supervisor.claimStart({ cwd: "/p", sessionFile: file });
-		supervisor.deleteInstance(id);
+		await supervisor.deleteInstance(id);
 		expect(supervisor.claimStart({ cwd: "/p", sessionFile: file })).toEqual({ ok: false, refused: "starting" });
 		expect(rows(supervisor)).toEqual([expect.objectContaining({ id, status: "starting" })]);
 	});
@@ -676,11 +676,15 @@ describe("a resume goes through the registry: starting, then live", () => {
 		expect(listSummaries(supervisor)).toEqual([expect.objectContaining({ id: "pi-n", status: "starting" })]);
 	});
 
-	it("a pane past its heartbeat's TTL does not refuse a resume", () => {
+	it("a lapsed pane refuses a resume until tmux confirms it is gone", () => {
 		let now = Date.parse("2026-10-30T10:00:00.000Z");
-		const supervisor = testRegistry(dir, () => now);
+		let up = true;
+		const supervisor = testRegistry(dir, () => now, { hasSession: () => up, hangUpAsQuit: () => {} });
 		supervisor.registerExternal(pane("pi-a"), "idle", now);
 		now += 20_000;
+		expect(supervisor.claimStart({ cwd: "/p", sessionFile: file })).toEqual({ ok: false, refused: "running" });
+		expect(rows(supervisor)).toEqual([expect.objectContaining({ silent: true })]);
+		up = false;
 		expect(supervisor.claimStart({ cwd: "/p", sessionFile: file })).toMatchObject({ ok: true });
 	});
 });

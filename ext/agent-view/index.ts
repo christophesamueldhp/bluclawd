@@ -655,10 +655,6 @@ const agentView: InlineExtension = {
 								},
 								end: (name) => panes.hangUpAsQuit(name),
 								kill: (name) => panes.killWithoutSave(name),
-								unlist: async () => {
-									await registration?.stop();
-									registration = undefined;
-								},
 								detach: () => {
 									const action = leaveViewAction({
 										startedHere: !!startedHere(ctx),

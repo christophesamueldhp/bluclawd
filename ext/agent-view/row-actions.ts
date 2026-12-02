@@ -10,7 +10,6 @@ export interface PaneOps {
 	waitForView(pane: string): Promise<void>;
 	end(pane: string): void;
 	kill(pane: string): void;
-	unlist(): Promise<void>;
 	detach(): void;
 	startShell(cwd: string, command: string): string;
 	listShells(): ShellInfo[];
@@ -131,10 +130,7 @@ export class RowActions {
 			return { kind: "done" };
 		}
 		if (row.self) return this.deleteOwnPane(row, handOff);
-		return this.tried("delete", async () => {
-			if (row.pane && row.alive) this.opts.panes.kill(row.pane);
-			await this.opts.client.delete(row.id);
-		});
+		return this.tried("delete", () => this.opts.client.delete(row.id));
 	}
 
 	async deleteAll(rows: AgentRow[]): Promise<string[]> {
@@ -142,10 +138,7 @@ export class RowActions {
 			rows.map(async (r) => {
 				try {
 					if (r.shell) this.opts.panes.kill(r.shell);
-					else {
-						if (r.pane && r.alive) this.opts.panes.kill(r.pane);
-						await this.opts.client.delete(r.id);
-					}
+					else await this.opts.client.delete(r.id);
 					return [r.id];
 				} catch {
 					return [];
@@ -158,6 +151,7 @@ export class RowActions {
 	private async deleteOwnPane(row: AgentRow, handOff: HandOff): Promise<Outcome | Left> {
 		const { panes, client } = this.opts;
 		let next: string | undefined;
+		let switched = false;
 		handOff.leaving();
 		try {
 			next = panes.start(this.opts.cwd, openViewAsFirstPrompt(), {
@@ -166,14 +160,22 @@ export class RowActions {
 			});
 			await panes.waitForView(next);
 			panes.switchTo(next);
+			switched = true;
+			if (!row.unlisted) await client.delete(row.id);
 		} catch (error) {
+			if (switched) {
+				try {
+					panes.switchTo(panes.current);
+				} catch {
+					handOff.left();
+					return { kind: "left" };
+				}
+			}
 			if (next) killIfStillThere(panes, next);
 			return { kind: "failed", text: `Couldn't delete — ${message(error)}` };
 		}
 		handOff.left();
-		await panes.unlist();
-		if (!row.unlisted) await client.delete(row.id).catch(() => undefined);
-		killIfStillThere(panes, panes.current);
+		if (row.unlisted) killIfStillThere(panes, panes.current);
 		return { kind: "left" };
 	}
 
