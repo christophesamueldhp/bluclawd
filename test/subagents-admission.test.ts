@@ -93,7 +93,6 @@ async function setup(
 		runPane?: () => string | undefined;
 	} = {},
 ) {
-	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", "faux");
 	const cwd = options.sameSession?.cwd ?? makeTempDir("cwd");
 	const agentDir = options.sameSession?.agentDir ?? makeTempDir("agent");
 	if (options.settings) writeFileSync(join(agentDir, "settings.json"), JSON.stringify(options.settings));
@@ -383,13 +382,13 @@ describe("Run admission", () => {
 		);
 	});
 
-	it("refuses a provider an extension registers, which a run's pi would not have", async () => {
+	it("admits a model registered by an extension", async () => {
 		const { launch, storageDir } = await setup();
-		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", "");
-		expect(errorOf(await launch({ agent: "explorer", task: "x" }))).toMatch(
-			/^Cannot launch subagent: provider "faux-adm" is registered by an extension of this pi/,
-		);
-		expect(existsSync(storageDir)).toBe(false);
+		const { runId } = handleOf(await launch({ agent: "explorer", task: "x" }));
+		expect(definitionOf(join(storageDir, runId)).admitted).toMatchObject({
+			provider: "faux-adm",
+			modelId: "faux-main",
+		});
 	});
 
 	it("refuses an inherited thinking level the role's model does not support, saying it was inherited", async () => {

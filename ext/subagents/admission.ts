@@ -42,7 +42,6 @@ import {
 	rpcDenyRules,
 	rpcGrantableTools,
 	rpcRunMayShell,
-	rpcRunProviderRefusal,
 	rpcRunTools,
 	runDenyForSandbox,
 	WORKTREE_TOOLS,
@@ -137,6 +136,7 @@ export interface RunAdmissionDeps {
 	runPane: () => string | undefined | Promise<string | undefined>;
 	tools: () => readonly string[];
 	registeredTools: () => readonly string[];
+	extensions?: () => readonly string[];
 	ensureQueue: () => Promise<boolean>;
 	roleInherited?: (role: string) => void;
 	maxDepth?: () => number;
@@ -293,8 +293,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			parentModelRegistry: ctx.modelRegistry,
 		});
 		if (!resolved.ok) return { ...resolved, error: sanitizeDiagnosticText(resolved.error) };
-		const refused = rpcRunProviderRefusal(resolved.model.provider, ctx.modelRegistry.getRegisteredProviderIds());
-		return refused ? { ok: false as const, error: refused } : resolved;
+		return resolved;
 	};
 
 	const resumedFrom = async (
@@ -367,13 +366,22 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		held: RunDefinition,
 		start: Omit<
 			RpcLaunch,
-			"definition" | "tools" | "cwd" | "runDir" | "agentDir" | "projectTrusted" | "workspace" | "recheck"
+			| "definition"
+			| "tools"
+			| "cwd"
+			| "runDir"
+			| "agentDir"
+			| "projectTrusted"
+			| "workspace"
+			| "extensions"
+			| "recheck"
 		>,
 		parent: { cwd: string; trusted: boolean },
 	): RpcLaunch => ({
 		...start,
 		definition: held,
 		tools: held.tools,
+		extensions: deps.extensions?.(),
 		cwd: held.cwd,
 		runDir,
 		agentDir: deps.agentDir(),
