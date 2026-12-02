@@ -8,6 +8,7 @@ import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../da
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, type HostSeat } from "./generation-state.ts";
+import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV } from "./nested-runtime.ts";
 import {
 	dialogAnswer,
 	type RunApprovalAnswer,
@@ -29,6 +30,7 @@ export interface RpcHostSpec {
 	model: { provider: string; id: string; thinkingLevel: string };
 	generation: number;
 	sessionFile?: string;
+	orchestrates?: true;
 	pane?: { session: string; parent: string };
 }
 
@@ -65,7 +67,9 @@ const HOST_FILE = fileURLToPath(import.meta.url);
 export function prepareRpcHost(runDir: string, spec: RpcHostSpec): RunHostLaunch {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(
-			(entry): entry is [string, string] => entry[1] !== undefined && keptByRuns(entry[0]),
+			(entry): entry is [string, string] =>
+				entry[1] !== undefined &&
+				(keptByRuns(entry[0]) || (spec.orchestrates === true && entry[0] === RPC_PROVIDER_EXTENSIONS_ENV)),
 		),
 	);
 	return { runDir, env, ...(spec.pane ? { pane: spec.pane.session } : {}) };
@@ -89,9 +93,13 @@ export function stopRpcHost(hostPid: number): void {
 
 const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
 
-function childEnv(env: NodeJS.ProcessEnv, agentDir: string): NodeJS.ProcessEnv {
+function childEnv(env: NodeJS.ProcessEnv, agentDir: string, orchestrates = false): NodeJS.ProcessEnv {
 	const kept = Object.fromEntries(
-		Object.entries(env).filter(([key]) => keptByRuns(key) && !ENDPOINT_ENV.includes(key)),
+		Object.entries(env).filter(
+			([key]) =>
+				(keptByRuns(key) && !ENDPOINT_ENV.includes(key)) ||
+				(orchestrates && (key === "PI_SERVER_DIR" || key === RPC_PROVIDER_EXTENSIONS_ENV)),
+		),
 	);
 	return { ...kept, PI_CODING_AGENT_DIR: agentDir };
 }
@@ -102,13 +110,14 @@ function paneChildEnv(
 	runDir: string,
 	pane: NonNullable<RpcHostSpec["pane"]>,
 	agentDir: string,
+	orchestrates: boolean,
 ): NodeJS.ProcessEnv {
 	const kept = Object.entries(own).filter(
 		(entry): entry is [string, string] =>
 			entry[1] !== undefined && (ENDPOINT_ENV.includes(entry[0]) || /^PI_\w*(DIR|ROOT)$/.test(entry[0])),
 	);
 	return {
-		...childEnv(launched, agentDir),
+		...childEnv(launched, agentDir, orchestrates),
 		...Object.fromEntries(kept),
 		PI_CODING_AGENT_DIR: agentDir,
 		[RUN_PANE_ENV]: runDir,
@@ -166,7 +175,7 @@ async function host(runDir: string): Promise<void> {
 
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
 		cwd: spec.cwd,
-		env: childEnv(process.env, spec.agentDir),
+		env: childEnv(process.env, spec.agentDir, spec.orchestrates),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
@@ -208,6 +217,7 @@ async function host(runDir: string): Promise<void> {
 	const stored = new Promise<void>((resolve) => {
 		reported = resolve;
 	});
+	let agentBusy = false;
 	const work = startGeneration({
 		runDir,
 		spec,
@@ -225,7 +235,7 @@ async function host(runDir: string): Promise<void> {
 					isStreaming?: boolean;
 					pendingMessageCount?: number;
 				};
-				return !now.isStreaming && !now.pendingMessageCount;
+				return !agentBusy && !now.isStreaming && !now.pendingMessageCount;
 			},
 			availableModels: async () =>
 				((await request({ type: "get_available_models" })).data as { models?: { provider: string; id: string }[] })
@@ -255,12 +265,22 @@ async function host(runDir: string): Promise<void> {
 	);
 
 	const request = connect(child, (event) => {
+		if (event.type === "agent_start") agentBusy = true;
 		if (event.type === "message_end") work.messageEnded(event.message as Parameters<typeof work.messageEnded>[0]);
 		if (event.type === "tool_execution_end")
 			work.toolEnded({ toolName: event.toolName, isError: event.isError, result: event.result });
 		if (event.type === "agent_settled") {
+			agentBusy = false;
 			if (event.aborted === true || stopped) work.end({ status: "stopped", error: "its work was stopped" });
 			else void work.settled();
+		}
+		if (
+			spec.orchestrates &&
+			event.type === "extension_ui_request" &&
+			event.method === "setStatus" &&
+			event.statusKey === NESTED_WORK_STATUS
+		) {
+			work.nestedWorkChanged(event.statusText === "Waiting");
 		}
 		if (
 			event.type === "extension_ui_request" &&
@@ -314,7 +334,7 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 	const saidBefore = stderrSize(runDir);
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
 		cwd: spec.cwd,
-		env: paneChildEnv(launched, process.env, runDir, pane, spec.agentDir),
+		env: paneChildEnv(launched, process.env, runDir, pane, spec.agentDir, spec.orchestrates === true),
 		stdio: "inherit",
 	});
 	running = child;

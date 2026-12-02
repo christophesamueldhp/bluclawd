@@ -36,7 +36,7 @@ describe("Task 1 (M1) — Agent definitions and bundled roles", () => {
 		expect(catalog.definitions.map((d) => d.name)).toEqual(["explorer", "general-purpose", "reviewer"]);
 		expect(catalog.definitions.map((d) => d.tools)).toEqual([
 			undefined,
-			["read", "grep?", "find?", "ls?", "codemode?", "edit", "write", "bash?"],
+			["read", "grep?", "find?", "ls?", "codemode?", "edit", "write", "bash?", "subagent?"],
 			undefined,
 		]);
 

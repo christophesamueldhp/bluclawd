@@ -16,7 +16,7 @@ import { commandBlock } from "../_shared/command-block.ts";
 import { focusedComponent, isPromptEditor } from "../_shared/focus.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { pistatuslineDrawsFooter } from "../_shared/pistatusline.ts";
-import { runsInPanes } from "../_shared/settings.ts";
+import { DEFAULT_SUBAGENT_MAX_DEPTH, runsInPanes, subagentMaxDepth } from "../_shared/settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
 import { publishSubagentPanel } from "../_shared/subagent-panel.ts";
 import { timed } from "../_shared/timing.ts";
@@ -44,10 +44,12 @@ import {
 	SubagentMessageBus,
 } from "./messages.ts";
 import { describeSubagentModels } from "./models.ts";
+import { NESTED_WORK_EVENT, NESTED_WORK_STATUS } from "./nested-runtime.ts";
 import { createRunOpening } from "./opening.ts";
 import { createPanel, formatRunElapsed, SUBAGENT_PANEL_WIDGET } from "./panel.ts";
 import { createParentScope, type ParentInboxItem } from "./parent-scope.ts";
-import { daemonRunSlots } from "./rpc-runs.ts";
+import type { RunPolicy } from "./rpc-child.ts";
+import { DELEGATE_TOOL, daemonRunSlots } from "./rpc-runs.ts";
 import { createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import { messageAsRun } from "./run-messages.ts";
 import { bestEffort, formatRunLabel, isLegacyRun } from "./runs.ts";
@@ -70,7 +72,7 @@ const MAX_STATUS_RUNS = 30;
 const timedTmux = (): Tmux => new Tmux(undefined, undefined, { timeoutMs: 2000 });
 const SUBAGENT_DESCRIPTION_LEAD = "Delegate a task to a child agent";
 const RPC_DELEGATION = [
-	`${SUBAGENT_DESCRIPTION_LEAD}: a pi of its own with a fresh context window and only the tools its role is granted. Children cannot delegate further.`,
+	`${SUBAGENT_DESCRIPTION_LEAD}: a pi of its own with a fresh context window and only the tools its role is granted. Runs with the subagent tool can delegate within the depth limit.`,
 	"",
 	"Do small work yourself: a lookup, a one-file edit, or anything quicker to do than to describe. Delegate only when it helps:",
 	"- Independent pieces that can run side by side: give them together as `tasks` in one call, which returns one combined report once all have finished; its manifest lists every member's status meanwhile.",
@@ -87,6 +89,7 @@ export interface SubagentExtensionOptions {
 	agentDir?: string;
 	batchWindowMs?: number;
 	now?: () => number;
+	runPolicy?: () => RunPolicy | undefined;
 }
 
 function buildBaseSubagentDescription(catalog?: AgentDefinitionCatalog, oneShot = false): string {
@@ -117,14 +120,14 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 	return function subagentsFactory(pi: ExtensionAPI): void {
 		const resolveAgentDir = () => options.agentDir ?? getAgentDir();
 		const pane = Tmux.currentPane();
-		const launchedBy = runParent();
+		const launchedBy = options.runPolicy ? undefined : runParent();
 		if (launchedBy) {
 			const parent = () => runParent() ?? launchedBy;
 			const run = actAsRun(pi, parent, pane);
 			if (pane) messageAsRun(pi, parent, pane, run.closed);
 		}
 		const reports = new RunReports();
-		const calls = new CallsUnderWay();
+		const calls = new CallsUnderWay(() => scheduleNestedWorkUpdate());
 		const handOff = new AbortController();
 		pi.events.on("bluclawd:daemon-reconnected", () => {
 			const scope = parentScope.current();
@@ -146,6 +149,26 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		let publishedStatus: string | undefined;
 		let offPanelKeys: (() => void) | undefined;
 		let latestLoadout: ToolLoadout | undefined;
+		let maxDepth = DEFAULT_SUBAGENT_MAX_DEPTH;
+		let nestedUpdate: ReturnType<typeof setImmediate> | undefined;
+		let nestedWorking = false;
+		const updateNestedWork = () => {
+			const ctx = parentScope.context();
+			if (!options.runPolicy || !ctx) return;
+			const working = calls.active || scheduler.listActiveRuns().some((record) => parentScope.inScope(record));
+			if (working === nestedWorking) return;
+			nestedWorking = working;
+			if (ctx.mode === "rpc") ctx.ui.setStatus(NESTED_WORK_STATUS, working ? "Waiting" : undefined);
+			else pi.events.emit(NESTED_WORK_EVENT, working);
+		};
+		const scheduleNestedWorkUpdate = () => {
+			if (!options.runPolicy || nestedUpdate) return;
+			// Background call completion delivers its Report before we release the settlement guard.
+			nestedUpdate = setImmediate(() => {
+				nestedUpdate = undefined;
+				updateNestedWork();
+			});
+		};
 
 		const messageBus = new SubagentMessageBus(
 			(record, senderScope) =>
@@ -153,6 +176,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			{ find: (scope, to) => directory.find(scope, to), reachable: (scope) => directory.reachable(scope) },
 		);
 		const runsChanged = () => {
+			scheduleNestedWorkUpdate();
 			panel?.sync();
 			refreshFooterStatus();
 			panelTui?.requestRender();
@@ -163,7 +187,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			cancelRuns: (where, reason) => scheduler.cancelRuns(where, reason),
 			send: (items) => sendToParent(items),
 			onChange: runsChanged,
-			batchWindowMs: options.batchWindowMs ?? BACKGROUND_BATCH_WINDOW_MS,
+			batchWindowMs: options.batchWindowMs ?? (options.runPolicy ? 0 : BACKGROUND_BATCH_WINDOW_MS),
 		});
 
 		const fromRun = (message: Extract<SessionMessage, { kind: "message" | "typed" }>) => {
@@ -274,6 +298,8 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			tools: () => (latestLoadout ? orchestratorTools(latestLoadout) : []),
 			registeredTools: () => latestLoadout?.registered.map((tool) => tool.name) ?? [],
 			ensureQueue: () => slots.ensure(),
+			maxDepth: () => maxDepth,
+			runPolicy: options.runPolicy,
 		});
 
 		const chainDeps: ChainDeps = {
@@ -353,6 +379,9 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 
 			const agentDir = resolveAgentDir();
 			const projectTrusted = ctx.isProjectTrusted();
+			maxDepth = subagentMaxDepth(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), (message) =>
+				ctx.ui.notify(message, "warning"),
+			);
 			catalog = discoverAgentDefinitions({
 				cwd: ctx.cwd,
 				agentDir,
@@ -471,7 +500,10 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		pi.on("agent_start", () => refreshFooterStatus());
-		pi.on("agent_settled", () => refreshFooterStatus());
+		pi.on("agent_settled", () => {
+			updateNestedWork();
+			refreshFooterStatus();
+		});
 
 		pi.on("context", async (event) => {
 			const runs = views.awaited();
@@ -532,7 +564,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		const registerOrchestratorTool: typeof pi.registerTool = (tool) => {
-			if (!launchedBy) pi.registerTool(tool);
+			if (options.runPolicy ? tool.name === DELEGATE_TOOL : !launchedBy) pi.registerTool(tool);
 		};
 		registerOrchestratorTool({
 			name: SUBAGENT_MESSAGE_TOOL,
@@ -560,8 +592,8 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			},
 		});
 
-		if (!launchedBy) collaborateAsParent(pi, { agentDir: resolveAgentDir });
-		if (!launchedBy) {
+		if (!options.runPolicy && !launchedBy) {
+			collaborateAsParent(pi, { agentDir: resolveAgentDir });
 			registerWorkspaceCleanup(pi, { agentDir: resolveAgentDir, scope: () => parentScope.current(), directory });
 			registerIntegration(pi, {
 				agentDir: resolveAgentDir,
