@@ -446,8 +446,8 @@ function expandBraces(word: string): string[] {
 	return [word];
 }
 
-function expandVars(s: string): string {
-	return s.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, braced, bare) => process.env[braced ?? bare] ?? m);
+function expandVars(s: string, env: NodeJS.ProcessEnv): string {
+	return s.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, braced, bare) => env[braced ?? bare] ?? m);
 }
 
 function shellWords(command: string): string[] {
@@ -518,16 +518,16 @@ function expandGlob(absPath: string): string[] {
 	return paths;
 }
 
-function bashPathCandidates(subjects: string[], cwd: string): Record<BashPathUse, string[]> {
+function bashPathCandidates(subjects: string[], cwd: string, env: NodeJS.ProcessEnv): Record<BashPathUse, string[]> {
 	const words: Record<BashPathUse, Set<string>> = { read: new Set(), append: new Set(), truncate: new Set() };
 	const redirects = new Set<string>();
 	const bases = new Set([cwd]);
 	for (const s of subjects) {
-		const plain = expandVars(dequote(s));
+		const plain = expandVars(dequote(s), env);
 		for (const m of plain.matchAll(/[<>]+&?\s*([^\s<>&|;]+)/g)) redirects.add(m[1]);
 		const forms = [
 			plain.replace(/(\d*[<>]+&?)/g, " $1 ").split(/\s+/),
-			shellWords(s).map((word) => expandVars(dequote(word))),
+			shellWords(s).map((word) => expandVars(dequote(word), env)),
 		];
 		for (const tokens of forms) {
 			if (tokens[0] === "cd" && tokens[1]) bases.add(resolveToCwd(homeExpand(tokens[1]), cwd));
@@ -611,6 +611,7 @@ export function deniedBy(
 	tool: string,
 	input: Record<string, unknown>,
 	cwd?: string,
+	shellEnv = process.env,
 ): string | undefined {
 	const verb = verbFor(tool);
 	if (!verb || deny.length === 0) return undefined;
@@ -639,7 +640,7 @@ export function deniedBy(
 			if (parts === undefined) return false;
 			const ruleVerb = capitalize(parts.verb);
 			if (isBash && cwd && PATH_VERBS.has(ruleVerb)) {
-				bashPaths ??= bashPathCandidates(respellings(), cwd);
+				bashPaths ??= bashPathCandidates(respellings(), cwd, shellEnv);
 				return bashCommandTouchesRulePath(bashPaths, ruleVerb, parts.subject, cwd);
 			}
 			if (!ruleVerbCovers(parts.verb, verb)) return false;
