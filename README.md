@@ -244,6 +244,10 @@ cache holds.
 - Memory needs both the `memory` tool and `/memory` on. The Memory index and the guidance on keeping
   Memories reach the model only then. Without the tool, `/memory` still lists and deletes Memories,
   and says the tool is off.
+  Project Memory directories live in `bluclawd/memory/projects` under the pi agent directory.
+  Each name uses the Project path with slashes replaced by hyphens, then a hyphen and the first
+  eight hexadecimal digits of its SHA-256 hash. On first use, Bluclawd moves the old directory
+  to the new path if that path is free.
 - The first session that finds a pending wake-up without `schedule_wakeup`, or the Project's Memories
   without `memory` (and `/memory` on), tells you once, with the setting that turns the tool on; the
   model is not told.
