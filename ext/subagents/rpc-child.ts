@@ -12,7 +12,7 @@ import {
 	type ToolResultEvent,
 	type ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
@@ -45,8 +45,16 @@ export interface RpcDenyRules {
 	builtIn?: true;
 }
 
+const rootOrchestratorSchema = Type.Object({
+	sessionId: Type.String(),
+	cwd: Type.String(),
+	projectTrusted: Type.Boolean(),
+	pane: Type.Optional(Type.String()),
+});
+
 export interface RunPolicy {
 	depth?: number;
+	rootOrchestrator?: Static<typeof rootOrchestratorSchema>;
 	tools: string[];
 	deny: RpcDenyRules[];
 	workspace?: { root: string; source: string; gitDir: string };
@@ -75,6 +83,7 @@ export function worktreeDenyRules({ deny, workspace }: RunPolicy): RpcDenyRules[
 
 const runPolicySchema = Type.Object({
 	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+	rootOrchestrator: Type.Optional(rootOrchestratorSchema),
 	tools: Type.Array(Type.String()),
 	deny: Type.Array(
 		Type.Object({ cwd: Type.String(), rules: Type.Array(Type.String()), builtIn: Type.Optional(Type.Literal(true)) }),
@@ -94,12 +103,13 @@ function readRunPolicy(path: unknown): RunPolicy | undefined {
 		if (typeof path !== "string") return undefined;
 		const data: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (!Value.Check(runPolicySchema, data)) return undefined;
-		const { depth, tools, deny, workspace, shell, sandbox } = data;
+		const { depth, rootOrchestrator, tools, deny, workspace, shell, sandbox } = data;
 		if (sandbox !== undefined && !isRunSandboxInputs(sandbox)) return undefined;
 		return {
 			tools,
 			deny,
 			depth,
+			rootOrchestrator,
 			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
 			...(shell && { shell }),
 			...(sandbox && { sandbox }),

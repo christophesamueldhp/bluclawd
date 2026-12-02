@@ -28,7 +28,7 @@ export interface RunOpeningDeps {
 	tmux: () => Pick<Tmux, "hasSessionAsync" | "setOpenedFromView" | "switchTo">;
 	agentDir: () => string;
 	pane: () => string | undefined;
-	runPane: () => string | undefined;
+	runPane: () => string | undefined | Promise<string | undefined>;
 }
 
 export function createRunOpening(deps: RunOpeningDeps): (runId: string, owner?: string) => Promise<void> | undefined {
@@ -90,7 +90,7 @@ export function createRunOpening(deps: RunOpeningDeps): (runId: string, owner?: 
 			else await openRpcRun(run, ctx);
 			return;
 		}
-		if (!runPane() || !isResumableSubagentStatus(run.status)) return openRpcRun(run, ctx);
+		if (!isResumableSubagentStatus(run.status) || !(await runPane())) return openRpcRun(run, ctx);
 		const key = runQueueKey(run.runId, run.generation + 1);
 		let slot: SlotClaim;
 		try {

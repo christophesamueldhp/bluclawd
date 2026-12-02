@@ -38,6 +38,7 @@ import {
 	nameScore,
 	queryFilter,
 	type RowState,
+	type RunRow,
 	rowAge,
 	STATE_WORDS,
 	stateBandOf,
@@ -65,6 +66,7 @@ export interface AgentViewOptions {
 	ui: TUI;
 	client: OrchestratorClient;
 	appName: string;
+	agentDir?: string;
 	version?: string;
 	model?: { provider: string; id: string };
 	modelName?: string;
@@ -93,7 +95,7 @@ export interface AgentViewOptions {
 
 type Item =
 	| { kind: "header"; key: string; band: Band }
-	| { kind: "row"; key: string; band: Band; row: AgentRow; run?: true }
+	| { kind: "row"; key: string; band: Band; row: AgentRow; runDepth?: number }
 	| { kind: "more"; key: string; band: Band; hidden: number }
 	| { kind: "runs"; key: string; band: Band; row: AgentRow; count: number };
 
@@ -219,7 +221,7 @@ export class AgentView implements Component, Focusable {
 	private viewMode: ViewMode;
 	private readonly collapsed = new Set<string>();
 	private readonly expanded = new Set<string>();
-	private runs = new Map<string, AgentRow[]>();
+	private runs = new Map<string, RunRow[]>();
 	private readonly openRuns = new Set<string>();
 	private ownRunShown = false;
 	private armed: { key: string; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -274,6 +276,7 @@ export class AgentView implements Component, Focusable {
 		this.insertIntoComposer = insert;
 		composer.handlePaste = (text) => this.pasteIntoComposer(text, insert);
 		this.roster = new Roster({
+			agentDir: opts.agentDir,
 			client: opts.client,
 			shells: {
 				list: () => opts.panes.listShells(),
@@ -574,7 +577,7 @@ export class AgentView implements Component, Focusable {
 		if (!runs) return;
 		items.push({ kind: "runs", key: `runs:${row.id}`, band, row, count: runs.length });
 		if (this.openRuns.has(row.id))
-			for (const run of runs) items.push({ kind: "row", key: run.id, band, row: run, run: true });
+			for (const run of runs) items.push({ kind: "row", key: run.id, band, row: run, runDepth: run.depth });
 	}
 
 	private foldAt(rows: AgentRow[], cap: number): number {
@@ -827,7 +830,7 @@ export class AgentView implements Component, Focusable {
 		const row = item.row;
 		if (!deletable(row)) return;
 		if (this.armed?.key === row.id) {
-			if (item.run) return;
+			if (item.runDepth) return;
 			this.disarm();
 			this.roster.startDelete(row.id);
 			const outcome = await this.actions
@@ -891,7 +894,7 @@ export class AgentView implements Component, Focusable {
 
 	private startRename(): void {
 		const row = this.selectedRow;
-		if (!row || row.starting) return;
+		if (!row || row.starting || row.storedRun) return;
 		if (row.shell) {
 			this.say("A shell command can't be renamed");
 			return;
@@ -1656,7 +1659,7 @@ export class AgentView implements Component, Focusable {
 		);
 	}
 
-	private rowDetail(row: AgentRow, run?: true): string {
+	private rowDetail(row: AgentRow, run: boolean): string {
 		if (this.opening === row.id)
 			return cc.fg(
 				"muted",
@@ -1688,10 +1691,11 @@ export class AgentView implements Component, Focusable {
 		rowLabelWidth: number,
 		ageWidth: number,
 		focused: boolean,
-		run?: true,
+		runDepth = 0,
 	): string {
-		const pad = `${width >= 120 ? " " : ""}${run ? "  " : ""}`;
-		const labelWidth = run ? Math.max(1, rowLabelWidth - 2) : rowLabelWidth;
+		const indent = Math.min(runDepth * 2, rowLabelWidth - 1);
+		const pad = `${width >= 120 ? " " : ""}${" ".repeat(indent)}`;
+		const labelWidth = rowLabelWidth - indent;
 		let name = truncateToWidth(clean(row.label), labelWidth, "…");
 		if (this.mode === "rename" && focused) {
 			const line = (this.renameInput.render(labelWidth + 2)[0] ?? "").replace(/^> /, "");
@@ -1701,7 +1705,7 @@ export class AgentView implements Component, Focusable {
 		const age = rowAge(row, Date.now()).padStart(ageWidth);
 		const fixed = visibleWidth(pad) + 2 + labelWidth + 2 + 2 + ageWidth;
 		const detailWidth = Math.max(0, width - fixed);
-		const detail = truncateToWidth(this.rowDetail(row, run), detailWidth, "…");
+		const detail = truncateToWidth(this.rowDetail(row, runDepth > 0), detailWidth, "…");
 		const line =
 			`${pad}${this.icon(row)} ${name}${" ".repeat(Math.max(0, labelWidth - visibleWidth(name)))}  ` +
 			`${detail}${" ".repeat(Math.max(0, detailWidth - visibleWidth(detail)))}  ${cc.fg("muted", age)}`;
@@ -1775,7 +1779,7 @@ export class AgentView implements Component, Focusable {
 						? cc.bg("userMessageBg", cc.fg("text", text.padEnd(width)))
 						: cc.fg("muted", text),
 				);
-			} else lines.push(this.renderRow(item.row, width, labelWidth, ageWidth, focused, item.run));
+			} else lines.push(this.renderRow(item.row, width, labelWidth, ageWidth, focused, item.runDepth));
 		}
 		return { lines, focusLine };
 	}
