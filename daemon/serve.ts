@@ -9,7 +9,7 @@ import { startIpcServer } from "./ipc/server.ts";
 import { endLinuxRun } from "./linux-run-members.ts";
 import { resumePane } from "./pane-start.ts";
 import { daemonAgentDir, ensureOwnerOnlyServerDir } from "./paths.ts";
-import { processGroupAlive } from "./processes.ts";
+import { processGroupAlive, processGroupPresent } from "./processes.ts";
 import { RemoteControl, TMUX_TIMEOUT_MS } from "./remote/control.ts";
 import { pistatusline } from "./remote/pistatusline.ts";
 import { launchUsable, startSession } from "./remote/spawn.ts";
@@ -64,10 +64,8 @@ export async function serve(): Promise<void> {
 			}
 		},
 	});
-	const supervisor = new ServerSupervisor({ now: Date.now, tmux, dir: getServerDir(), wakeups });
-	const parts: HandlerParts = { wakeups };
 	const sweeps = new Map<number, "running" | "done">();
-	parts.runQueue = new RunQueue({
+	const runQueue = new RunQueue({
 		now: Date.now,
 		store: { load: () => loadActiveRuns(getServerDir()), save: (runs) => saveActiveRuns(getServerDir(), runs) },
 		capacity: () => userMaxActiveRuns(daemonAgentDir()),
@@ -87,6 +85,7 @@ export async function serve(): Promise<void> {
 			return host.pid;
 		},
 		running: processGroupAlive,
+		groupPresent: processGroupPresent,
 		sweepStragglers: (pid, marker) => {
 			const sweep = sweeps.get(pid);
 			if (sweep === "done") {
@@ -108,6 +107,8 @@ export async function serve(): Promise<void> {
 			return "sweeping";
 		},
 	});
+	const supervisor = new ServerSupervisor({ now: Date.now, tmux, dir: serverDir, wakeups, runQueue });
+	const parts: HandlerParts = { wakeups, runQueue };
 	parts.collaborations = new Collaborations({
 		orchestratorSessions: () =>
 			supervisor

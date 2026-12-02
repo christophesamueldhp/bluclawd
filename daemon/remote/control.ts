@@ -69,7 +69,7 @@ export interface RemoteControlDeps {
 	listInstances(probe?: ListProbe): InstanceSummary[];
 	probeForList?(): Promise<ListProbe>;
 	send: RemoteDeps["send"];
-	deleteInstance(sessionId: string): boolean;
+	deleteInstance: RemoteDeps["deleteInstance"];
 	renameInstance: RemoteDeps["renameInstance"];
 	claimStart: RemoteDeps["claimStart"];
 	paneStarting: RemoteDeps["paneStarting"];

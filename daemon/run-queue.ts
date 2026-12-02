@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { HELD_REQUEST_TIMEOUT_MS } from "./ipc/protocol.ts";
 import { runMachMarker } from "./run-members.ts";
 
@@ -42,6 +43,7 @@ export const RUN_CLAIM_WAIT_MS = HELD_REQUEST_TIMEOUT_MS - 5_000;
 const LAUNCH_LEASE_MS = 60_000;
 const UNCLAIMED_MS = 2 * RUN_CLAIM_WAIT_MS;
 const CHECK_MS = 200;
+const DELETE_GRACE_MS = 5_000;
 const DEFAULT_CAPACITY = 20;
 
 export function userMaxActiveRuns(agentDir: string, warn?: (message: string) => void): number | undefined {
@@ -60,6 +62,8 @@ export interface RunQueueDeps {
 	now: () => number;
 	spawn: (launch: RunHostLaunch) => number;
 	running: (pid: number) => boolean;
+	groupPresent?: (pid: number) => boolean;
+	signal?: (pid: number, signal: "SIGTERM" | "SIGKILL") => void;
 	sweepStragglers: (pid: number, marker: string) => "sweeping" | "swept";
 	capacity: () => number | undefined;
 	store?: { load(): ActiveRun[]; save(runs: ActiveRun[]): void };
@@ -85,6 +89,14 @@ interface Entry {
 }
 
 const RUN_KEY = /^(sub_[\w-]+)\/\d+$/;
+
+function signalHost(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
+	try {
+		process.kill(signal === "SIGKILL" ? -pid : pid, signal);
+	} catch (error) {
+		if (!(error && typeof error === "object" && "code" in error && error.code === "ESRCH")) throw error;
+	}
+}
 
 const markerOf = (run: string, contained: boolean | undefined) => {
 	const runId = RUN_KEY.exec(run)?.[1];
@@ -117,6 +129,7 @@ function saveForNextDaemon(store: RunQueueDeps["store"], runs: ActiveRun[]): boo
 export class RunQueue {
 	private readonly entriesInClaimOrder = new Map<string, Entry>();
 	private readonly served = new Map<string, number>();
+	private readonly deleting = new Set<string>();
 	private sequence = 0;
 	private capacity: number;
 	private timer: ReturnType<typeof setInterval> | undefined;
@@ -154,15 +167,18 @@ export class RunQueue {
 	}
 
 	private rootSession(parent: string, parentRun: string | undefined): string {
-		return (parentRun && this.entriesInClaimOrder.get(parentRun)?.parent) || parent;
+		const root = (parentRun && this.entriesInClaimOrder.get(parentRun)?.parent) || parent;
+		if (this.deleting.has(root)) throw new Error("The orchestrator's session is being deleted.");
+		return root;
 	}
 
 	claim(run: string, parent: string, parentRun?: string): Promise<boolean> {
+		const root = this.rootSession(parent, parentRun);
 		this.capacity = this.deps.capacity() ?? this.capacity;
 		const now = this.deps.now();
 		let entry = this.entriesInClaimOrder.get(run);
 		if (!entry) {
-			entry = { parent: this.rootSession(parent, parentRun), state: "queued", claimedAt: now };
+			entry = { parent: root, state: "queued", claimedAt: now };
 			this.entriesInClaimOrder.set(run, entry);
 		}
 		entry.claimedAt = now;
@@ -250,6 +266,7 @@ export class RunQueue {
 	wake(run: string): Promise<boolean> {
 		const entry = this.entriesInClaimOrder.get(run);
 		if (!entry || entry.pid === undefined) throw new Error(`run ${run} has no host`);
+		if (this.deleting.has(entry.parent)) return Promise.resolve(false);
 		if (entry.state === "active") return Promise.resolve(true);
 		if (entry.state !== "waking") {
 			entry.state = "waking";
@@ -259,10 +276,44 @@ export class RunQueue {
 		return this.waitForSlot(entry);
 	}
 
+	async stopSession<T>(sessionId: string, finish: () => T): Promise<T> {
+		if (this.deleting.has(sessionId)) throw new Error("The session is already being deleted.");
+		this.deleting.add(sessionId);
+		try {
+			const signal = this.deps.signal ?? signalHost;
+			const present = this.deps.groupPresent ?? this.deps.running;
+			const deadline = performance.now() + DELETE_GRACE_MS;
+			const hosts: number[] = [];
+			for (const [run, entry] of this.entriesInClaimOrder) {
+				if (entry.parent !== sessionId) continue;
+				entry.answer?.(false);
+				if (entry.pid === undefined) this.entriesInClaimOrder.delete(run);
+				else hosts.push(entry.pid);
+			}
+			let remaining = hosts.filter(present);
+			for (const pid of remaining) signal(pid, "SIGTERM");
+			this.schedule();
+			remaining = remaining.filter(present);
+			for (
+				let left = deadline - performance.now();
+				remaining.length && left > 0;
+				left = deadline - performance.now()
+			) {
+				await delay(Math.min(left, CHECK_MS));
+				remaining = remaining.filter(present);
+			}
+			for (const pid of remaining) signal(pid, "SIGKILL");
+			return finish();
+		} finally {
+			this.deleting.delete(sessionId);
+		}
+	}
+
 	check(): void {
 		const now = this.deps.now();
 		let freed = false;
 		for (const [run, entry] of this.entriesInClaimOrder) {
+			if (this.deleting.has(entry.parent)) continue;
 			const ended =
 				entry.pid !== undefined
 					? !this.holdsSlot(entry.pid, markerOf(run, entry.contained))
@@ -318,6 +369,7 @@ export class RunQueue {
 		let waking: Entry | undefined;
 		const servedAt = (entry: Entry) => this.served.get(entry.parent) ?? 0;
 		for (const entry of this.entriesInClaimOrder.values()) {
+			if (this.deleting.has(entry.parent)) continue;
 			if (entry.state === "waking" && (!waking || servedAt(entry) < servedAt(waking))) waking = entry;
 			if (entry.state === "queued" && entry.answer && (!best || servedAt(entry) < servedAt(best))) best = entry;
 		}

@@ -188,7 +188,7 @@ describe("the daemon's copy of a session's wake-ups", () => {
 		expect(f.keeper.list()).toEqual([]);
 	});
 
-	it("forgets a session whose row is deleted, stored or live", () => {
+	it("forgets a session whose row is deleted, stored or live", async () => {
 		const f = fixture();
 		const supervisor = new ServerSupervisor({
 			now: () => NOW,
@@ -214,12 +214,12 @@ describe("the daemon's copy of a session's wake-ups", () => {
 		);
 		hold(f, "/s/b.jsonl", 42, [wakeup("wsecond01", NOW + MINUTE)]);
 
-		expect(supervisor.deleteInstance("row-a")).toBe(true);
-		expect(supervisor.deleteInstance("pi-b")).toBe(true);
+		expect(await supervisor.deleteInstance("row-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-b")).toBe(true);
 		expect(f.keeper.list()).toEqual([]);
 	});
 
-	it("cancels them when agent view deletes its own row, which it unlists first", () => {
+	it("cancels them when a row is deleted after its pane unregistered", async () => {
 		const f = fixture();
 		const file = join(f.dir, "a.jsonl");
 		writeFileSync(file, "");
@@ -244,7 +244,7 @@ describe("the daemon's copy of a session's wake-ups", () => {
 		const stale = hold(f, file, 41, [wakeup("wfirst001", NOW + MINUTE)]);
 
 		supervisor.unregisterExternal("pi-a");
-		expect(supervisor.deleteInstance("pi-a")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-a")).toBe(true);
 		f.keeper.hold(stale);
 		f.advance(MINUTE);
 		f.keeper.check();

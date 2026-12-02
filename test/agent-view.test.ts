@@ -153,9 +153,6 @@ function fakePanes(calls: Calls): PaneOps {
 		},
 		end: (pane) => calls.push(["end", pane]),
 		kill: (pane) => calls.push(["kill", pane]),
-		unlist: async () => {
-			calls.push(["unlist"]);
-		},
 		detach: () => calls.push(["detach"]),
 		startShell: (cwd, command) => {
 			calls.push(["startShell", cwd, command]);
