@@ -7,7 +7,6 @@ import {
 	type ExtensionAPI,
 	type ExtensionUIContext,
 	getAgentDir,
-	SettingsManager,
 	type ToolCallEventResult,
 	type ToolResultEvent,
 	type ToolResultEventResult,
@@ -19,12 +18,17 @@ import { diag } from "../_shared/diag.ts";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions/policy.ts";
-import { globalSandboxSetting } from "../sandbox/config.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
-import { isRunSandboxInputs, type RunSandboxInputs } from "./run-sandbox-inputs.ts";
+import {
+	defaultRunSandboxInputs,
+	isRunSandboxInputs,
+	liveRunSandbox,
+	type RunSandboxInputs,
+	runSandboxPolicy,
+} from "./run-sandbox-inputs.ts";
 import { createRunShell, RUN_SANDBOX_RUNTIME_TOOLS } from "./run-shell.ts";
 import { within } from "./run-workspace.ts";
 
@@ -138,16 +142,17 @@ function landingOf(target: string): string | undefined {
 	}
 }
 
-function unwritable(workspace: RunPolicy["workspace"], path: unknown, cwd: string): string | undefined {
-	if (!workspace) return "Refused: this run has no worktree of its own to change files in.";
+function unwritable(root: string | undefined, path: unknown, cwd: string, readOnly: boolean): string | undefined {
+	if (!root) return "Refused: this run has no worktree of its own to change files in.";
 	if (typeof path !== "string" || !path) return "Refused: no path to change.";
-	const outside = `Refused: ${path} is outside this run's worktree, ${workspace.root}; it may change files only there.`;
+	const area = readOnly ? "session temp" : "worktree";
+	const outside = `Refused: ${path} is outside this run's ${area}, ${root}; it may change files only there.`;
 	const target = resolveToCwd(path, cwd);
 	const landing = landingOf(target);
 	if (landing === undefined) return outside;
 	for (const spelled of [target, landing]) {
-		if (!within(workspace.root, spelled)) return outside;
-		const segments = relative(workspace.root, spelled).split(sep);
+		if (!within(root, spelled)) return outside;
+		const segments = relative(root, spelled).split(sep);
 		if (segments.some((segment) => segment.toLowerCase() === ".git")) {
 			return `Refused: ${path} is Git's own state, which this run may not change.`;
 		}
@@ -209,18 +214,19 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 		const agentDir = getAgentDir();
 		const sandbox = shell.configure(
 			{ runId: basename(runDir), runDir, cwd: ctx.cwd, workspace: admitted.workspace, deny: admitted.deny },
-			{
-				agentDir,
-				user: () => {
-					const settings = SettingsManager.create(ctx.cwd, agentDir);
-					const unread = settings.drainErrors().find(({ scope }) => scope === "global");
-					return unread
-						? { kind: "invalid", reason: `${unread.path ?? "global settings"} could not be read or parsed` }
-						: globalSandboxSetting(settings);
-				},
-				...admitted.sandbox,
-			},
+			{ agentDir, sandbox: admitted.sandbox },
 		);
+		const inputs = admitted.sandbox ?? defaultRunSandboxInputs;
+		const state = inputs.state;
+		const policy = sandbox.delegationPolicy;
+		liveRunSandbox.set({
+			inputs: {
+				...inputs,
+				releaseCwd: policy.cwd,
+				state: state?.kind === "off" || state?.kind === "unavailable" ? state : { kind: "on", ...policy },
+			},
+			checkRead: sandbox.checkRead,
+		});
 		if (admitted.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
 			void sandbox.prepare().catch(() => {});
 		}
@@ -245,15 +251,30 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 		if (!admitted.tools.includes(event.toolName)) {
 			return { block: true, reason: `Refused: this run was not given ${event.toolName}.` };
 		}
+		const state = admitted.sandbox?.state;
+		if (
+			state?.kind === "unavailable" &&
+			(RUN_SANDBOX_RUNTIME_TOOLS.has(event.toolName) ||
+				(state.policyInvalid && SHELL_EXCLUSIVE_FILE_TOOLS.includes(event.toolName)))
+		) {
+			return { block: true, reason: `Refused: its orchestrator's sandbox cannot run: ${state.reason}.` };
+		}
 		const problem = await shell.policyError();
 		if (problem) return { block: true, reason: `Refused: this run's sandbox policy could not be read (${problem}).` };
-		if (event.toolName === "bash" && (!admitted.shell || !admitted.workspace)) {
+		if (event.toolName === "bash" && !admitted.shell) {
 			return { block: true, reason: "Refused: this run has no shell of its own." };
 		}
 		if (WRITE_TOOLS.includes(event.toolName)) {
-			const refused = unwritable(admitted.workspace, (event.input as { path?: unknown }).path, ctx.cwd);
+			const readOnly = runSandboxPolicy(state)?.settings.profile?.kind === "read-only";
+			const refused = unwritable(
+				readOnly ? shell.tmp() : admitted.workspace?.root,
+				(event.input as { path?: unknown }).path,
+				ctx.cwd,
+				readOnly,
+			);
 			if (refused) return { block: true, reason: refused };
 		}
+		const shellEnv = event.toolName === "bash" ? shell.commandEnv() : undefined;
 		for (const { cwd, rules } of admitted.deny) {
 			for (const [input, at] of spellings(
 				event.input as Record<string, unknown>,
@@ -261,7 +282,7 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 				cwd,
 				admitted.workspace,
 			)) {
-				const denied = evaluateToolCallDeny(rules, event.toolName, input, at);
+				const denied = evaluateToolCallDeny(rules, event.toolName, input, at, shellEnv);
 				if (denied) return denied;
 			}
 		}
@@ -391,6 +412,8 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 			return shell;
 		},
 		policyError: () => shell?.policyError() ?? Promise.resolve("the run sandbox is not ready"),
+		commandEnv: () => shell?.commandEnv(),
+		tmp: () => shell?.tmp,
 		tool: {
 			...base,
 			executionMode: "sequential" as const,
