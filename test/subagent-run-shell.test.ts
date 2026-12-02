@@ -631,15 +631,24 @@ describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 		const secret = join(source, ".env");
 		writeFileSync(outside, "outside\n");
 		writeFileSync(secret, "default-secret\n");
-		const commands = (command: string) => custom.exec(command, worktree, { onData: () => {} });
+		let output = "";
+		const commands = (command: string) =>
+			custom.exec(command, worktree, {
+				onData: (data) => {
+					output += data;
+				},
+			});
 		await expect(
 			commands(`cat a.txt ${quote(join(source, "a.txt"))} ${quote(join(sibling, "s.txt"))}`),
 		).resolves.toMatchObject({ exitCode: 0 });
 		await expect(commands(`cat ${quote(outside)}`)).resolves.not.toMatchObject({ exitCode: 0 });
 		await expect(commands(`cat ${quote(secret)}`)).resolves.not.toMatchObject({ exitCode: 0 });
-		await expect(commands(`printf denied > ${quote(join(sibling, "custom.txt"))}`)).resolves.not.toMatchObject({
+		expect(output).not.toContain("default-secret");
+		const denied = join(sibling, "custom.txt");
+		await expect(commands(`printf denied > ${quote(denied)}`)).resolves.not.toMatchObject({
 			exitCode: 0,
 		});
+		expect(existsSync(denied)).toBe(false);
 		await expect(commands('printf ok > custom.txt && printf ok > "$TMPDIR/custom.txt"')).resolves.toMatchObject({
 			exitCode: 0,
 		});
