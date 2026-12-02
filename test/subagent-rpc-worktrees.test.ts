@@ -328,8 +328,9 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 			]);
 			real.script("look-repo", [{ tool: "read", args: { path: "a.txt" } }, { text: "Read it." }]);
 			real.start(["--", "delegate"]);
-			await waitFor(() => expect(real.requests("gp")).toHaveLength(2));
+			await real.waitForRequests("gp", 2);
 			writeFileSync(edited, "");
+			await waitFor(() => expect(real.requests("look-repo")).toHaveLength(2), { timeout: piStartsTimeout(1) });
 			const main = await real.waitForRequests("main", 6);
 			writeFileSync(gate, "");
 			await real.waitForRequests("main", 7);
