@@ -28,9 +28,9 @@ import {
 	runTaskText,
 	SUBAGENT_MESSAGE_TOOL,
 } from "./messages.ts";
-import { RPC_PROVIDER_EXTENSIONS_ENV } from "./nested-runtime.ts";
+import { RPC_PROVIDER_EXTENSIONS_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import { truncateUtf8Safe } from "./results.ts";
-import { type RpcDenyRules, RUN_DEFINITION_FLAG, WRITE_TOOLS } from "./rpc-child.ts";
+import { type RpcDenyRules, RUN_DEFINITION_FLAG, type RunPolicy, WRITE_TOOLS } from "./rpc-child.ts";
 import { prepareRpcHost, type RpcHostSpec, STOP_GRACE_MS, stopRpcHost } from "./rpc-host.ts";
 import {
 	answerRunApproval,
@@ -70,7 +70,7 @@ import {
 	type SubagentRunRecord,
 	settledWithoutError,
 } from "./runs.ts";
-import { readChainResult, readRunReports, storedRunReportTextPath } from "./storage.ts";
+import { readChainResult, readRunReports, readRunUsageLedger, storedRunReportTextPath } from "./storage.ts";
 import { sessionUsage } from "./usage.ts";
 
 const CHILD_EXTENSION = fileURLToPath(new URL("./rpc-child.ts", import.meta.url));
@@ -114,6 +114,7 @@ export interface RpcLaunch {
 
 export interface RunDefinition extends AgentDefinition {
 	depth?: number;
+	rootOrchestrator?: RunPolicy["rootOrchestrator"];
 	tools: string[];
 	deny: RpcDenyRules[];
 	cwd: string;
@@ -327,6 +328,7 @@ export interface RunSlots {
 }
 
 export function daemonRunSlots(): RunSlots {
+	const parentRun = process.env[RUN_SLOT_ENV];
 	let sharedEnsure: Promise<boolean> | undefined;
 	return {
 		ensure: () => {
@@ -336,8 +338,8 @@ export function daemonRunSlots(): RunSlots {
 			return sharedEnsure;
 		},
 		claim: async (run, parent, signal) =>
-			(await new OrchestratorClient().claimRun(run, parent, signal)) ? "granted" : "waitExpired",
-		claimNow: (run, parent) => new OrchestratorClient().claimRunNow(run, parent),
+			(await new OrchestratorClient().claimRun(run, parent, signal, parentRun)) ? "granted" : "waitExpired",
+		claimNow: (run, parent) => new OrchestratorClient().claimRunNow(run, parent, parentRun),
 		launch: (run, host) => new OrchestratorClient().launchRun(run, host),
 		release: (run) => new OrchestratorClient().releaseRun(run),
 	};
@@ -657,6 +659,10 @@ export async function executeRpcRun(
 	controller.markDelivered(confirmedReport.seq);
 	controller.updateProgress(confirmedReport.text);
 	const fullReport = storedRunReportTextPath(launch.runDir, confirmedReport.seq);
+	const subtree =
+		launch.tools.includes(DELEGATE_TOOL) && exited.sessionId
+			? readRunUsageLedger(launch.agentDir, exited.sessionId)
+			: undefined;
 	const reviewed = (how: string) => `Integration: once you have reviewed its changes, ${how} to your checkout.`;
 	const completed = record.chain && readChainResult(launch.agentDir, record.parentSessionId, record.chain)?.completed;
 	const integration =
@@ -679,6 +685,12 @@ export async function executeRpcRun(
 		...checksLines(launch.tools, "ran" in evidence.commands ? evidence.commands.ran : []),
 		...(evidence.workspace ? workspaceLines : ["Changes: none: it had no tool that changes files."]),
 		...(integration ? [integration] : []),
+		...(usage && subtree?.runCount
+			? [
+					`Run usage: ${usage.totalTokens} tokens`,
+					`Subtree usage: ${subtree.usage.totalTokens} tokens across ${subtree.runCount} ${subtree.runCount === 1 ? "run" : "runs"}`,
+				]
+			: []),
 		`Transcript: ${exited.sessionFile ?? "none"}`,
 		`Report: ${fullReport}`,
 		...(confirmedReport.untaken

@@ -245,16 +245,20 @@ export class OrchestratorClient {
 		await this.askIfKnown({ type: "wakeups", held });
 	}
 
-	async claimRun(run: string, parent: string, signal: AbortSignal): Promise<boolean> {
-		const res = await this.request({ type: "run_queue", action: "claim", run, parent }, HELD_REQUEST_TIMEOUT_MS, {
-			signal,
-			background: true,
-		});
+	async claimRun(run: string, parent: string, signal: AbortSignal, parentRun?: string): Promise<boolean> {
+		const res = await this.request(
+			{ type: "run_queue", action: "claim", run, parent, parentRun },
+			HELD_REQUEST_TIMEOUT_MS,
+			{
+				signal,
+				background: true,
+			},
+		);
 		return res.granted === true;
 	}
 
-	async claimRunNow(run: string, parent: string): Promise<SlotClaim> {
-		const res = await this.request({ type: "run_queue", action: "claim_now", run, parent }).catch(
+	async claimRunNow(run: string, parent: string, parentRun?: string): Promise<SlotClaim> {
+		const res = await this.request({ type: "run_queue", action: "claim_now", run, parent, parentRun }).catch(
 			(error: unknown) => {
 				if (isPreClaimNowDaemon(error)) throw new Error(OUT_OF_DATE);
 				throw error;
@@ -283,6 +287,18 @@ export class OrchestratorClient {
 
 	async releaseRun(run: string): Promise<void> {
 		await this.askIfKnown({ type: "run_queue", action: "release", run });
+	}
+
+	async suspendRun(run: string): Promise<void> {
+		await this.request({ type: "run_queue", action: "suspend", run });
+	}
+
+	async wakeRun(run: string, signal?: AbortSignal): Promise<boolean> {
+		const res = await this.request({ type: "run_queue", action: "wake", run }, HELD_REQUEST_TIMEOUT_MS, {
+			signal,
+			background: true,
+		});
+		return res.granted === true;
 	}
 
 	async collaboration(

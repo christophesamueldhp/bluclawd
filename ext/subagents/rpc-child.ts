@@ -11,7 +11,7 @@ import {
 	type ToolResultEvent,
 	type ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
 import { diag } from "../_shared/diag.ts";
@@ -19,6 +19,7 @@ import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions/policy.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
+import { generationSlot } from "./generation-slot.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
@@ -41,8 +42,16 @@ export interface RpcDenyRules {
 	rules: string[];
 }
 
+const rootOrchestratorSchema = Type.Object({
+	sessionId: Type.String(),
+	cwd: Type.String(),
+	projectTrusted: Type.Boolean(),
+	pane: Type.Optional(Type.String()),
+});
+
 export interface RunPolicy {
 	depth?: number;
+	rootOrchestrator?: Static<typeof rootOrchestratorSchema>;
 	tools: string[];
 	deny: RpcDenyRules[];
 	workspace?: { root: string; source: string; gitDir: string };
@@ -56,6 +65,7 @@ export const WRITE_TOOLS = ["edit", "write"];
 
 const runPolicySchema = Type.Object({
 	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+	rootOrchestrator: Type.Optional(rootOrchestratorSchema),
 	tools: Type.Array(Type.String()),
 	deny: Type.Array(Type.Object({ cwd: Type.String(), rules: Type.Array(Type.String()) })),
 	workspace: Type.Optional(
@@ -73,12 +83,13 @@ function readRunPolicy(path: unknown): RunPolicy | undefined {
 		if (typeof path !== "string") return undefined;
 		const data: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (!Value.Check(runPolicySchema, data)) return undefined;
-		const { depth, tools, deny, workspace, shell, sandbox } = data;
+		const { depth, rootOrchestrator, tools, deny, workspace, shell, sandbox } = data;
 		if (sandbox !== undefined && !isRunSandboxInputs(sandbox)) return undefined;
 		return {
 			tools,
 			deny,
 			depth,
+			rootOrchestrator,
 			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
 			...(shell && { shell }),
 			...(sandbox && { sandbox }),
@@ -168,6 +179,17 @@ function unwritable(root: string | undefined, path: unknown, cwd: string, readOn
 
 export function registerRunTools(pi: ExtensionAPI) {
 	diag(getAgentDir(), "child.load");
+	const slot = generationSlot();
+	if (slot) {
+		pi.on("before_agent_start", async (_event, ctx) => {
+			try {
+				await slot.withSlot(() => {});
+			} catch (error) {
+				ctx.abort();
+				throw error;
+			}
+		});
+	}
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
 	pi.registerFlag(RUN_DEFINITION_FLAG, { description: "The run's admitted definition", type: "string" });

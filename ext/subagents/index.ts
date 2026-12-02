@@ -10,6 +10,7 @@ import { isKeyRelease, matchesKey, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { SessionMessage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
+import { userMaxActiveRuns } from "../../daemon/run-queue.ts";
 import { runParent, Tmux } from "../../daemon/tmux.ts";
 import { notifyAgentTasksChanged, publishAgentTasks } from "../_shared/agent-tasks.ts";
 import { commandBlock } from "../_shared/command-block.ts";
@@ -31,6 +32,7 @@ import {
 	formatAgentRoutingDescriptions,
 } from "./definitions.ts";
 import type { RunEntry } from "./directory.ts";
+import { generationSlot } from "./generation-slot.ts";
 import { generationDefinition } from "./generation-state.ts";
 import { createGenerations, type ParentNotice } from "./generations.ts";
 import { type IntegrationDeps, registerIntegration } from "./integration.ts";
@@ -124,6 +126,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 	return function subagentsFactory(pi: ExtensionAPI): void {
 		const resolveAgentDir = () => options.agentDir ?? getAgentDir();
 		const pane = Tmux.currentPane();
+		const ownSlot = options.runPolicy ? generationSlot() : undefined;
 		const launchedBy = options.runPolicy ? undefined : runParent();
 		if (launchedBy) {
 			const parent = () => runParent() ?? launchedBy;
@@ -156,10 +159,33 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		let maxDepth = DEFAULT_SUBAGENT_MAX_DEPTH;
 		let nestedUpdate: ReturnType<typeof setImmediate> | undefined;
 		let nestedWorking = false;
+		let pendingDeliveries = 0;
+		let foregroundWait: Promise<unknown> | undefined;
+		const waitForRuns = ownSlot
+			? <T>(settled: Promise<T>, signal: AbortSignal | undefined): Promise<T> => {
+					const wait = Promise.all([ownSlot.suspend(), settled])
+						.then(([, result]) => result)
+						.finally(async () => {
+							try {
+								if (!signal?.aborted) await ownSlot.withSlot(() => {}, signal);
+							} catch (error) {
+								parentScope.context()?.abort();
+								throw error;
+							} finally {
+								foregroundWait = undefined;
+							}
+						});
+					foregroundWait = wait;
+					return wait;
+				}
+			: undefined;
 		const updateNestedWork = () => {
 			const ctx = parentScope.context();
 			if (!options.runPolicy || !ctx) return;
-			const working = calls.active || scheduler.listActiveRuns().some((record) => parentScope.inScope(record));
+			const working =
+				pendingDeliveries > 0 ||
+				calls.active ||
+				scheduler.listActiveRuns().some((record) => parentScope.inScope(record));
 			if (working === nestedWorking) return;
 			nestedWorking = working;
 			if (ctx.mode === "rpc") ctx.ui.setStatus(NESTED_WORK_STATUS, working ? "Waiting" : undefined);
@@ -247,7 +273,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			});
 		};
 
-		const sendToParent = (sent: readonly ParentInboxItem<ParentNotice>[]) => {
+		const deliverToParent = (sent: readonly ParentInboxItem<ParentNotice>[]) => {
 			const message = parentMessage(sent, (id) => relaysGiven.has(id) || parentScope.holds(id));
 			if (!message) return;
 			const { text, reports, details, messages } = message;
@@ -268,13 +294,61 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			});
 		};
 
-		const runPane = (): string | undefined => {
+		const sendToParent = (sent: readonly ParentInboxItem<ParentNotice>[]) => {
+			if (!ownSlot) return deliverToParent(sent);
+			pendingDeliveries++;
+			scheduleNestedWorkUpdate();
+			void Promise.resolve(foregroundWait)
+				.catch(() => {})
+				.then(() =>
+					ownSlot.withSlot(
+						() =>
+							deliverToParent(
+								sent.filter((item) =>
+									item.kind === "notice"
+										? parentScope.inScope(item.run) && parentScope.onBranch(item.run.originEntryId)
+										: parentScope.inScope(item.scope),
+								),
+							),
+						handOff.signal,
+					),
+				)
+				.catch((error: unknown) => {
+					if (handOff.signal.aborted) return;
+					const ctx = parentScope.context();
+					ctx?.ui.notify(String(error), "error");
+					ctx?.shutdown();
+				})
+				.finally(() => {
+					pendingDeliveries--;
+					scheduleNestedWorkUpdate();
+				});
+		};
+
+		const runPane = async (): Promise<string | undefined> => {
 			const ctx = parentScope.context();
-			if (!pane || !ctx) return undefined;
-			const settings = SettingsManager.create(ctx.cwd, resolveAgentDir(), {
-				projectTrusted: ctx.isProjectTrusted(),
+			if (!ctx) return undefined;
+			const root = options.runPolicy?.()?.rootOrchestrator;
+			if (!root && !pane) return undefined;
+			const settings = SettingsManager.create(root?.cwd ?? ctx.cwd, resolveAgentDir(), {
+				projectTrusted: root?.projectTrusted ?? ctx.isProjectTrusted(),
 			});
-			return runsInPanes(settings) ? pane : undefined;
+			if (!runsInPanes(settings)) return undefined;
+			if (!root) return pane;
+			const instances = await new OrchestratorClient().list().catch(() => []);
+			const registered = instances.find(
+				(instance) => instance.external && instance.sessionId === root.sessionId && instance.pane,
+			)?.pane;
+			const rootPane =
+				registered ?? (instances.some((instance) => instance.pane === root.pane) ? undefined : root.pane);
+			if (
+				!rootPane ||
+				!(await timedTmux()
+					.hasSessionAsync(rootPane)
+					.catch(() => false))
+			)
+				return undefined;
+			return pane ?? rootPane;
 		};
 		const slots = daemonRunSlots();
 		const { scheduler, directory, messageFromParent, resumeFromParent, pullReports, retellReport } =
@@ -333,6 +407,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			scope: parentScope,
 			context: () => parentScope.context(),
 			calls,
+			waitForRuns,
 			notify: (first, notice) => parentScope.notify(first, notice),
 		};
 
@@ -398,6 +473,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			maxDepth = subagentMaxDepth(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), (message) =>
 				ctx.ui.notify(message, "warning"),
 			);
+			if (!options.runPolicy) userMaxActiveRuns(agentDir, (message) => ctx.ui.notify(message, "warning"));
 			catalog = discoverAgentDefinitions({
 				cwd: ctx.cwd,
 				agentDir,
@@ -516,8 +592,11 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		pi.on("agent_start", () => refreshFooterStatus());
-		pi.on("agent_settled", () => {
+		pi.on("agent_settled", async (event, ctx) => {
 			updateNestedWork();
+			if (nestedWorking && !pendingDeliveries && !event.aborted && !ctx.hasPendingMessages()) {
+				await ownSlot?.suspend();
+			}
 			refreshFooterStatus();
 		});
 
@@ -744,6 +823,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			name: "subagent",
 			label: "Subagent",
 			exposure: "model-only",
+			executionMode: ownSlot ? "sequential" : undefined,
 			annotations: {
 				readOnlyHint: false,
 				destructiveHint: true,
@@ -792,6 +872,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 							getRun: (runId) => scheduler.getRun(runId),
 							notify: (member, notice) => parentScope.notify(member, notice),
 							calls,
+							waitForRuns,
 						},
 						invocation.tasks,
 						{ toolCallId, parentTurnId, signal },
@@ -815,7 +896,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 						getRun: (runId) => scheduler.getRun(runId),
 					},
 					admitRes.handle,
-					{ background: params.background === true, signal },
+					{ background: params.background === true, signal, waitForRuns },
 				);
 			},
 		});
