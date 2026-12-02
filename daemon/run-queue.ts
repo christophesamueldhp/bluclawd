@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { HELD_REQUEST_TIMEOUT_MS } from "./ipc/protocol.ts";
 import { isPiInstall, type PiInstall, piGone, readPiInstall } from "./pi-install.ts";
@@ -20,6 +20,7 @@ export interface RunHostLaunch {
 	contained?: boolean;
 	/** The tmux session of agent view's server to start the host in, for a run in a pane (ADR-0013); else detached. */
 	pane?: string;
+	recovery?: { generation: number; args: string[]; parentPane?: string };
 }
 
 export interface SlotClaim {
@@ -114,6 +115,23 @@ function invalidLaunch(run: string, host: RunHostLaunch): string | undefined {
 	if (typeof host?.runDir !== "string" || !isAbsolute(host.runDir)) return "its directory is not an absolute path";
 	if (host.pane !== undefined && !(typeof host.pane === "string" && RUN_PANE.test(host.pane))) {
 		return "its pane is not named as a run's";
+	}
+	const { recovery } = host;
+	if (recovery !== undefined) {
+		const runId = basename(host.runDir);
+		if (
+			!recovery ||
+			!RUN_KEY.test(run) ||
+			!Number.isSafeInteger(recovery.generation) ||
+			run !== runQueueKey(runId, recovery.generation) ||
+			!Array.isArray(recovery.args) ||
+			recovery.args.some((arg) => typeof arg !== "string") ||
+			(recovery.parentPane === undefined
+				? host.pane !== undefined
+				: typeof recovery.parentPane !== "string" || host.pane !== runPaneSession(runId, recovery.generation))
+		) {
+			return "its queued generation does not match the requested host";
+		}
 	}
 	const { env } = host;
 	if (typeof env !== "object" || env === null || Object.values(env).some((value) => typeof value !== "string")) {

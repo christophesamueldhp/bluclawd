@@ -210,6 +210,19 @@ export function storeLaunch(runDir: string, spec: RpcHostSpec): void {
 	writeAtomicPrivateFile(specPath(runDir), JSON.stringify(spec));
 }
 
+export function updateQueuedLaunch(
+	runDir: string,
+	generation: number,
+	args: string[],
+	pane: RpcHostSpec["pane"],
+): void {
+	const spec: unknown = readSpec(runDir);
+	if (!validateUntrustedRpcHostSpec(spec) || spec.generation !== generation || claimedHost(runDir, generation)) {
+		throw new Error(`generation ${generation} is no longer queued in ${runDir}`);
+	}
+	storeLaunch(runDir, { ...spec, args, pane });
+}
+
 export function movePane(runDir: string, generation: number, parent: string): boolean {
 	const spec = readSpec(runDir);
 	if (spec?.generation !== generation || !spec.pane) return false;

@@ -8,7 +8,7 @@ import { type PiInstall, piGone, readPiInstall } from "../../daemon/pi-install.t
 import { hostSafeEnv, type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
-import { type StartedPi, startGeneration } from "./generation-protocol.ts";
+import { promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
 import {
 	NESTED_WORK_STATUS,
@@ -402,7 +402,10 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 		}
 	});
 	request({ type: "get_state" }).then(
-		(reply) => work.started(reply.data as StartedPi),
+		async (reply) => {
+			await work.started(reply.data as StartedPi);
+			if (!promptsFirst(spec)) work.end();
+		},
 		() => {},
 	);
 

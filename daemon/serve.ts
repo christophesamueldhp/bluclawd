@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { updateQueuedLaunch } from "../ext/subagents/generation-state.ts";
 import { Collaborations } from "./collaborations.ts";
 import { getServerDir, getSocketPath } from "./config.ts";
 import { type HandlerParts, handleIpcRequest, listSummaries } from "./handler.ts";
@@ -65,8 +66,17 @@ export async function serve(): Promise<void> {
 		now: Date.now,
 		store: { load: () => loadActiveRuns(getServerDir()), save: (runs) => saveActiveRuns(getServerDir(), runs) },
 		capacity: () => userMaxActiveRuns(daemonAgentDir()),
-		spawn: ({ runDir, env, pane }, pi) => {
+		spawn: ({ runDir, env, pane, recovery }, pi) => {
 			if (!pi) throw new Error("no pi installation is recorded for its orchestrator");
+			if (recovery) {
+				const { generation, args, parentPane } = recovery;
+				updateQueuedLaunch(
+					runDir,
+					generation,
+					args,
+					pane && parentPane ? { session: pane, parent: parentPane } : undefined,
+				);
+			}
 			const args = ["--import", RESOLVE_HOOK, RUN_HOST, runDir, pi.version];
 			const installEnv = { PI_PACKAGE_ROOT: pi.root };
 			if (pane) return tmux.startRunHost(pane, runDir, [process.execPath, ...args], installEnv);
