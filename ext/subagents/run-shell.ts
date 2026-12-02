@@ -2,17 +2,26 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative } from "node:path";
-import { type BashOperations, createLocalBashOperations } from "@earendil-works/pi-coding-agent";
+import {
+	type BashOperations,
+	createEditToolDefinition,
+	createLocalBashOperations,
+	createLsToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { namesCredential } from "../_shared/credential-env.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { diag } from "../_shared/diag.ts";
 import { pathRule } from "../permissions/rules.ts";
 import { agentCredentialPaths, checkRuntimeConfig, linuxGlobRefusal, type SandboxSettings } from "../sandbox/config.ts";
+import { createSearchGrep } from "../sandbox/confined-grep.ts";
 import { createConfinement } from "../sandbox/confinement.ts";
 import { sandboxPath } from "../sandbox/confinement-config.ts";
 import { endRunProcesses, prepareRunContainment } from "../sandbox/run-containment.ts";
-import { type AskNetwork, type runSandboxCommand, spawnSandboxCommand } from "../sandbox/runtime.ts";
+import { type AskNetwork, runLocalCommand, type runSandboxCommand, spawnSandboxCommand } from "../sandbox/runtime.ts";
+import { createSearchFind } from "../sandbox/search-find.ts";
 import type { RpcDenyRules } from "./rpc-child.ts";
 import {
 	defaultRunSandboxInputs,
@@ -65,9 +74,45 @@ export function createRunShell(
 		sandbox?: RunSandboxInputs;
 	},
 ) {
-	const { state, defaultSecrets, respectGitignore, releases } = sandbox;
+	const { state, defaultSecrets, respectGitignore = true, releases } = sandbox;
 	const { workspace } = scope;
 	const cwd = workspace?.root ?? scope.cwd ?? process.cwd();
+	const local = createLocalBashOperations({ shellPath: "/bin/bash" });
+	const runEnv = (source = process.env): NodeJS.ProcessEnv =>
+		Object.fromEntries(
+			Object.entries(source).filter(([name]) => !name.startsWith("BLUCLAWD_") && !PANE_ONLY_ENV.includes(name)),
+		);
+	let queue = Promise.resolve();
+	function enqueue<T>(run: () => Promise<T>): Promise<T> {
+		const task = queue.then(run);
+		queue = task.then(
+			() => undefined,
+			() => undefined,
+		);
+		return task;
+	}
+	if (state?.kind === "off") {
+		const localCwd = scope.cwd ?? cwd;
+		const search = { cwd: localCwd, respectGitignore };
+		const exec: Exec = (command, commandCwd, options) =>
+			enqueue(() => local.exec(command, commandCwd, { ...options, env: runEnv(options.env) }));
+		return {
+			kind: "off" as const,
+			cwd: localCwd,
+			exec,
+			commandEnv: runEnv,
+			fileTools: {
+				read: createReadToolDefinition(localCwd),
+				ls: createLsToolDefinition(localCwd),
+				find: createSearchFind(search),
+				grep: createSearchGrep({ ...search, runCommand: runLocalCommand }),
+				write: createWriteToolDefinition(localCwd),
+				edit: createEditToolDefinition(localCwd),
+			},
+			policyError: async () => undefined,
+			uncontained: () => undefined,
+		};
+	}
 	const tmp = runShellTmp(agentDir, scope.runId);
 	const home = homedir();
 	const policy = runSandboxPolicy(state);
@@ -201,15 +246,14 @@ export function createRunShell(
 		return ready;
 	};
 	let uncontained: string | undefined;
-	let queue = Promise.resolve();
-	async function execute<T>(
+	function execute<T>(
 		signal: AbortSignal | undefined,
 		run: (
 			wrap: (command: string, commandId: string) => Promise<string>,
 			annotate: (id: string, stderr: string) => string,
 		) => Promise<T>,
 	): Promise<T> {
-		const task = queue.then(async () => {
+		return enqueue(async () => {
 			if (uncontained) throw new Error(uncontained);
 			signal?.throwIfAborted();
 			const shell = await ensureReady();
@@ -243,11 +287,6 @@ export function createRunShell(
 			if (!result.ok) throw result.error;
 			return result.value;
 		});
-		queue = task.then(
-			() => undefined,
-			() => undefined,
-		);
-		return task;
 	}
 
 	function runHelper(...[argv, commandCwd, input, options = {}]: Parameters<typeof runSandboxCommand>) {
@@ -263,10 +302,8 @@ export function createRunShell(
 
 	const commandEnv = (source = process.env): NodeJS.ProcessEnv => ({
 		...Object.fromEntries(
-			Object.entries(source).filter(
+			Object.entries(runEnv(source)).filter(
 				([name]) =>
-					!name.startsWith("BLUCLAWD_") &&
-					!PANE_ONLY_ENV.includes(name) &&
 					name !== "EXA_API_KEY" &&
 					!hiddenEnv.has(name) &&
 					(!namesCredential(name) || confinement.releasedEnv.has(name)),
@@ -277,12 +314,13 @@ export function createRunShell(
 	const exec: Exec = (command, commandCwd, options) =>
 		execute(options.signal, async (wrap) => {
 			const wrapped = await wrap(command, randomUUID());
-			return createLocalBashOperations({ shellPath: "/bin/bash" }).exec(wrapped, commandCwd, {
+			return local.exec(wrapped, commandCwd, {
 				...options,
 				env: commandEnv(options.env),
 			});
 		});
 	return {
+		kind: "contained" as const,
 		exec,
 		commandEnv,
 		tmp,

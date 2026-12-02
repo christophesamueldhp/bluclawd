@@ -40,6 +40,7 @@ import { sanitizeReportText, truncateUtf8Safe } from "./results.ts";
 import type { RpcDenyRules, registerRunTools } from "./rpc-child.ts";
 import { INTEGRATE_TOOL, rpcDenyRules } from "./rpc-runs.ts";
 import { askRunSelection } from "./run-approvals.ts";
+import { needsRunContainment } from "./run-sandbox-inputs.ts";
 import { within } from "./run-workspace.ts";
 import {
 	describeWorkspace,
@@ -483,7 +484,7 @@ function resolveTarget(deps: IntegrationDeps, scope: ParentScope, name: string, 
 		}
 		return `${label} is a step of chain ${record.chain}: integrate the chain, "${record.chain}", once it has completed.`;
 	}
-	const workspace = isLegacyRun(record) ? undefined : runWorkspace(runDir);
+	const workspace = isLegacyRun(record) ? undefined : runWorkspace(runDir, record.generation);
 	if (!workspace) return `${label} has no worktree of its own: it worked in ${record.cwd}, where its changes are.`;
 	if (!deps.onBranch(record.originEntryId)) {
 		return `Not integrated: ${label} was launched from another branch of this session.`;
@@ -539,7 +540,7 @@ async function unsettled(
 	const definition = generationDefinition(runDir, run.generation);
 	if (!definition)
 		return `nothing confirms what ${label} could run: the definition of its generation ${run.generation} cannot be read.`;
-	if (definition.shell && definition.sandbox?.state?.kind !== "unavailable") {
+	if (definition.shell && needsRunContainment(definition.sandbox?.state)) {
 		const ready = await prepareRunContainment();
 		const members = ready.ok
 			? await runProcesses({ helper: ready.helper, marker: runMachMarker(definition.shell.runId) }).catch(
