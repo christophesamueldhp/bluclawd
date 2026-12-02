@@ -346,7 +346,11 @@ export class ServerSupervisor {
 	}
 
 	rowIdOf(paneId: string): string {
-		return this.paneRow(paneId)?.id ?? paneId;
+		return this.registeredRowIdOf(paneId) ?? paneId;
+	}
+
+	registeredRowIdOf(paneId: string): string | undefined {
+		return this.paneRow(paneId)?.id;
 	}
 
 	unregisterExternal(id: string, reason?: EndReason): void {

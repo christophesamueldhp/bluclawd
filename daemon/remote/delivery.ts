@@ -55,11 +55,18 @@ export class PromptDelivery {
 		return messages;
 	}
 
-	reported(rowId: string, outcomes: PromptOutcome[]): void {
+	reported(rowId: string, outcomes: PromptOutcome[], pane = rowId): void {
 		for (const outcome of outcomes) {
 			const delivery = this.prompts.get(outcome.id);
-			if (delivery?.rowId !== rowId || settled(delivery) || delivery.outcome === outcome.outcome) continue;
-			this.prompts.set(outcome.id, { ...outcome, rowId, pane: delivery.pane, changedAt: this.now() });
+			if (delivery) {
+				if (delivery.rowId !== rowId || settled(delivery) || delivery.outcome === outcome.outcome) continue;
+			} else if (outcome.outcome !== "taken" && outcome.outcome !== "queued") continue;
+			this.prompts.set(outcome.id, {
+				...outcome,
+				rowId,
+				pane: delivery ? delivery.pane : pane,
+				changedAt: this.now(),
+			});
 		}
 	}
 
