@@ -306,7 +306,9 @@ const handlers: {
 	},
 
 	remote_report: (request, { supervisor, remote }) => {
-		remote?.report(supervisor.rowIdOf(request.instanceId), request.report);
+		const { instanceId, report } = request;
+		const rowId = supervisor.registeredRowIdOf(instanceId);
+		if (rowId !== undefined || report.outcomes === undefined) remote?.report(rowId ?? instanceId, report, instanceId);
 		return { type: "ack", ok: true };
 	},
 

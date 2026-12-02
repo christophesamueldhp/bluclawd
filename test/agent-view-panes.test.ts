@@ -158,7 +158,7 @@ const handOff = (calls?: Calls) => ({
 	left: () => calls?.push(["left"]),
 });
 
-describe("agent view across a daemon restart", () => {
+describe("agent view rows over daemon IPC", () => {
 	let dir: string;
 	let sessionFile: string;
 	let client: OrchestratorClient;
@@ -208,6 +208,32 @@ describe("agent view across a daemon restart", () => {
 
 	const session = () => ({ cwd: dir, sessionFile });
 	const beat = () => client.register({ ...session(), id: "pi-a", pane: "pane-a" });
+
+	it("keeps the old row resumable when /new reaches the daemon through the next heartbeat", async () => {
+		up.add("pane-a");
+		await beat();
+		await client.setMeta("pi-a", { pinned: true, sortOrder: 3 });
+		const fresh = join(dir, "new.jsonl");
+		await client.register({ cwd: dir, id: "pi-a", pane: "pane-a", sessionFile: fresh });
+
+		const listed = await client.list();
+		const [own, old] = collectRows(listed, paneRow("pi-a", { cwd: dir, pane: "pane-a", sessionFile: fresh }));
+		expect(own).toMatchObject({ self: true, sessionFile: fresh, pinned: false, pane: "pane-a" });
+		expect(own.id).not.toBe("pi-a");
+		expect(old).toMatchObject({ id: "pi-a", self: false, sessionFile, state: "stopped", pinned: true, sortOrder: 3 });
+		const { calls, panes } = recorder();
+		const rowActions = new RowActions({ client, panes, cwd: dir });
+		expect(await rowActions.open(old, notCancelled)).toEqual({ kind: "left" });
+		expect(calls).toEqual([
+			["start", dir, ["--session", sessionFile], undefined],
+			["switchTo", "pi-new1"],
+		]);
+		await client.register({ ...session(), id: "pi-new1", pane: "pi-new1" });
+		expect(await client.list()).toMatchObject([
+			{ id: own.id, sessionFile: fresh, pane: "pane-a", status: "online" },
+			{ id: "pi-a", sessionFile, pane: "pi-new1", status: "online", pinned: true },
+		]);
+	});
 
 	it("opens a Silent row in its existing pane after a restart", async () => {
 		up.add("pane-a");
@@ -1329,7 +1355,7 @@ describe("shutdownPlan", () => {
 		expect(shutdownPlan({ reason: "resume", targetSessionFile: "/s/a.jsonl" }, "/s/a.jsonl")).toEqual(keep);
 		expect(shutdownPlan({ reason: "resume" }, undefined)).toEqual(keep);
 		expect(shutdownPlan({ reason: "resume", targetSessionFile: "/s/b.jsonl" }, "/s/a.jsonl")).toEqual(drop);
-		expect(shutdownPlan({ reason: "new", targetSessionFile: "/s/b.jsonl" }, "/s/a.jsonl")).toEqual(keep);
+		expect(shutdownPlan({ reason: "new", targetSessionFile: "/s/b.jsonl" }, "/s/a.jsonl")).toEqual(drop);
 		expect(shutdownPlan({ reason: "quit" }, "/s/a.jsonl")).toEqual({ await: false, unregister: true });
 	});
 });

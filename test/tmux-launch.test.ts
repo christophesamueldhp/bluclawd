@@ -10,10 +10,10 @@ import tmuxLaunch from "../ext/tmux-launch/index.ts";
 
 vi.mock("../ext/agent-view/launch.ts", () => ({ launchInTmux: vi.fn(() => true) }));
 
-function pathWith(tmux: boolean): string {
+function pathWith(tmux: boolean, version = "3.5"): string {
 	const dir = mkdtempSync(join(tmpdir(), "bluclawd-path-"));
 	if (tmux) {
-		writeFileSync(join(dir, "tmux"), `#!/bin/sh\necho "$*" >> '${join(dir, "calls")}'\necho 'tmux 3.5'\n`);
+		writeFileSync(join(dir, "tmux"), `#!/bin/sh\necho "$*" >> '${join(dir, "calls")}'\necho 'tmux ${version}'\n`);
 		chmodSync(join(dir, "tmux"), 0o755);
 	}
 	return dir;
@@ -43,6 +43,8 @@ function tuiCtx(mode = "tui") {
 			theme: { fg: (_c: string, t: string) => t, getColorMode: () => "256" },
 			notify: (text: string) => notes.push(text),
 			setStatus: () => {},
+			setWidget: () => {},
+			onTerminalInput: () => () => {},
 		},
 	};
 	return { ctx, notes };
@@ -79,13 +81,20 @@ describe("launching into tmux before the other extensions start", () => {
 		]);
 	});
 
-	it("a TUI pi outside a pane, with tmux, launches its session into tmux, once", async () => {
+	it.each(["3.3", "3.10", "3.6b"])("a TUI pi outside a pane launches into tmux %s once", async (version) => {
+		vi.stubEnv("PATH", pathWith(true, version));
 		const handlers = load(tmuxLaunch);
 		const { ctx, notes } = tuiCtx();
 		await handlers.session_start({ reason: "startup" }, ctx);
 		await handlers.session_start({ reason: "reload" }, ctx);
 		expect(vi.mocked(launchInTmux).mock.calls.map(([c]) => c)).toEqual([ctx]);
 		expect(notes).toEqual([]);
+	});
+
+	it("a TUI pi never starts a pane with tmux 3.2a", async () => {
+		vi.stubEnv("PATH", pathWith(true, "3.2a"));
+		await load(tmuxLaunch).session_start({}, tuiCtx().ctx);
+		expect(launchInTmux).not.toHaveBeenCalled();
 	});
 
 	it("launches nothing in a pane, outside the TUI, or without tmux, and leaves the warning to agent view", async () => {
