@@ -1,5 +1,9 @@
 # A run is an interactive pi in a pane again
 
+**Revised by ADR-0015.** Pane eligibility follows the user's session at the root of the tree.
+Both pane and RPC runs load the immediate orchestrator's eligible extensions, including pi's MCP,
+within the admitted tool list. Pane runs also load the pane extensions. See [ADR-0015](0015-runs-follow-their-orchestrator-and-nest.md).
+
 Revises ADR-0010 where it says that inspecting a run "does not require a full interactive pi terminal". On 2026-11-11, the day #311 shipped, the user asked to keep subagents as pi sessions they can see, not RPC processes. That is the reason ADR-0006 was written, and the same reason a viewer was rejected twice before.
 
 A run's generation now runs as an interactive pi in a pane of the agent view's private tmux server whenever its orchestrator runs in one. Opening the run switches the terminal to that pane. Everything else ADR-0010 decided stays as it was: Admission, the role's tool ceiling and deny rules enforced by `rpc-child.ts`, the worktree of a run that edits, the contained shell, the daemon's queue and its slots, batches, chains, Resume, recovery and Reports. `claim_now` adds to the slots a way to take a slot that is free now without queuing. Only the process that runs the generation changes.

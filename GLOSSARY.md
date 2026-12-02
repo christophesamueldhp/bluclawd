@@ -11,11 +11,11 @@ One delegated piece of work owned by its orchestrator, the session or run that l
 _Avoid_: job, task (for a subagent's work), teammate
 
 **Nested run**:
-A run whose orchestrator is another run, no deeper below the user's session than the nesting limit allows. It is never wider than that run, and its changes integrate into that run's workspace, never the user's checkout.
+A run whose orchestrator is another run. The nesting limit counts levels below the user's session. Its tools and sandbox policy come from its immediate orchestrator, and Integration applies its changes to that orchestrator's workspace.
 _Avoid_: sub-subagent, grandchild, child agent
 
 **Orchestrator run**:
-A run that launched runs of its own. While they work it is Waiting, not Settled, and when its generation ends, they are stopped.
+A run that launched runs of its own. When its pi is idle and those runs are still working, it is Waiting. If its generation ends while they are working, Bluclawd stops them.
 _Avoid_: parent run, parent agent
 
 **Forked run**:
@@ -99,13 +99,13 @@ Continuing a saved run with an explicit instruction from the orchestrator or the
 _Avoid_: restart, rerun
 
 **Waiting**:
-The orchestrator between turns while runs it launched are still working. It leaves their work to them and goes on when their reports arrive. A run that is idle, or waits on the user in its own session, is not waited for.
+The orchestrator between turns while runs it launched are still working. An orchestrator run lets go of its queue slot while Waiting and claims a slot before it receives a Report that wakes it. Idle runs and runs waiting for input in their own sessions do not count as working.
 _Avoid_: idle, stopped, done (while runs are working)
 
 ### Confinement
 
 **Sandbox**:
-The boundary around the model's commands and file tools. The user's session's sandbox is opt-in, and a run's follows its orchestrator's: confined to its workspace while that one is on, not confined while it is off. A run takes its orchestrator's default-secret setting and releases at Admission.
+The boundary around the model's commands and file tools. The sandbox is opt-in. At Admission and each Resume, a run captures its orchestrator's live sandbox state, profile, default-secret setting, and effective releases for that generation. With the sandbox on, its profile limits filesystem access. With the sandbox off, the OS imposes no run-specific confinement.
 _Avoid_: permissions, deny rules (they match text and hold with the sandbox off)
 
 **Deny rule**:
