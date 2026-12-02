@@ -54,7 +54,7 @@ relative path against pi's own working directory.
 - `/sandbox on` or `/sandbox off`: save `sandbox.enabled` globally, preserving all other
   settings, and apply it after the agent is idle. Restart existing background jobs; their
   sandbox mode does not change. Other running pi instances pick it up on reload or restart.
-  `/sandbox on` lists working runs that were admitted with the sandbox off.
+  `/sandbox on` lists working runs throughout the session's tree that were admitted with the sandbox off.
 - `/sandbox profile read-only|workspace|custom` saves `sandbox.profile` globally after the agent is idle.
   If the sandbox is on, the new profile applies to subsequent tool calls. `/sandbox on` uses the last
   profile you chose and defaults to `workspace`.
@@ -79,9 +79,11 @@ On Resume, the default-secret switch and releases can only become more restricti
 With the workspace profile, a run can write to its worktree and private temp directory. A custom
 profile also gives the run read access to the orchestrator's custom read and write directories.
 With the read-only profile, the run uses the orchestrator's checkout and writes only to its
-private temp directory. If the orchestrator's sandbox is unavailable, the run refuses `bash`,
-`write`, `edit`, and `grep` with the reason. Run confinement still applies when the orchestrator
-turns its sandbox off. See [Subagents](../README.md#subagents).
+private temp directory. A writer that started read-only gets its first worktree when it resumes
+under workspace, custom, or with the sandbox off. If the orchestrator's sandbox is unavailable,
+the run refuses `bash`, `write`, `edit`, and `grep` with the reason. With the sandbox off, the run's
+shell has no OS confinement. The `write` and `edit` tools still stay in the run's worktree and out
+of `.git`. See [Subagents](../README.md#subagents).
 
 ### File search
 

@@ -2,7 +2,9 @@
 
 **Revised by ADR-0015.** Runs can delegate and integrate their own runs. The machine-wide queue
 defaults to 20 working runs, and Waiting runs release their slots. Role tools and the sandbox follow
-the immediate orchestrator. RPC approval prompts reach the user's session. See [ADR-0015](0015-runs-follow-their-orchestrator-and-nest.md).
+the immediate orchestrator. A read-only Resume uses the orchestrator's checkout. A writable Resume
+restores the writer's worktree or creates its first worktree if it started read-only. RPC approval
+prompts reach the user's session. See [ADR-0015](0015-runs-follow-their-orchestrator-and-nest.md).
 
 Revised by ADR-0013. From an orchestrator in a pane, a run's generation runs as an interactive pi in a pane of its own, held to everything below. Only the process that runs it changes, and its approvals are asked in its pane.
 
@@ -45,8 +47,8 @@ The user accepted these behaviors in interview rounds Q1-Q23, after explicitly c
 ## As implemented
 
 - A run's pi is `pi --mode rpc -ne` with bluclawd's child extension (`ext/subagents/rpc-child.ts`), its tools as an allowlist, its exact provider, model and thinking level, and the orchestrator's agent dir, so pi's built-in providers, `models.json` and `auth.json` reach it. A detached host per run (`ext/subagents/rpc-host.ts`) is the only holder of its stdio; the daemon's queue (`daemon/run-queue.ts`) starts the host once a slot is free.
-- A provider an extension of the orchestrator's pi registers is not loaded in the child, so a run of one is refused at Admission. `BLUCLAWD_RPC_PROVIDER_EXTENSIONS` lists extensions the child loads besides; it is a stopgap for tests and development, not a supported configuration.
-- A role's tools are what a run may have; one naming none only reads. A tool named with a trailing `?` is given only where it can be; the bundled `general-purpose` names its tools that way, rather than being recognized by name.
-- Shell commands are contained, and their processes confirmed ended, only on macOS. On Linux and WSL a run gets no shell. A role naming `bash` is refused there, and `general-purpose` edits without running commands.
+- Runs load their orchestrator's extensions and MCP configuration, subject to the exclusions in ADR-0015. `BLUCLAWD_RPC_PROVIDER_EXTENSIONS` provides extra extensions for test fixtures.
+- A role lists its tools or inherits the orchestrator's available tools within the allowed set. A role can remove tools with `disallowedTools`. A tool named with a trailing `?` is given where available. The bundled `general-purpose` inherits tools, and `explorer` and `reviewer` list their read tools.
+- Run shells support macOS and Linux. With the sandbox on, they use OS confinement and its process cleanup. With the sandbox off, they use the best-effort reaper described in ADR-0015.
 - Recovery (#308). A host outlives its orchestrator and the daemon. A host takes its generation exclusively (`hosts/<generation>` in the run directory), so a host launched twice leaves it to the first, and an orchestrator follows whichever holds it. On `session_start`, the session takes its open runs over from their run directories (`definition.json` or `generations/<n>.json`, and `rpc-spec.json`): a run whose host holds its generation is followed and its Report delivered once; one never started queues again, rechecked against the session as it is now; one whose host ended with no Report fails as uncertain and is never replayed. A reload hands its runs to the next instance, which relays, answers and stores from then on. The daemon stores the runs it launched in `run-slots.json` and keeps their slots across a restart. A chain's plan is in `chain-plans/<id>.json`, from which a reopened session continues it. Collaborations, remembered approvals and the queue's waiting runs live only in memory.
 - Migration. Runs in tmux from before stay readable. Their transcripts and Reports are kept, and opening a finished one shows its conversation. One still open when its orchestrator's session starts again is taken over in its pane (ADR-0008) and kept until it is stopped or that session ends, never ended silently. None is resumed. A Resume or message to one points at its Report and transcript for a new run, admitted afresh. Nothing starts a run in tmux any more, and `subagent_close` is gone.
