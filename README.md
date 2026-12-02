@@ -319,6 +319,9 @@ its turn and the second moves the terminal to agent view with no session of its 
 there. A session nothing has been asked in yet ends when its terminal leaves it. A peek reply is
 the session's next prompt. tmux runs with no prefix key and no status line, passing keys through as CSI u.
 
+`/new` keeps the previous saved session as a stopped row and gives the new session its own row.
+Open the old row with enter or → to resume it.
+
 If a pane stops sending heartbeats, agent view keeps its row while the pane still exists.
 Opening that row switches to the pane, even after the daemon restarts. A deleted row stays
 hidden after a restart, including when its old pane sends a late heartbeat.
