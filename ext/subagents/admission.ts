@@ -595,7 +595,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const checkRead = liveRunSandbox.get()?.checkRead;
 				const source =
 					entry.kind === "resume"
-						? entry.worktree?.workspace.baseline.source
+						? (entry.worktree?.workspace.baseline.source ?? (needsWorktree ? workspace.root : undefined))
 						: typeof shared === "object"
 							? shared.baseline.source
 							: needsWorktree
@@ -668,7 +668,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const model = { provider: childModel.model.provider, modelId: childModel.model.id, thinkingLevel };
 				const { workspace: _initialWorkspace, ...original } = admitted;
 				const retained = readOnly ? undefined : entry.worktree;
-				const needsFirstWorktree = state?.kind === "off" && needsWorktree && !retained;
+				const needsFirstWorktree = needsWorktree && !retained;
 				let isolated = retained?.workspace;
 				let runCwd = retained?.cwd ?? target;
 				if (isolated && !worktreeInPlace(isolated, runDir)) {
