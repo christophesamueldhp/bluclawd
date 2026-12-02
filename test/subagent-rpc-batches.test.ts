@@ -174,7 +174,12 @@ describe.skipIf(!hasTmux)("a tasks batch of RPC runs", () => {
 								thinkingLevel: "low",
 							},
 							{
-								agent: { name: "scout", description: "Scouts.", instructions: "You are SCOUT-ROLE." },
+								agent: {
+									name: "scout",
+									description: "Scouts.",
+									instructions: "You are SCOUT-ROLE.",
+									tools: ["read"],
+								},
 								name: "tc",
 								task: "Look, tc.",
 							},

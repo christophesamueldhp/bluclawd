@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("Task 1 (M1) — Agent definitions and bundled roles", () => {
-	it("loads bundled general-purpose, explorer and reviewer roles: the readers name no tools, general-purpose its own", () => {
+	it("loads bundled general-purpose, explorer and reviewer roles with explicit tools for the readers", () => {
 		const cwd = makeTempDir("cwd");
 		const agentDir = makeTempDir("agent");
 
@@ -35,9 +35,9 @@ describe("Task 1 (M1) — Agent definitions and bundled roles", () => {
 		expect(catalog.diagnostics).toEqual([]);
 		expect(catalog.definitions.map((d) => d.name)).toEqual(["explorer", "general-purpose", "reviewer"]);
 		expect(catalog.definitions.map((d) => d.tools)).toEqual([
+			["read", "grep", "find", "ls", "codemode?", "websearch?", "webfetch?"],
 			undefined,
-			["read", "grep?", "find?", "ls?", "codemode?", "edit", "write", "bash?", "subagent?"],
-			undefined,
+			["read", "grep", "find", "ls", "codemode?", "websearch?", "webfetch?"],
 		]);
 
 		const generalPurpose = resolveAgentDefinition(catalog, "general-purpose");

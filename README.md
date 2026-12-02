@@ -486,8 +486,10 @@ total and nothing to close. A run's process ends once it reports.
 
 What a run may do is its role's, held by the run's own pi at every call, nested codemode calls
 included, never by its instructions:
-- A role that names no `tools` only reads: `read`, `grep`, `find`, `ls` and `codemode`, those you
-  have. A run that only reads works in your checkout.
+- A role that omits `tools` inherits the orchestrator's tools, including `websearch` and `webfetch`
+  when available. Set `tools` to name the allowed tools or `disallowedTools` to remove specific
+  tools. The first launch of each custom role without `tools` shows a notice in the orchestrator's
+  session. A run that only reads works in your checkout.
 - A run given `edit`, `write` or `bash` works in an isolated Git worktree of its own, outside the
   repository (`<getAgentDir()>/bluclawd/worktrees/<run>`), made from your checkout as it was at the call:
   its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
@@ -498,9 +500,12 @@ included, never by its instructions:
   can be contained, on macOS and Linux.
   When the runtime is unavailable, `write`, `edit`, `grep` and `bash` are refused. `read`, `ls` and `find`
   still apply the run's path policy. See [Sandbox](#sandbox).
-- MCP tools and tool search are refused. At the depth limit, a run does not receive `subagent`.
-- A tool named with a trailing `?` is given only where it can be; any other the run cannot be given
-  refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?, subagent?`.
+- `schedule_wakeup`, `monitor`, and `memory` stay in the user's session. A run's `bash` is
+  foreground only. At the depth limit, a run does not receive `subagent`.
+- A trailing `?` makes a tool optional. Admission refuses a role that requires an unavailable tool.
+  `explorer` and `reviewer` require `read`, `grep`, `find`, and `ls` and can also use `codemode`,
+  `websearch`, and `webfetch`. Enable any missing readers with `"defaultTools": ["+grep", "+find", "+ls"]`
+  in your Pi settings. `general-purpose` inherits its tools.
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
 - Runs take the orchestrator's default-secret switch, effective releases, and
@@ -607,14 +612,14 @@ model: inherit
 Review only the supplied targets. Cite path:line evidence.
 ```
 
-Only `name`, `description`, `tools`, `model`, and `thinkingLevel` are supported; the obsolete
+The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, and `thinkingLevel`. The obsolete
 `maxTurns` field is rejected with a remove-field diagnostic. The body is the run's added instructions.
 Explicit models use `provider/model`; virtual routers and model aliases are unsupported. A run gets a
 fresh conversation, not the parent's history.
 
 The parent can also pass an inline role instead of a name:
 `{ "agent": { "name": "schema-check", "description": "…", "instructions": "…" }, "task": "…" }`,
-with optional `tools`, `model`, and `thinkingLevel`. An inline role is validated like a saved
+with optional `tools`, `disallowedTools`, `model`, and `thinkingLevel`. An inline role is validated like a saved
 one, recorded with source `inline`, and never written to disk.
 
 Each run has a name, unique among the open runs of the session: the call's `name`, or `<role>-<n>`.

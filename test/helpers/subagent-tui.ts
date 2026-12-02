@@ -216,7 +216,7 @@ export async function createSubagentTui(
 		extensions: [...(options.pistatusline === false ? [] : [pistatusline]), ...(options.extensions ?? [])],
 		extensionsBefore: options.extensionsBefore,
 		extraTools: options.extraTools,
-		builtinTools: options.builtinTools,
+		builtinTools: options.builtinTools ?? ["read", "grep", "find", "ls"],
 		batchWindowMs: options.batchWindowMs ?? 15,
 		now: () => Date.now() + offset,
 		eventBus,

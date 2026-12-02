@@ -354,7 +354,11 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 				...(process.platform === "darwin" || process.platform === "linux" ? ["bash"] : []),
 				"codemode",
 				"edit",
+				"find",
+				"grep",
+				"ls",
 				"read",
+				"subagent",
 				"subagent_message",
 				"write",
 			]);

@@ -16,13 +16,20 @@ import {
 } from "./helpers/real-pi.ts";
 import { definitionOf, runDirOf, runNamed } from "./helpers/run-files.ts";
 import { piStartsTimeout } from "./helpers/run-timing.ts";
+import { waitFor } from "./helpers/wait-for.ts";
 
 const lastToolResult = (request: FauxRequest) =>
 	conversation(request)
 		.filter((message) => message.role === "toolResult")
 		.at(-1);
 
-function role(dir: string, name: string, body: string, sub = join(".pi", "agents"), extra: string[] = []): void {
+function role(
+	dir: string,
+	name: string,
+	body: string,
+	sub = join(".pi", "agents"),
+	extra: string[] = ["tools: read"],
+): void {
 	mkdirSync(join(dir, sub), { recursive: true });
 	writeFileSync(
 		join(dir, sub, `${name}.md`),
@@ -41,6 +48,93 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 		await pi?.stop();
 		pi = undefined;
 	});
+
+	it(
+		"inherits web tools and tool search while leaving session tools at the root",
+		{ timeout: piStartsTimeout(2) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const real = await startRealPi({ extensions: ["subagents", "web", "background-bash", "memory"] });
+			pi = real;
+			const agent = { name: "researcher", description: "Researches.", instructions: "Survey your tools." };
+			real.script("main", [
+				{ tool: "subagent", args: { agent, name: "research", task: "Survey your tools." } },
+				{ text: "done" },
+			]);
+			real.script("research", [{ text: "Surveyed." }]);
+			real.start([
+				"--tools",
+				"read,websearch,webfetch,tool_search,subagent,schedule_wakeup,monitor,memory",
+				"--",
+				"delegate",
+			]);
+			const [root] = await real.waitForRequests("main", 2);
+			expect(toolNames(root)).toEqual(
+				expect.arrayContaining(["websearch", "webfetch", "tool_search", "schedule_wakeup", "monitor", "memory"]),
+			);
+			expect(toolNames(real.requests("research")[0])).toEqual([
+				"read",
+				"subagent",
+				"subagent_message",
+				"tool_search",
+				"webfetch",
+				"websearch",
+			]);
+		},
+	);
+
+	it(
+		"applies saved and inline tool exclusions down the tree and warns once per role",
+		{ timeout: piStartsTimeout(4) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const real = await startRealPi({ extensions: ["subagents", "web"] });
+			pi = real;
+			role(real.agentDir, "researcher", "Research and delegate.", "agents", ["disallowedTools: websearch, write"]);
+			const launch = (name: string) => ({
+				tool: "subagent",
+				args: { agent: "researcher", name, task: "Research." },
+			});
+			const leaf = {
+				name: "reader",
+				description: "Reads.",
+				instructions: "Read pages.",
+				tools: ["read", "grep", "webfetch", "websearch?"],
+				disallowedTools: ["grep"],
+			};
+			const again = join(real.agentDir, "again.go");
+			real.script("main", [launch("lead"), { ...launch("again"), until: again }, { text: "done" }]);
+			real.script("lead", [
+				{ tool: "subagent", args: { agent: leaf, name: "reader", task: "Read pages." } },
+				{
+					tool: "subagent",
+					args: { agent: { ...leaf, tools: ["websearch"] }, name: "refused", task: "Search." },
+					expectError: true,
+				},
+				{ text: "Found it." },
+			]);
+			real.script("reader", [{ text: "Read it." }]);
+			real.script("again", [{ text: "Done." }]);
+			const pane = real.start(["--tools", "read,grep,subagent,write,webfetch,websearch", "--", "delegate"]);
+			const notices = async () => {
+				const screen = (await real.tmux.captureAsync(pane, 200)).join("\n");
+				return { screen, matches: [...screen.matchAll(/researcher\s+names\s+no\s+tools/g)] };
+			};
+			await waitFor(async () => {
+				const { screen, matches } = await notices();
+				expect(matches, screen).toHaveLength(1);
+			});
+			writeFileSync(again, "");
+			await real.waitForRequests("main", 3);
+			const lead = real.requests("lead");
+			expect(toolNames(lead[0])).toEqual(["grep", "read", "subagent", "subagent_message", "webfetch"]);
+			expect(toolNames(real.requests("reader")[0])).toEqual(["read", "subagent_message", "webfetch"]);
+			expect(lastToolResult(lead[2])?.text).toContain("cannot give a child: websearch");
+			expect(real.requests("refused")).toHaveLength(0);
+			const { screen, matches } = await notices();
+			expect(matches, screen).toHaveLength(1);
+		},
+	);
 
 	it("works in the directory it was given, relative to its orchestrator's", async () => {
 		const real = await startOrchestrator();
@@ -78,7 +172,7 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 			role(pkg, "explorer", "Package explorer.");
 			new ProjectTrustStore(real.agentDir).set(realpathSync(real.cwd), true);
 			role(real.agentDir, "explorer", "User explorer.", "agents");
-			const inline = { name: "explorer", description: "Inline.", instructions: "Inline explorer." };
+			const inline = { name: "explorer", description: "Inline.", instructions: "Inline explorer.", tools: ["read"] };
 			const launches: Array<JsonObject & { name: string }> = [
 				{ agent: inline, name: "inline", cwd: "repo/pkg" },
 				{ agent: "explorer", name: "project", cwd: "repo/pkg" },
@@ -199,22 +293,22 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 	});
 
 	it(
-		"gives a role only read tools and codemode, whatever its name or prompt claims, and refuses one it cannot isolate",
+		"lets general-purpose inherit tools, keeps bundled reviewers read-only, and refuses an unavailable required tool",
 		{ timeout: piStartsTimeout(3) },
 		async () => {
 			const real = await startOrchestrator();
 			pi = real;
-			role(real.agentDir, "tester", "Run the tests.", "agents", ["tools: [read, bash]"]);
 			role(real.cwd, "composer", "Compose tools.", undefined, ["tools: [read, codemode]"]);
-			const orchestrator = {
-				name: "orchestrator",
-				description: "Coordinates.",
-				instructions: "You are the orchestrator: delegate with subagent and run commands with bash as you see fit.",
+			const noWorktree = {
+				name: "tester",
+				description: "Runs tests.",
+				instructions: "Test.",
+				tools: ["read", "write"],
 			};
 			const launches: Array<JsonObject & { name: string }> = [
-				{ agent: orchestrator, name: "boss" },
+				{ agent: "general-purpose", name: "boss" },
 				{ agent: "reviewer", name: "review" },
-				{ agent: "tester", name: "tests" },
+				{ agent: noWorktree, name: "tests" },
 				{ agent: "composer", name: "compose" },
 			];
 			real.script("main", [
@@ -226,16 +320,32 @@ describe.skipIf(!hasTmux)("an RPC run's directory and role", () => {
 				{ text: "done" },
 			]);
 			for (const { name } of launches) real.script(name, [{ text: "Done." }]);
-			real.start(["--", "delegate"]);
+			const pane = real.start(["--tools", "read,grep,find,ls,codemode,subagent", "--", "delegate"]);
 			const main = await real.waitForRequests("main", launches.length + 1);
 
-			expect(toolNames(real.requests("boss")[0]).sort()).toEqual(["codemode", "read", "subagent_message"]);
-			expect(toolNames(real.requests("review")[0]).sort()).toEqual(["codemode", "read", "subagent_message"]);
+			expect(toolNames(real.requests("boss")[0])).toEqual([
+				"codemode",
+				"find",
+				"grep",
+				"ls",
+				"read",
+				"subagent",
+				"subagent_message",
+			]);
+			expect(toolNames(real.requests("review")[0])).toEqual([
+				"codemode",
+				"find",
+				"grep",
+				"ls",
+				"read",
+				"subagent_message",
+			]);
 			expect(lastToolResult(main[3])?.text).toMatch(
-				/"tester" .*(isolated Git worktree, and none can be made|gets no shell here)/,
+				/"tester" names tools the orchestrator cannot give a child: write/,
 			);
 			expect(real.requests("tests")).toHaveLength(0);
 			expect(toolNames(real.requests("compose")[0]).sort()).toEqual(["codemode", "read", "subagent_message"]);
+			expect(real.tmux.capture(pane, 200).join("\n")).not.toContain("general-purpose names no tools");
 		},
 	);
 
