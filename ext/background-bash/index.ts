@@ -24,6 +24,7 @@ import { agentTasks, isAgentTaskId, isStillRunning, subscribeAgentTasks } from "
 import { commandBlock } from "../_shared/command-block.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { toolOffNoticeOnce } from "../_shared/notice-once.ts";
+import { rewindNavigation } from "../_shared/rewind-navigation.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
 import { subagentPanelHasRows } from "../_shared/subagent-panel.ts";
@@ -224,7 +225,9 @@ const backgroundBash: InlineExtension = {
 
 		if (!runParent()) {
 			pi.on("agent_settled", sessionWakeups.settled);
-			pi.on("session_tree", sessionWakeups.cancel);
+			pi.on("session_tree", (_event, treeCtx) => {
+				if (rewindNavigation.getStore() !== treeCtx.sessionManager.getSessionId()) sessionWakeups.cancel();
+			});
 			pi.registerTool({
 				name: "schedule_wakeup",
 				label: "ScheduleWakeup",
