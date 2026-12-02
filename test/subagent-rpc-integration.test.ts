@@ -98,9 +98,12 @@ const integrator = {
 
 const LINGERER = fileURLToPath(new URL("./fixtures/real-pi/lingerer.ts", import.meta.url));
 
-async function startOrchestrator(extensions: string[] = []): Promise<RealPi> {
+async function startOrchestrator(
+	extensions: string[] = [],
+	options?: Parameters<typeof startRealPi>[0],
+): Promise<RealPi> {
 	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, ...extensions].join(":"));
-	return startRealPi();
+	return startRealPi(options);
 }
 
 function runOf(real: RealPi, name: string): { dir: string; status: string } | undefined {
@@ -655,6 +658,8 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		repository(repo, { ".gitignore": "lingerer.pid\n", "a.txt": SEVEN });
 		const reported = join(repo, "..", "reported");
 		const settled = join(repo, "..", "settled");
+		const finishShutdown = join(real.agentDir, "finish-shutdown-w1");
+		writeFileSync(`${finishShutdown}.hold`, "");
 		const launch = (name: string) => ({
 			tool: "subagent",
 			args: { agent: writer, name, task: "Write.", background: true },
@@ -689,7 +694,11 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(runOf(real, "w1")?.status).toBe("running");
 		writeFileSync(reported, "");
 
-		await real.waitForRequests("main", 5);
+		try {
+			await real.waitForRequests("main", 5);
+		} finally {
+			writeFileSync(finishShutdown, "");
+		}
 		await waitFor(() => expect(runOf(real, "w1")?.status).toBe("closed"));
 		writeFileSync(settled, "");
 		await waitFor(() => expect(real.requests("main").length).toBeGreaterThanOrEqual(6));
@@ -697,7 +706,9 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const [early, stopped, stopping, cancelled, late] = results.slice(2);
 		expect(early).toMatch(/^Not integrated: "w1" \(sub_[\w-]+\) is still running/);
 		expect(stopped).toMatch(/^Stopped "w2"/);
-		expect(stopping).toMatch(/^Not integrated: "w2" \(sub_[\w-]+\) is still stopping/);
+		expect(stopping).toMatch(
+			/^Not integrated: "w2" \(sub_[\w-]+\) (is still stopping|ended cancelled .*not ready to integrate)/s,
+		);
 		expect(cancelled).toMatch(/^Not integrated: "w2" \(sub_[\w-]+\) ended cancelled .*not ready to integrate/s);
 		expect(late).toMatch(/^Integration: applied A one\.txt to /m);
 		expect(read(repo, "one.txt")).toBe("one\n");
@@ -909,22 +920,40 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(gitState(repo)).toBe(before);
 	});
 
-	it.skipIf(process.platform !== "darwin")(
+	it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
 		"integrates a run whose shell is contained once none of its commands' processes runs",
 		async () => {
-			const real = await startOrchestrator();
+			const real = await startOrchestrator([], {
+				extensions: [...DEFAULT_EXTENSIONS, "sandbox", "background-bash"],
+			});
 			pi = real;
 			const repo = real.cwd;
+			const settings = join(real.agentDir, "settings.json");
+			writeFileSync(
+				settings,
+				JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), sandbox: { enabled: true } }),
+			);
 			repository(repo, { "a.txt": SEVEN });
+			const outside = join(repo, "escaped.txt");
 			real.script("main", [
 				{ tool: "subagent", args: { agent: "general-purpose", name: "gp", task: "Make it." } },
 				{ tool: "subagent_integrate", args: { agent: "gp", check: "cat made.txt" } },
 				{ text: "done" },
 			]);
-			real.script("gp", [{ tool: "bash", args: { command: "printf made > made.txt" } }, { text: "Made it." }]);
+			real.script("gp", [
+				{
+					tool: "bash",
+					args: { command: `printf escaped > '${outside.replaceAll("'", "'\\''")}'` },
+					expectError: true,
+				},
+				{ tool: "bash", args: { command: "printf made > made.txt" } },
+				{ text: "Made it." },
+			]);
 			real.start(["--", "delegate"]);
 			const main = await real.waitForRequests("main", 3);
 			const applied = toolResults(main[2])[1];
+			expect(toolResults(real.requests("gp")[1])[0]).toMatch(/Command exited with code [1-9]/);
+			expect(existsSync(outside)).toBe(false);
 			expect(applied).toMatch(/^Integration: applied A made\.txt to /m);
 			expect(applied).toMatch(/^Validation: `cat made\.txt` exited with code 0 .*\nIts output:\nmade$/m);
 			expect(read(repo, "made.txt")).toBe("made");

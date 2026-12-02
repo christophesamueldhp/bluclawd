@@ -1,7 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { storeLaunch } from "../ext/subagents/generation-state.ts";
+import { readinessMs } from "./helpers/heartbeats.ts";
 import { conversation, FAUX, FAUX_ANTHROPIC, hasTmux, type RealPi, startRealPi, toolNames } from "./helpers/real-pi.ts";
 import { runNamed } from "./helpers/run-files.ts";
 import { piStartsTimeout } from "./helpers/run-timing.ts";
@@ -13,6 +16,37 @@ describe.skipIf(!hasTmux)("forked runs", () => {
 		await real?.stop();
 		real = undefined;
 	});
+
+	it(
+		"discards the full snapshot when the host uses a different pi version",
+		{ timeout: piStartsTimeout(2) },
+		async () => {
+			const pi = await startRealPi({ fauxAnthropic: true });
+			real = pi;
+			pi.script("followup", [{ text: "Confirmed." }]);
+			const runDir = join(pi.agentDir, "version-mismatch");
+			const source = join(runDir, "fork-source", "snapshot.jsonl");
+			const systemPrompt = join(runDir, "fork-system-prompt.md");
+			mkdirSync(join(runDir, "fork-source"), { recursive: true });
+			writeFileSync(source, "Full transcript with tool-only evidence.");
+			writeFileSync(systemPrompt, "You are checking evidence.");
+			storeLaunch(runDir, {
+				args: ["--mode", "rpc", "--name", "followup", "--model", "anthropic/faux-1", "--thinking", "off"],
+				cwd: pi.cwd,
+				agentDir: pi.agentDir,
+				prompt: "Stripped conversation. Check the evidence.",
+				model: { provider: "anthropic", id: "faux-1", thinkingLevel: "off" },
+				generation: 0,
+				fork: { systemPrompt, full: { source, version: "0.0.0", task: "Check the evidence." } },
+			});
+			const host = fileURLToPath(new URL("../ext/subagents/rpc-host.ts", import.meta.url));
+			const child = spawnSync(process.execPath, [host, runDir], { timeout: readinessMs, encoding: "utf8" });
+			expect(child.status, child.error?.message ?? child.stderr).toBe(0);
+			const [request] = await pi.waitForRequests("followup", 1);
+			expect(conversation(request).at(-1)?.text).toBe("Stripped conversation. Check the evidence.");
+			expect(existsSync(source)).toBe(false);
+		},
+	);
 
 	it.each([false, true])(
 		"keeps the Anthropic prefix in a worktree with panes=%s",

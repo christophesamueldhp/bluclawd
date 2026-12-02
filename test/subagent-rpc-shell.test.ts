@@ -114,12 +114,12 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 				{ text: "Finished." },
 			]);
 			real.start(["--", "delegate"]);
-			const pidFile = await waitFor(() => {
+			const pid = await waitFor(() => {
 				const path = join(worktreeOf(real, "worker"), "lingerer.pid");
-				return existsSync(path) && path;
+				const written = existsSync(path) ? Number(readFileSync(path, "utf8")) : NaN;
+				expect(written).toBeGreaterThan(1);
+				return written;
 			});
-			const pid = Number(readFileSync(pidFile, "utf8"));
-			expect(pid).toBeGreaterThan(1);
 			try {
 				const main = await real.waitForRequests("main", 2);
 				expect(toolResults(real.requests("worker")[2])).toEqual(["first\n", "alive\n"]);
@@ -441,10 +441,10 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		expect(readFileSync(join(real.cwd, "a.txt"), "utf8")).toBe("one\n");
 	});
 
-	it(
-		"gives a read-only writer its own worktree when it resumes with the sandbox off",
+	it.each(["off", "workspace", "custom"])(
+		"gives a read-only writer its own worktree when it resumes with %s",
 		{ timeout: piStartsTimeout(2) },
-		async () => {
+		async (profile) => {
 			const real = await startOrchestrator();
 			pi = real;
 			const settings = join(real.agentDir, "settings.json");
@@ -462,21 +462,22 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 			real.script("worker", [
 				{ tool: "read", args: { path: "a.txt" } },
 				{ text: "I read the checkout." },
-				{ tool: "read", args: { path: join(real.agentDir, "auth.json") } },
+				{ tool: "read", args: { path: "a.txt" } },
 				{ tool: "write", args: { path: "a.txt", content: "worktree\n" } },
 				{ tool: "bash", args: { command: "cat a.txt" } },
 				{ text: "I changed my worktree." },
 			]);
 			const pane = real.start(["--", "delegate"]);
 			const screen = () => real.tmux.capture(pane, 100).join("\n");
+			await real.waitForRequests("main", 2);
 			await waitFor(() => expect(screen()).toContain("First generation finished."));
 			expect(existsSync(worktreeOf(real, "worker"))).toBe(false);
-			real.tmux.sendKeys(pane, ["/sandbox off", "Enter"]);
-			await waitFor(() => expect(screen()).toContain("Sandbox: off."));
+			real.tmux.sendKeys(pane, [profile === "off" ? "/sandbox off" : `/sandbox profile ${profile}`, "Enter"]);
+			await waitFor(() => expect(screen()).toContain(profile === "off" ? "Sandbox: off." : `Profile: ${profile}.`));
 			real.tmux.sendKeys(pane, ["Resume the writer", "Enter"]);
 			const requests = await real.waitForRequests("worker", 6);
 			expect(toolResults(requests[5]).slice(-3)).toEqual([
-				expect.stringContaining('"type":"api_key"'),
+				"one\n",
 				expect.stringContaining("Successfully wrote"),
 				"worktree\n",
 			]);
@@ -791,8 +792,13 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 					tool: "subagent",
 					args: { agent: "general-purpose", name, task: `Run ${name}.` },
 				});
-				const fetch = { tool: "bash", args: { command: `curl --noproxy '' -fsS --max-time 30 http://${target}/` } };
-				real.script("main", [launch("fixer"), ...(runsInPanes ? [] : [launch("second")]), { text: "Done." }]);
+				const fetch = {
+					tool: "bash",
+					args: {
+						command: `curl --noproxy '' -fsS --max-time ${Math.ceil((2 * readinessMs) / 1000)} http://${target}/`,
+					},
+				};
+				real.script("main", [launch("fixer"), launch("second"), { text: "Done." }]);
 				real.script("fixer", [launch("reviewer"), { text: "Reviewed." }]);
 				real.script("reviewer", [fetch, { text: "Fetched." }]);
 				real.script("second", [fetch, { text: "Fetched with the shared approval." }]);
@@ -812,10 +818,8 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 				real.tmux.sendKeys(asking, ["Enter"]);
 				const [, fetched] = await real.waitForRequests("reviewer", 2);
 				expect(toolResults(fetched).at(-1)).toBe("LOCAL RESPONSE");
-				if (!runsInPanes) {
-					const [, again] = await real.waitForRequests("second", 2);
-					expect(toolResults(again).at(-1)).toBe("LOCAL RESPONSE");
-				}
+				const [, again] = await real.waitForRequests("second", 2);
+				expect(toolResults(again).at(-1)).toBe("LOCAL RESPONSE");
 			} finally {
 				await new Promise<void>((resolve) => server.close(() => resolve()));
 			}

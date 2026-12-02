@@ -103,6 +103,13 @@ export function createGenerations(deps: GenerationDeps) {
 			if (signal.aborted || !deps.scope.inScope(record)) return "blocked";
 			const ctx = deps.scope.context();
 			const runPath = [...path, "you"].join(" ← ");
+			if (request.kind === "confirmation") {
+				if (!ctx?.hasUI) return "blocked";
+				const confirmed = await ctx.ui.confirm(`Subagent ${runPath}\n${request.title}`, request.message, {
+					signal,
+				});
+				return signal.aborted || !deps.scope.inScope(record) ? "blocked" : { confirmed };
+			}
 			if (request.kind === "selection") {
 				if (!ctx?.hasUI) return "blocked";
 				const value = await ctx.ui.select(`Subagent ${runPath}\n${request.title}`, request.options, { signal });
@@ -116,9 +123,14 @@ export function createGenerations(deps: GenerationDeps) {
 				return { value };
 			}
 			const key = JSON.stringify([record.parentSessionId, record.sessionEpoch, request.action, request.target]);
+			if (request.cache === "remember") {
+				allowed.add(key);
+				return "allow";
+			}
 			if (allowed.has(key)) return "allow";
 			const alreadyAllowedForSession = request.action === NETWORK_ACCESS && hostAllowed(request.target);
 			if (alreadyAllowedForSession) return "allow";
+			if (request.cache === "lookup") return "blocked";
 			if (!ctx?.hasUI) return "blocked";
 			const yes = await ctx.ui.confirm(
 				path.length === 1

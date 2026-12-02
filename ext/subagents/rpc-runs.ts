@@ -696,7 +696,7 @@ export async function executeRpcRun(
 	const workspaceLines = evidence.workspace?.lines ?? [];
 	const workspaceNote = workspaceLines.length ? `\n${workspaceLines.join("\n")}` : "";
 	const confirmedReport = state?.reportSeq === undefined ? undefined : evidence.report;
-	if (cleanupUncertain && (signal.aborted || !exited || (!confirmedReport && !exited.idle))) {
+	if (cleanupUncertain && (signal.aborted || (exited && !confirmedReport && !exited.idle))) {
 		sealRunInbox(launch.runDir, record.generation);
 		return {
 			status: signal.aborted ? "cancelled" : "failed",
@@ -727,6 +727,8 @@ export async function executeRpcRun(
 	}
 	if (!exited || !confirmedReport) {
 		sealRunInbox(launch.runDir, record.generation);
+		const cleanupNote = cleanupUncertain ? ` ${PROCESS_CLEANUP_UNCERTAIN}` : "";
+		const cleanup = cleanupUncertain ? { processCleanupUncertain: true as const } : {};
 		if (signal.aborted) {
 			return {
 				status: "cancelled",
@@ -739,7 +741,8 @@ export async function executeRpcRun(
 			return {
 				status: "failed",
 				summaryText: confirmedReport?.text ?? "",
-				errorMessage: `The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${workspaceNote}`,
+				...cleanup,
+				errorMessage: `The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
 			};
 		}
@@ -748,7 +751,8 @@ export async function executeRpcRun(
 		return {
 			status: "failed",
 			summaryText: "",
-			errorMessage: `${uncertain[0].toUpperCase()}${uncertain.slice(1)}; see also rpc-host.error and rpc-child.stderr in ${launch.runDir}.${workspaceNote}`,
+			...cleanup,
+			errorMessage: `${uncertain[0].toUpperCase()}${uncertain.slice(1)}; see also rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
 			transcriptPath: state?.sessionFile,
 		};
 	}

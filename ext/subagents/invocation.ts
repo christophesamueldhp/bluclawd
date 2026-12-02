@@ -90,7 +90,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 			{
 				minItems: 1,
 				description:
-					"Independent assignments to run side by side, in place of agent and task. Each entry can name a role or fork your conversation. The call waits for every one (unless background) and returns one combined report.",
+					"Run independent roles or forks in parallel, in place of agent and task. Returns one report after all finish unless background.",
 			},
 		),
 	),

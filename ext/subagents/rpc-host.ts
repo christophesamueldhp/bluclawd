@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -22,8 +22,8 @@ import {
 	ORCHESTRATOR_ABSENT_AFTER_MS,
 	type RunQuestionAnswer,
 	runApprovalAnswer,
-	runApprovalAsked,
 	runApprovalSeenAt,
+	runDialogAsked,
 	storeRunApprovalRequest,
 	withdrawRunApproval,
 } from "./run-approvals.ts";
@@ -206,10 +206,14 @@ function setSessionCwd({ cwd, sessionFile }: RpcHostSpec): void {
 function generationProcesses(runDir: string, generation: number, child: ChildProcess) {
 	const off = generationDefinition(runDir, generation)?.sandbox?.state?.kind === "off";
 	const reaper = off ? watchRunProcesses(child) : undefined;
+	const signal = async (requested: NodeJS.Signals) => {
+		if (reaper) await reaper.capture();
+		child.kill(requested);
+	};
 	return {
-		async signal(signal: NodeJS.Signals) {
-			if (reaper) await reaper.capture();
-			child.kill(signal);
+		stop(requested: NodeJS.Signals) {
+			void signal(requested);
+			setTimeout(() => void signal("SIGKILL"), STOP_GRACE_MS).unref();
 		},
 		async capture() {
 			await reaper?.capture();
@@ -245,7 +249,9 @@ async function host(runDir: string): Promise<void> {
 		}, 500);
 	try {
 		const pi = piRuntime();
-		const full = spec.fork?.full?.version === pi.version ? spec.fork?.full : undefined;
+		const snapshot = spec.fork?.full;
+		const full = snapshot?.version === pi.version ? snapshot : undefined;
+		if (snapshot && !full) rmSync(snapshot.source, { force: true });
 		const command = [
 			pi.entry,
 			...spec.args,
@@ -347,8 +353,7 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 		work.stop();
 		withdrawApprovals();
 		// pi ends its work in order on a SIGTERM, its shell commands included.
-		void processes.signal("SIGTERM");
-		setTimeout(() => void processes.signal("SIGKILL"), STOP_GRACE_MS).unref();
+		processes.stop("SIGTERM");
 	});
 	void exited.then((exit) =>
 		work.end(
@@ -384,7 +389,14 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 			typeof event.id === "string" &&
 			DIALOGS.includes(String(event.method))
 		) {
-			const ask = event.method === "select" && !stopped ? runApprovalAsked(event.title) : undefined;
+			const ask = !stopped
+				? runDialogAsked({
+						method: event.method,
+						title: event.title,
+						options: event.options,
+						message: event.message,
+					})
+				: undefined;
 			if (ask && storeRunApprovalRequest(runDir, spec.generation, { id: event.id, ...ask })) {
 				approvals.set(event.id, Date.now());
 			} else answerDialog(event.id, undefined);
@@ -420,8 +432,7 @@ async function paneHost(
 	let processes: ReturnType<typeof generationProcesses> | undefined;
 	process.on("SIGHUP", () => {
 		paneEnded = true;
-		void processes?.signal("SIGHUP");
-		setTimeout(() => void processes?.signal("SIGKILL"), STOP_GRACE_MS).unref();
+		processes?.stop("SIGHUP");
 	});
 	let launched: Record<string, string>;
 	try {
@@ -456,8 +467,7 @@ async function paneHost(
 	process.on("SIGTERM", () => {
 		stopped = true;
 		sealRunInbox(runDir, spec.generation);
-		void processes?.signal("SIGTERM");
-		setTimeout(() => void processes?.signal("SIGKILL"), STOP_GRACE_MS).unref();
+		processes?.stop("SIGTERM");
 	});
 	const exit = await exited;
 	await processes.reap();

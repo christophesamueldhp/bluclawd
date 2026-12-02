@@ -57,6 +57,7 @@ import { orchestratorExtensions } from "./run-extensions.ts";
 import { createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import { messageAsRun } from "./run-messages.ts";
 import { sandboxOffRunNames } from "./run-sandbox-inputs.ts";
+import { nestedRuns } from "./run-tree.ts";
 import { bestEffort, formatRunLabel, isLegacyRun } from "./runs.ts";
 import { CallsUnderWay, settleRun } from "./settling.ts";
 import { stopTarget } from "./stopping.ts";
@@ -77,16 +78,16 @@ const MAX_STATUS_RUNS = 30;
 const timedTmux = (): Tmux => new Tmux(undefined, undefined, { timeoutMs: 2000 });
 const SUBAGENT_DESCRIPTION_LEAD = "Delegate a task to a child agent";
 const RPC_DELEGATION = [
-	`${SUBAGENT_DESCRIPTION_LEAD}: a pi of its own with only the tools it is granted. Runs with the subagent tool can delegate within the depth limit.`,
+	`${SUBAGENT_DESCRIPTION_LEAD} with its own tools. Runs can delegate within the depth limit.`,
 	"",
-	"Name a role with `agent` to start fresh from the brief. Omit `agent` to fork your conversation and inherit your model and thinking level. A fork can narrow its tools with `tools` or `disallowedTools`. A forked run can launch roles but cannot fork again.",
-	"Do small work yourself: a lookup, a one-file edit, or anything quicker to do than to describe. Delegate only when it helps:",
-	"- Independent pieces that can run side by side: give them together as `tasks` in one call, which returns one combined report once all have finished; its manifest lists every member's status meanwhile.",
-	"- Dependent steps, such as an edit, then an independent review, then a repair: give them as `chain` in one call, which runs them one after another in one worktree.",
+	"Set `agent` to launch a role from the brief. Omit it to fork your conversation, model and thinking level. Narrow a fork with `tools` or `disallowedTools`. Forks can launch roles only.",
+	"Do quick lookups and small edits yourself. Delegate when it helps:",
+	"- Give independent work as `tasks` in one call. Its manifest tracks each run until the combined Report.",
+	"- Give dependent steps as `chain`. They run in sequence in one worktree.",
 	"- A specialized investigation or review whose intermediate output does not belong in your context.",
-	"No sequence of roles is required and there is no quota: use as many runs as the work needs. Runs past the active limit wait in a queue; that limit is not a target, so there is no need to fill every slot. Review is for large or risky changes, not a default step.",
+	"Use as many runs as the work needs. Runs above the active limit queue. Ask for review for large or risky changes.",
 	"",
-	"A run that only reads shares your checkout and needs no worktree. A run that edits works in a worktree of its own, made from your checkout as it was at the call: nothing reaches your checkout until you call `subagent_integrate` on it, or on a completed chain, with a `check` command that validates the combined result. Runs that only read may run side by side; runs that edit run one at a time unless their files are disjoint.",
+	"Readers share your checkout. Writers get worktrees based on your checkout at launch. Parallel writers need disjoint files. Apply a run's or completed chain's changes with `subagent_integrate` and a `check` command.",
 	"",
 	"Keep each task, and any inline role, short and self-contained: the goal, the files or area, and what to report. A brief states the objective, the output format, the boundaries and what done is. Do not paste the conversation or large file contents; name paths instead.",
 ];
@@ -406,13 +407,17 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		sandboxOffRunNames.set((sessionId) => {
 			const scope = parentScope.current();
 			if (scope?.parentSessionId !== sessionId) return [];
-			return directory.list(scope).flatMap(({ record }) => {
-				if (record.status !== "running") return [];
-				const dir = subagentRunDir(resolveAgentDir(), sessionId, record.runId);
-				return generationDefinition(dir, record.generation)?.sandbox?.state?.kind === "off"
-					? [record.name ?? record.runId]
-					: [];
-			});
+			const agentDir = resolveAgentDir();
+			return directory
+				.list(scope)
+				.flatMap(({ record }) => [record, ...nestedRuns(agentDir, record)])
+				.flatMap((record) => {
+					if (record.status !== "running") return [];
+					const dir = subagentRunDir(agentDir, record.parentSessionId, record.runId);
+					return generationDefinition(dir, record.generation)?.sandbox?.state?.kind === "off"
+						? [record.name ?? record.runId]
+						: [];
+				});
 		});
 
 		const chainDeps: ChainDeps = {
@@ -488,15 +493,15 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			if (process.platform === "darwin" || process.platform === "linux") {
 				void prepareRunContainment().catch(() => {});
 			}
-			parentScope.enter(ctx, `Session replaced (${event.reason})`);
-			activeTurnIndex = 0;
-
 			const agentDir = resolveAgentDir();
 			const projectTrusted = ctx.isProjectTrusted();
-			extensions = await orchestratorExtensions(ctx.cwd, agentDir, projectTrusted).catch(() => {
+			const discoveredExtensions = await orchestratorExtensions(ctx.cwd, agentDir, projectTrusted).catch(() => {
 				ctx.ui.notify("Subagents could not resolve the orchestrator's extensions.", "warning");
 				return [];
 			});
+			parentScope.enter(ctx, `Session replaced (${event.reason})`);
+			activeTurnIndex = 0;
+			extensions = discoveredExtensions;
 			maxDepth = subagentMaxDepth(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), (message) =>
 				ctx.ui.notify(message, "warning"),
 			);
