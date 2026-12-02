@@ -112,7 +112,7 @@ const held = (given: keyof typeof verdicts, inbox: keyof typeof verdicts) => [
 ];
 
 describe("a row's state by event, as every reader lists it", () => {
-	it.each<[string, string, (f: Fixture) => void, object[], object[]?]>([
+	it.each<[string, string, (f: Fixture) => unknown, object[], object[]?]>([
 		["stored", "a start claimed", (f) => f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file }), [starting]],
 		["stored", "a pane beats on its file", (f) => f.beat(), [live]],
 		["stored", "deleted", (f) => f.supervisor.deleteInstance(ROW), []],
@@ -153,7 +153,7 @@ describe("a row's state by event, as every reader lists it", () => {
 	])("%s, then %s", async (from, _, event, rows, outcomes = []) => {
 		const f = fixture();
 		await states[from](f);
-		event(f);
+		await event(f);
 		expect(f.listed()).toEqual(rows);
 		expect(f.outcomes()).toEqual(outcomes);
 	});
@@ -273,12 +273,12 @@ describe("a row's state by event, as every reader lists it", () => {
 		expect(f.supervisor.drainExternal("pi-b")).toEqual([{ type: "abort" }]);
 	});
 
-	it("a start claimed past a live pane's TTL, before any list, leaves that pane its row and its inbox", async () => {
+	it("a refused start past a running pane's TTL leaves the pane its row and its inbox", async () => {
 		const f = fixture();
 		await states.live(f);
 		await f.supervisor.sendExternal(ROW, { type: "abort" });
 		f.pass(20_000);
-		expect(f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file })).toMatchObject({ ok: true });
+		expect(f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file })).toEqual({ ok: false, refused: "running" });
 		expect(f.supervisor.drainExternal("pi-a")).toEqual([
 			{ type: "prompt", text: "inbox", id: "p-inbox" },
 			{ type: "abort" },
@@ -288,11 +288,11 @@ describe("a row's state by event, as every reader lists it", () => {
 		expect(f.outcomes()).toEqual(held("sent", "sent"));
 	});
 
-	it("a pane a start claimed the row for, past its live pane's TTL, takes that row's inbox", async () => {
+	it("a pane resuming a row whose lapsed pane is gone takes the row's inbox", async () => {
 		const f = fixture();
 		await states.live(f);
-		f.pass(20_000);
-		f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file });
+		f.pass(20_000, "gone");
+		expect(f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file })).toMatchObject({ ok: true });
 		f.supervisor.registerExternal(
 			{ id: "pi-b", status: "online", cwd: f.dir, createdAt, sessionFile: f.file, pane: "pi-b" },
 			"idle",
@@ -304,7 +304,7 @@ describe("a row's state by event, as every reader lists it", () => {
 	it("a row deleted while silent stays deleted once its pane ends and its hand-off saves", async () => {
 		const f = fixture();
 		await states.silent(f);
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.supervisor.unregisterExternal("pi-a", "quit");
 		f.tmux.set("pi-a", "gone");
 		expect(f.supervisor.saveInstance({ cwd: f.dir, sessionFile: f.file })).toBeUndefined();
@@ -317,7 +317,7 @@ describe("a deleted row does not come back by itself", () => {
 		const f = fixture();
 		await states.live(f);
 		f.lapse("unknown");
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.beat();
 		expect(f.listed()).toEqual([]);
 		expect(f.ended).toEqual(["pi-a"]);
@@ -332,7 +332,7 @@ describe("a deleted row does not come back by itself", () => {
 		await states.live(f);
 		f.lapse("unknown");
 		f.beat(f.other);
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.beat(f.other);
 		expect(f.ended).toEqual([]);
 		expect(f.supervisor.listExternalInstances().map(({ record }) => record.sessionFile)).toEqual([f.other]);
@@ -341,7 +341,7 @@ describe("a deleted row does not come back by itself", () => {
 	it("a deleted pane gone on to a new session before it heard is ended, and its hand-off save lists nothing", async () => {
 		const f = fixture();
 		await states.live(f);
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.beat(f.other);
 		expect(f.ended).toEqual(["pi-a"]);
 		expect(f.supervisor.saveInstance({ cwd: f.dir, sessionFile: f.other })).toBeUndefined();
@@ -352,16 +352,16 @@ describe("a deleted row does not come back by itself", () => {
 		const f = fixture();
 		await states.live(f);
 		f.supervisor.unregisterExternal("pi-a", "quit");
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.restart();
 		expect(f.supervisor.saveInstance({ cwd: f.dir, sessionFile: f.file })).toBeUndefined();
 		expect(f.listed()).toEqual([]);
 	});
 
-	it("another pane resuming a deleted row's file lists it again as a new row, unpinned, which its quit saves", () => {
+	it("another pane resuming a deleted row's file lists it again as a new row, unpinned, which its quit saves", async () => {
 		const f = fixture();
 		f.supervisor.setInstanceMeta(ROW, { pinned: true, sortOrder: 3 });
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.supervisor.registerExternal(
 			{ id: "pi-b", status: "online", cwd: f.dir, createdAt, sessionFile: f.file, pane: "pi-b" },
 			"idle",
@@ -376,7 +376,7 @@ describe("a deleted row does not come back by itself", () => {
 	it("a deleted pane beating after a daemon restart is still ended, not listed", async () => {
 		const f = fixture();
 		await states.live(f);
-		f.supervisor.deleteInstance(ROW);
+		await f.supervisor.deleteInstance(ROW);
 		f.restart();
 		f.beat();
 		expect(f.listed()).toEqual([]);
@@ -387,7 +387,7 @@ describe("a deleted row does not come back by itself", () => {
 		const saveAfter = async (ms: number) => {
 			const f = fixture();
 			await states.live(f);
-			f.supervisor.deleteInstance(ROW);
+			await f.supervisor.deleteInstance(ROW);
 			f.lapse("unknown");
 			f.pass(3_600_000, "up");
 			f.beat();

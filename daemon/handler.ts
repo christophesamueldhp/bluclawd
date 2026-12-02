@@ -247,8 +247,8 @@ const handlers: {
 
 	collaboration: (request, { collaborations }) => handleCollaboration(collaborations, request),
 
-	delete: (request, { supervisor }) =>
-		supervisor.deleteInstance(request.instanceId)
+	delete: async (request, { supervisor }) =>
+		(await supervisor.deleteInstance(request.instanceId))
 			? { type: "ack", ok: true }
 			: unknownInstanceError(request.instanceId),
 

@@ -10,7 +10,8 @@ import type { ResumeSpec, StartSpec } from "../daemon/ipc/protocol.ts";
 import { startIpcServer } from "../daemon/ipc/server.ts";
 import { type InstanceSummary, OrchestratorClient } from "../daemon/orchestrator-client.ts";
 import { type AgentRow, collectRows, otherRows, rowFromShell } from "../daemon/rows.ts";
-import { EXTERNAL_TTL_MS, START_MS } from "../daemon/supervisor.ts";
+import { RunQueue } from "../daemon/run-queue.ts";
+import { EXTERNAL_TTL_MS, ServerSupervisor, START_MS, type TmuxProbe } from "../daemon/supervisor.ts";
 import { HIDDEN_ROW_ENV, OPEN_VIEW_ENV, OUTER_TMUX_ENV, outerTmuxEnv, PANE_ENV, Tmux } from "../daemon/tmux.ts";
 import { setSharedTheme } from "../ext/_shared/theme.ts";
 import { AgentView, type PaneOps } from "../ext/agent-view/agent-view.ts";
@@ -68,9 +69,6 @@ function recorder(overrides: Partial<RowClient> = {}) {
 		},
 		end: (name) => calls.push(["end", name]),
 		kill: (name) => calls.push(["kill", name]),
-		unlist: async () => {
-			calls.push(["unlist"]);
-		},
 		detach: () => calls.push(["detach"]),
 		startShell: () => "sh-new",
 		listShells: () => [],
@@ -166,21 +164,47 @@ describe("agent view rows over daemon IPC", () => {
 	let now: number;
 	const up = new Set<string>();
 	const ended: string[] = [];
+	const hosts = new Map<number, string>();
+	const ignoresStop = new Set<string>();
+	const signals: string[] = [];
+	let queue: RunQueue;
+	let nextPid: number;
 
 	async function stopDaemon() {
+		queue?.stop();
 		const stopping = server;
 		if (stopping) await new Promise<void>((resolve) => stopping.close(() => resolve()));
 	}
 
 	async function startDaemon() {
-		const supervisor = testRegistry(dir, () => now, {
+		queue = new RunQueue({
+			now: () => now,
+			capacity: () => 10,
+			spawn: ({ runDir }) => {
+				hosts.set(++nextPid, runDir);
+				return nextPid;
+			},
+			running: (pid) => hosts.has(pid),
+			sweepStragglers: () => "swept",
+			signal: (pid, signal) => {
+				const host = hosts.get(pid);
+				if (!host) return;
+				signals.push(`${signal}:${host}`);
+				if (signal === "SIGKILL" || !ignoresStop.has(host)) hosts.delete(pid);
+			},
+		});
+		const tmux: TmuxProbe = {
 			hasSession: (name) => up.has(name),
 			hangUpAsQuit: (name) => {
 				ended.push(name);
 			},
-		});
+			killWithoutSave: (name: string) => {
+				signals.push(`end:${name}`);
+			},
+		};
+		const supervisor = new ServerSupervisor({ dir, now: () => now, tmux, runQueue: queue });
 		supervisor.recoverAfterRestart();
-		server = await startIpcServer((request) => handleIpcRequest(supervisor, request));
+		server = await startIpcServer((request) => handleIpcRequest(supervisor, request, { runQueue: queue }));
 	}
 
 	beforeEach(async () => {
@@ -192,6 +216,10 @@ describe("agent view rows over daemon IPC", () => {
 		now = Date.now();
 		up.clear();
 		ended.length = 0;
+		hosts.clear();
+		ignoresStop.clear();
+		signals.length = 0;
+		nextPid = 100;
 		await startDaemon();
 	});
 
@@ -208,6 +236,96 @@ describe("agent view rows over daemon IPC", () => {
 
 	const session = () => ({ cwd: dir, sessionFile });
 	const beat = () => client.register({ ...session(), id: "pi-a", pane: "pane-a" });
+
+	async function launch(name: string, parent: string, parentRun?: string, pane?: string) {
+		const run = `sub_${name}/0`;
+		expect(await client.claimRun(run, parent, new AbortController().signal, parentRun)).toBe(true);
+		await client.launchRun(run, { runDir: `/${name}`, env: {}, pane });
+		return run;
+	}
+
+	it("ends the pane, RPC and nested hosts of another row before ending its pi", async () => {
+		up.add("pane-a");
+		await client.register({ ...session(), id: "pi-a", pane: "pane-a", sessionId: "session-a" });
+		const rpc = await launch("rpc", "session-a");
+		await launch("nested", "session-child", rpc);
+		await launch("pane", "session-a", undefined, "sub_pane-0");
+		await launch("other", "session-b");
+		const [row] = collectRows(await client.list(), undefined);
+		const { panes } = recorder();
+		const rowActions = new RowActions({ client, panes, cwd: dir });
+
+		expect(await rowActions.delete(row, handOff())).toEqual({ kind: "done" });
+		expect(signals).toEqual(["SIGTERM:/rpc", "SIGTERM:/nested", "SIGTERM:/pane", "end:pane-a"]);
+		expect([...hosts.values()]).toEqual(["/other"]);
+		expect(await client.list()).toEqual([]);
+	});
+
+	it("hands off agent view before deleting its own session and gives a stuck host five seconds", async () => {
+		up.add("pane-a");
+		await client.register({ ...session(), id: "pi-a", pane: "pane-a", sessionId: "session-a" });
+		await launch("stuck", "session-a");
+		ignoresStop.add("/stuck");
+		const listed = await client.list();
+		const [row] = collectRows(listed, listed[0]);
+		const { calls, panes } = recorder();
+		const rowActions = new RowActions({ client, panes, cwd: dir });
+		const start = performance.now();
+		const deleting = rowActions.delete(row, handOff(calls));
+		try {
+			await waitFor(() => expect(signals).toEqual(["SIGTERM:/stuck"]));
+			expect(calls).toContainEqual(["switchTo", "pi-new1"]);
+			await expect(client.claimRunNow("sub_late/0", "session-a")).rejects.toThrow("being deleted");
+		} finally {
+			expect(await deleting).toEqual({ kind: "left" });
+		}
+		expect(performance.now() - start).toBeGreaterThanOrEqual(5000);
+		expect(performance.now() - start).toBeLessThan(6500);
+		expect(signals).toEqual(["SIGTERM:/stuck", "SIGKILL:/stuck", "end:pane-a"]);
+		expect(hosts.size).toBe(0);
+		expect(await client.list()).toEqual([]);
+	}, 15_000);
+
+	it("deletes a band's sessions and their runs while keeping the viewing session", async () => {
+		for (const id of ["a", "b", "self"]) {
+			const pane = `pane-${id}`;
+			up.add(pane);
+			await client.register({
+				id: `pi-${id}`,
+				cwd: dir,
+				pane,
+				sessionFile: join(dir, `${id}.jsonl`),
+				sessionId: id,
+			});
+			await launch(id, id);
+		}
+		const listed = await client.list();
+		const { panes } = recorder();
+		const rowActions = new RowActions({ client, panes, cwd: dir });
+		const band = collectRows(
+			listed,
+			listed.find((row) => row.id === "pi-self"),
+		);
+		expect(await rowActions.deleteAll(bandTargets(band))).toEqual(["pi-a", "pi-b"]);
+		expect(signals).toEqual(["SIGTERM:/a", "end:pane-a", "SIGTERM:/b", "end:pane-b"]);
+		expect([...hosts.values()]).toEqual(["/self"]);
+		expect((await client.list()).map((row) => row.id)).toEqual(["pi-self"]);
+	});
+
+	it("deletes the old session's hosts even when /new reuses its pane", async () => {
+		up.add("pane-a");
+		await writeFile(sessionFile, '{"type":"session","id":"old"}\n');
+		await beat();
+		await launch("old", "old");
+		const fresh = join(dir, "new.jsonl");
+		await client.register({ cwd: dir, id: "pi-a", pane: "pane-a", sessionFile: fresh, sessionId: "new" });
+		await launch("new", "new");
+
+		await client.delete("pi-a");
+		expect(signals).toEqual(["SIGTERM:/old"]);
+		expect([...hosts.values()]).toEqual(["/new"]);
+		expect(await client.list()).toMatchObject([{ sessionFile: fresh, pane: "pane-a" }]);
+	});
 
 	it("keeps the old row resumable when /new reaches the daemon through the next heartbeat", async () => {
 		up.add("pane-a");
@@ -432,17 +550,14 @@ describe("row actions: stop and delete", () => {
 			exit: stopped ? "143" : undefined,
 		});
 
-	it("stop ends a pane's pi, as quitting does; delete kills the pane, then deletes the row", async () => {
+	it("stop ends a pane's pi, as quitting does, and delete asks the daemon to handle the row", async () => {
 		const { actions: a, calls } = actions();
 		const row = rowOf(paneRow("pi-a"));
 		expect(await a.stop(row)).toEqual({ kind: "done" });
 		expect(calls).toEqual([["end", "pi-a"]]);
 		calls.length = 0;
 		expect(await a.delete(row, handOff())).toEqual({ kind: "done" });
-		expect(calls).toEqual([
-			["kill", "pi-a"],
-			["delete", "pi-a"],
-		]);
+		expect(calls).toEqual([["delete", "pi-a"]]);
 	});
 
 	it("a stored row has nothing to stop, and delete only deletes the row", async () => {
@@ -500,7 +615,7 @@ describe("row actions: stop and delete", () => {
 		expect(calls).toEqual([]);
 	});
 
-	it("a band deletes each of its rows but this window's own and starting ones, a pane killed before its row is deleted", async () => {
+	it("sends the band rows to the daemon and removes shell rows locally", async () => {
 		const { actions: a, calls } = actions();
 		const self = paneRow("pi-self");
 		const rows = [rowOf(paneRow("pi-a")), storedRow("s"), shellRow(true)];
@@ -508,7 +623,6 @@ describe("row actions: stop and delete", () => {
 		expect(bandTargets(band)).toEqual(rows);
 		await a.deleteAll(bandTargets(band));
 		expect(calls).toEqual([
-			["kill", "pi-a"],
 			["delete", "pi-a"],
 			["delete", "s"],
 			["kill", "sh-1"],
@@ -526,7 +640,7 @@ describe("row actions: stop and delete", () => {
 describe("row actions: deleting this terminal's own session", () => {
 	const self = paneRow("pi-self", { activity: "idle" });
 
-	it("starts a pane in agent view, waits for it to draw, switches to it, then unlists, deletes and ends this one", async () => {
+	it("switches to a new agent view before asking the daemon to delete its own row", async () => {
 		const { actions: a, calls } = actions();
 		expect(await a.delete(rowOf(self, self), handOff(calls))).toEqual({ kind: "left" });
 		expect(calls).toEqual([
@@ -534,10 +648,8 @@ describe("row actions: deleting this terminal's own session", () => {
 			["start", HERE, ["--", "/agent-view"], { [OPEN_VIEW_ENV]: "1", [HIDDEN_ROW_ENV]: "pi-self" }],
 			["waitForView", "pi-new1"],
 			["switchTo", "pi-new1"],
-			["left"],
-			["unlist"],
 			["delete", "pi-self"],
-			["kill", "pi-self"],
+			["left"],
 		]);
 	});
 
@@ -917,8 +1029,8 @@ describe("agent view in pane mode", () => {
 		expect(calls.map((c) => c[0])).toEqual(["start", "waitForView"]);
 		expect(closed()).toBe(0);
 		drawn();
-		await waitFor(() => expect(calls.at(-1)).toEqual(["kill", "pi-self"]));
-		expect(calls.map((c) => c[0])).toEqual(["start", "waitForView", "switchTo", "unlist", "delete", "kill"]);
+		await waitFor(() => expect(calls.at(-1)).toEqual(["delete", "pi-self"]));
+		expect(calls.map((c) => c[0])).toEqual(["start", "waitForView", "switchTo", "delete"]);
 	});
 
 	it("a delete of this terminal's session called off says why, and keys work again", async () => {

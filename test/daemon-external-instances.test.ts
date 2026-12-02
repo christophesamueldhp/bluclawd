@@ -156,7 +156,7 @@ describe("waiting for a pane's next message", () => {
 		const one = supervisor.waitExternal("ext-1", 25_000);
 		const two = supervisor.waitExternal("ext-2", 25_000);
 		supervisor.unregisterExternal("ext-1");
-		supervisor.deleteInstance("ext-2");
+		await supervisor.deleteInstance("ext-2");
 		await expect(one).resolves.toBe("none");
 		await expect(two).resolves.toBe("none");
 	});
@@ -301,17 +301,17 @@ describe("a run's row", () => {
 		return { dir, up, ended, supervisor, ids, runFile };
 	}
 
-	it("goes with its orchestrator's row, and its pi ends", () => {
+	it("goes with its orchestrator's row, and its pi ends", async () => {
 		const { ended, supervisor, ids } = fixture();
 		expect(ids().sort()).toEqual(["closed", "pi-o", "pi-r"]);
-		expect(supervisor.deleteInstance("pi-o")).toBe(true);
+		expect(await supervisor.deleteInstance("pi-o")).toBe(true);
 		expect(ended).toEqual(["pi-r"]);
 		expect(ids()).toEqual([]);
 	});
 
-	it("is not saved again by its pi's quit once deleted with its orchestrator", () => {
+	it("is not saved again by its pi's quit once deleted with its orchestrator", async () => {
 		const { supervisor, ids, runFile } = fixture();
-		supervisor.deleteInstance("pi-o");
+		await supervisor.deleteInstance("pi-o");
 		supervisor.saveInstance({ cwd: "/p", sessionFile: runFile, parent: "pi-o" });
 		expect(ids()).toEqual([]);
 	});

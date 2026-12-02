@@ -9,7 +9,8 @@ import {
 	type ResumeSpec,
 } from "./ipc/protocol.ts";
 import { PromptDelivery } from "./remote/delivery.ts";
-import { readSessionTail } from "./session-state.ts";
+import type { RunQueue } from "./run-queue.ts";
+import { readSessionId, readSessionTail } from "./session-state.ts";
 import {
 	type DeletedRow,
 	getInstance,
@@ -24,6 +25,7 @@ import {
 } from "./storage.ts";
 import { endPane } from "./tmux.ts";
 import type { InstanceRecord } from "./types.ts";
+import type { WakeupKeeper } from "./wakeups.ts";
 
 function cloneInstance(record: InstanceRecord): InstanceRecord {
 	return { ...record };
@@ -88,6 +90,7 @@ export interface TmuxProbe {
 	hasSession(name: string): boolean;
 	hasSessionAsync?(name: string): Promise<boolean>;
 	hangUpAsQuit(name: string): void;
+	killWithoutSave?(name: string): void;
 	shown?(name: string): boolean;
 }
 
@@ -102,7 +105,8 @@ export interface RegistryDeps {
 	now: () => number;
 	tmux: TmuxProbe;
 	dir: string;
-	wakeups?: { drop(sessionFile: string): void };
+	runQueue?: Pick<RunQueue, "stopSession">;
+	wakeups?: Pick<WakeupKeeper, "drop" | "hasLiveHolder">;
 }
 
 export class ServerSupervisor {
@@ -295,7 +299,9 @@ export class ServerSupervisor {
 	claimStart(spec: ResumeSpec): StartClaim {
 		const now = this.deps.now();
 		const file = spec.sessionFile;
-		if (this.panesOn(file).some((at) => !this.lapsed(at, now))) return { ok: false, refused: "running" };
+		if (this.hasRunningPane(file, now) || this.deps.wakeups?.hasLiveHolder(file)) {
+			return { ok: false, refused: "running" };
+		}
 		this.expireStarts(now);
 		if ([...this.rows.values()].some((row) => row.start?.record.sessionFile === file)) {
 			return { ok: false, refused: "starting" };
@@ -310,6 +316,16 @@ export class ServerSupervisor {
 			sessionFile: file,
 		});
 		return { ok: true, id };
+	}
+
+	private hasRunningPane(file: string, now: number): boolean {
+		const listed = this.panesOn(file).some((at) => {
+			if (this.isLive(at) && !this.lapsed(at, now)) return true;
+			const { pane } = at.pane.record;
+			return pane ? this.tmuxSays(pane) !== "gone" : !this.lapsed(at, now);
+		});
+		const dropped = this.droppedPaneOn.get(file)?.pane;
+		return listed || (dropped !== undefined && this.tmuxSays(dropped) !== "gone");
 	}
 
 	paneStarting(spec: NewPaneSpec): void {
@@ -702,12 +718,29 @@ export class ServerSupervisor {
 		}
 	}
 
-	deleteInstance(instanceId: string): boolean {
+	async deleteInstance(instanceId: string): Promise<boolean> {
 		const at = this.addressed(instanceId);
-		const pane = at?.pane.record.pane;
-		if (!this.deleteRow(instanceId)) return false;
-		if (pane) this.deleteRuns(pane);
-		return true;
+		const record = at?.pane.record ?? this.getInstance(instanceId);
+		if (!record) return false;
+		const id = at?.id ?? instanceId;
+		const finish = () => {
+			const current = this.addressed(id);
+			if (current && current.pane.record.sessionFile !== record.sessionFile) return false;
+			const panes = this.panes().filter((attached) => attached.id === id);
+			if (!this.deleteRow(id)) return false;
+			for (const {
+				pane: { record: attached },
+			} of panes) {
+				if (!attached.pane) continue;
+				this.deleteRuns(attached.pane);
+				this.deps.tmux.killWithoutSave?.(attached.pane);
+			}
+			return true;
+		};
+		const { runQueue } = this.deps;
+		if (!runQueue) return finish();
+		const sessionId = record.sessionId ?? (record.sessionFile && readSessionId(record.sessionFile));
+		return sessionId ? runQueue.stopSession(sessionId, finish) : finish();
 	}
 
 	private deleteRuns(parent: string): void {

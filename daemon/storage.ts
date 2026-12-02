@@ -6,7 +6,7 @@ import { getDeletedPath, getInstancesPath, getWakeupsPath } from "./config.ts";
 import { ensureOwnerOnlyServerDir } from "./paths.ts";
 import type { ActiveRun } from "./run-queue.ts";
 import { type StoredRow, storedRow } from "./types.ts";
-import type { HeldWakeups } from "./wakeups.ts";
+import type { StoredWakeups } from "./wakeups.ts";
 
 type TmuxSessionName = string;
 type SessionFilePath = string;
@@ -87,16 +87,16 @@ export function saveSilent(dir: string, silent: SilentRow[]): void {
 	writeJsonAtomically(silentRowsPath(dir), silent);
 }
 
-export function loadWakeups(dir: string): HeldWakeups[] {
+export function loadWakeups(dir: string): StoredWakeups[] {
 	try {
-		const parsed = JSON.parse(readFileSync(getWakeupsPath(dir), "utf-8")) as HeldWakeups[];
+		const parsed = JSON.parse(readFileSync(getWakeupsPath(dir), "utf-8")) as StoredWakeups[];
 		return Array.isArray(parsed) ? parsed : [];
 	} catch {
 		return [];
 	}
 }
 
-export function saveWakeups(dir: string, held: HeldWakeups[]): void {
+export function saveWakeups(dir: string, held: StoredWakeups[]): void {
 	ensureOwnerOnlyServerDir(dir);
 	writeJsonAtomically(getWakeupsPath(dir), held);
 }
