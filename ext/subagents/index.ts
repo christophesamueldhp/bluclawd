@@ -57,6 +57,7 @@ import { orchestratorExtensions } from "./run-extensions.ts";
 import { createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import { messageAsRun } from "./run-messages.ts";
 import { sandboxOffRunNames } from "./run-sandbox-inputs.ts";
+import { nestedRuns } from "./run-tree.ts";
 import { bestEffort, formatRunLabel, isLegacyRun } from "./runs.ts";
 import { CallsUnderWay, settleRun } from "./settling.ts";
 import { stopTarget } from "./stopping.ts";
@@ -406,13 +407,17 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		sandboxOffRunNames.set((sessionId) => {
 			const scope = parentScope.current();
 			if (scope?.parentSessionId !== sessionId) return [];
-			return directory.list(scope).flatMap(({ record }) => {
-				if (record.status !== "running") return [];
-				const dir = subagentRunDir(resolveAgentDir(), sessionId, record.runId);
-				return generationDefinition(dir, record.generation)?.sandbox?.state?.kind === "off"
-					? [record.name ?? record.runId]
-					: [];
-			});
+			const agentDir = resolveAgentDir();
+			return directory
+				.list(scope)
+				.flatMap(({ record }) => [record, ...nestedRuns(agentDir, record)])
+				.flatMap((record) => {
+					if (record.status !== "running") return [];
+					const dir = subagentRunDir(agentDir, record.parentSessionId, record.runId);
+					return generationDefinition(dir, record.generation)?.sandbox?.state?.kind === "off"
+						? [record.name ?? record.runId]
+						: [];
+				});
 		});
 
 		const chainDeps: ChainDeps = {

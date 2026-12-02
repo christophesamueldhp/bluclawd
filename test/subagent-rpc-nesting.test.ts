@@ -4,7 +4,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { processAlive } from "../daemon/processes.ts";
 import { runPaneSession } from "../daemon/run-queue.ts";
-import { conversation, FAUX, hasTmux, type RealPi, startRealPi, toolNames } from "./helpers/real-pi.ts";
+import {
+	conversation,
+	DEFAULT_EXTENSIONS,
+	FAUX,
+	hasTmux,
+	type RealPi,
+	startRealPi,
+	toolNames,
+} from "./helpers/real-pi.ts";
 import { definitionOf, runDirOf, runNamed, storedHost } from "./helpers/run-files.ts";
 import { nothingWithin, piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
@@ -59,6 +67,37 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 		await real?.stop();
 		real = undefined;
 	});
+
+	it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
+		"names unconfined nested runs when the root turns on the sandbox",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
+			real = pi;
+			const gate = join(pi.agentDir, "nested.go");
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate.", background: true } },
+				{ text: "Root is idle." },
+				{ text: "Received the Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "nested", task: "Look around." } },
+				{ text: "Done." },
+			]);
+			pi.script("nested", [{ text: "Looked.", until: gate }]);
+			const root = pi.start(["--", "delegate"]);
+			await pi.waitForRequests("nested", 1);
+			const screen = () => pi.tmux.capture(root, 100).join("\n");
+			await waitFor(() => expect(screen()).toContain("Root is idle."));
+			pi.tmux.sendKeys(root, ["/sandbox on", "Enter"]);
+			await waitFor(() =>
+				expect(screen()).toMatch(/Runs admitted with the sandbox off keep their current policy:[^.]*\bnested\b/s),
+			);
+			writeFileSync(gate, "");
+			await pi.waitForRequests("main", 3);
+		},
+	);
 
 	it.each([false, true])(
 		"finishes a nested run at capacity one with background=%s",
