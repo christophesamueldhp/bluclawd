@@ -92,7 +92,7 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 		expect(conversation(look[0])).toEqual([
 			{ role: "user", text: expect.stringContaining("Read notes.txt and say the codeword.") },
 		]);
-		expect(toolNames(look[0]).sort()).toEqual(["codemode", "read", "subagent_message"]);
+		expect(toolNames(look[0]).sort()).toEqual(["codemode", "find", "grep", "ls", "read", "subagent_message"]);
 
 		const { runId } = runRecord(real.agentDir, "look");
 		const pane = runPaneSession(runId, 0);

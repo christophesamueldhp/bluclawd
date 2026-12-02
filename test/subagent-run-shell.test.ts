@@ -163,6 +163,40 @@ it("ends an unconfined Bash job in its own process group", async () => {
 	}
 });
 
+it("reports uncertainty when an unconfined Bash job survives SIGKILL", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-survivor-")));
+	const uncertain = vi.fn();
+	const shell = createRunShell(
+		{ runId: "off", runDir: dir, cwd: dir, deny: [] },
+		{
+			agentDir: dir,
+			ask: async () => false,
+			sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } },
+			processCleanupUncertain: uncertain,
+		},
+	);
+	let output = "";
+	const kill = process.kill;
+	const intercepted = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+		const pid = Number(output.trim());
+		return signal === "SIGKILL" && Math.abs(target) === pid ? true : kill(target, signal);
+	});
+	try {
+		await shell.exec(`set -m; sleep ${(4 * readinessMs) / 1000} >/dev/null 2>&1 & echo $!`, dir, {
+			onData: (data) => {
+				output += data.toString();
+			},
+		});
+		expect(processAlive(Number(output.trim()))).toBe(true);
+		expect(uncertain).toHaveBeenCalledOnce();
+	} finally {
+		intercepted.mockRestore();
+		const pid = Number(output.trim());
+		if (pid > 1 && processAlive(pid)) process.kill(pid, "SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 describe.skipIf(!supported)("a run's shell, on the operating system", () => {
 	let root: string;
 	let source: string;

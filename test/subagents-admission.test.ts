@@ -145,7 +145,7 @@ async function setup(
 		scope,
 		pane: () => (options.pane === null ? undefined : (options.pane ?? "pi-orchestrator")),
 		runPane: options.runPane ?? (() => undefined),
-		tools: () => options.tools ?? [],
+		tools: () => options.tools ?? ["read", "grep", "find", "ls"],
 		registeredTools: () => [],
 		ensureQueue: async () => !options.queueDown,
 		maxDepth: options.maxDepth,

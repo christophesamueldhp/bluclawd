@@ -74,7 +74,7 @@ describe.skipIf(!hasTmux)("an approval an RPC run needs", () => {
 				name: "relay",
 				description: "Delegates research.",
 				instructions: "Delegate.",
-				tools: ["subagent", "read"],
+				tools: ["subagent", "read", "grep", "find", "ls"],
 			};
 			real.script("main", [
 				{ tool: "subagent", args: { agent, name: "fixer", task: "Ask a reviewer." } },

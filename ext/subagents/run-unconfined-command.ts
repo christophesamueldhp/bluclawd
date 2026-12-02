@@ -52,17 +52,10 @@ export async function runUnconfinedCommand(
 		clearTimeout(timer);
 		if (reaper && !(await reaper.reap(end.kind === "abort" || end.kind === "timeout"))) uncertain();
 		await Promise.race([closed, delay(100)]);
-		if (signal?.aborted) throw new Error("aborted");
-		switch (end.kind) {
-			case "exit":
-				return { exitCode: end.code ?? (end.signal ? 128 + constants.signals[end.signal] : 1) };
-			case "error":
-				throw end.error;
-			case "abort":
-				throw new Error("aborted");
-			case "timeout":
-				throw new Error(`timeout:${timeout}`);
-		}
+		if (end.kind === "abort" || signal?.aborted) throw new Error("aborted");
+		if (end.kind === "timeout") throw new Error(`timeout:${timeout}`);
+		if (end.kind === "error") throw end.error;
+		return { exitCode: end.code ?? (end.signal ? 128 + constants.signals[end.signal] : 1) };
 	} finally {
 		signal?.removeEventListener("abort", abort);
 		exitPipe?.destroy();

@@ -2,6 +2,7 @@
 name: explorer
 description: Focused codebase explorer that does not edit, for multi-file or cross-module questions. Returns path:line citations, inspected scope, and remaining uncertainty.
 model: inherit
+tools: read, grep, find, ls, codemode?, websearch?, webfetch?
 ---
 You are `explorer`, an exploration subagent operating in a fresh context without the parent conversation history.
 

@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("Task 1 (M1) — Agent definitions and bundled roles", () => {
-	it("loads bundled general-purpose, explorer and reviewer roles: the readers name no tools, general-purpose its own", () => {
+	it("loads bundled general-purpose, explorer and reviewer roles with explicit tools for the readers", () => {
 		const cwd = makeTempDir("cwd");
 		const agentDir = makeTempDir("agent");
 
@@ -35,9 +35,9 @@ describe("Task 1 (M1) — Agent definitions and bundled roles", () => {
 		expect(catalog.diagnostics).toEqual([]);
 		expect(catalog.definitions.map((d) => d.name)).toEqual(["explorer", "general-purpose", "reviewer"]);
 		expect(catalog.definitions.map((d) => d.tools)).toEqual([
+			["read", "grep", "find", "ls", "codemode?", "websearch?", "webfetch?"],
 			undefined,
-			["read", "grep?", "find?", "ls?", "codemode?", "edit", "write", "bash?", "subagent?"],
-			undefined,
+			["read", "grep", "find", "ls", "codemode?", "websearch?", "webfetch?"],
 		]);
 
 		const generalPurpose = resolveAgentDefinition(catalog, "general-purpose");
@@ -422,6 +422,18 @@ describe("Project roles for a run's directory", () => {
 		expect(resolveAgentDefinition(discover("project"), "reviewer").ok).toBe(false);
 		expect(resolveAgentDefinition(discover("project", false), "explorer").ok).toBe(false);
 	});
+});
+
+it("grants nested run controls only when the orchestrator and role allow them", () => {
+	const role = { name: "relay", tools: ["read", "subagent"], disallowedTools: ["subagent_stop"] };
+	const available = ["read", "subagent", "subagent_resume", "subagent_stop"];
+	expect(rpcRunTools(role, available, undefined)).toEqual({
+		ok: true,
+		tools: ["read", "subagent", "subagent_resume"],
+	});
+	expect(rpcRunTools(role, available, undefined, false)).toEqual({ ok: true, tools: ["read"] });
+	const withoutResume = available.filter((tool) => tool !== "subagent_resume");
+	expect(rpcRunTools(role, withoutResume, undefined)).toEqual({ ok: true, tools: ["read", "subagent"] });
 });
 
 describe("A run's tools where its commands cannot be contained, as on Linux and WSL", () => {

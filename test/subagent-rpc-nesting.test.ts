@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { processAlive } from "../daemon/processes.ts";
 import { runPaneSession } from "../daemon/run-queue.ts";
 import { conversation, FAUX, hasTmux, type RealPi, startRealPi, toolNames } from "./helpers/real-pi.ts";
-import { definitionOf, runDirOf, runNamed } from "./helpers/run-files.ts";
+import { definitionOf, runDirOf, runNamed, storedHost } from "./helpers/run-files.ts";
 import { nothingWithin, piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -12,8 +13,28 @@ const relay = {
 	name: "relay",
 	description: "Delegates research.",
 	instructions: "Ask another run to research.",
-	tools: ["subagent", "read"],
+	tools: ["subagent", "read", "grep", "find", "ls"],
 };
+
+function startRepository(cwd: string): void {
+	execFileSync("git", ["init", "-q"], { cwd });
+	execFileSync(
+		"git",
+		[
+			"-c",
+			"user.name=Fixture",
+			"-c",
+			"user.email=fixture@example.com",
+			"-c",
+			"commit.gpgsign=false",
+			"commit",
+			"--allow-empty",
+			"-qm",
+			"start",
+		],
+		{ cwd },
+	);
+}
 
 function setDepth(real: RealPi, maxDepth: number | string, projectDepth: number): void {
 	const global = join(real.agentDir, "settings.json");
@@ -145,23 +166,7 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			const pi = await startRealPi({ runsInPanes: kind === "pane" });
 			real = pi;
 			setCapacity(pi, 1);
-			execFileSync("git", ["init", "-q"], { cwd: pi.cwd });
-			execFileSync(
-				"git",
-				[
-					"-c",
-					"user.name=Fixture",
-					"-c",
-					"user.email=fixture@example.com",
-					"-c",
-					"commit.gpgsign=false",
-					"commit",
-					"--allow-empty",
-					"-qm",
-					"start",
-				],
-				{ cwd: pi.cwd },
-			);
+			startRepository(pi.cwd);
 			const gate = join(pi.agentDir, "explorer.go");
 			pi.script("main", [
 				{
@@ -232,6 +237,199 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			await pi.waitForRequests("main", 2);
 		},
 	);
+
+	it.each(["pi", "host"])(
+		"stops a nested run before reporting its orchestrator run's %s crash",
+		{ timeout: piStartsTimeout(3) },
+		async (kind) => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi();
+			real = pi;
+			pi.script("main", [
+				{
+					tool: "subagent",
+					args: { agent: relay, name: "lead", task: "Delegate." },
+					expectError: kind === "host" ? true : undefined,
+				},
+				{ text: "Received the Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look around.", background: true } },
+				{ text: "Waiting for the explorer." },
+			]);
+			pi.script("look", [{ text: "Still working.", until: join(pi.agentDir, "look.go") }]);
+			pi.start(["--", "delegate"]);
+			await pi.waitForRequests("look", 1);
+			const lead = storedHost(runDirOf(pi.agentDir, "lead"));
+			const look = storedHost(runDirOf(pi.agentDir, "look"));
+			if (!lead.childPid || !look.childPid) throw new Error("The scripted runs have no pi process.");
+			process.kill(kind === "pi" ? lead.childPid : lead.hostPid, "SIGKILL");
+			const report = conversation((await pi.waitForRequests("main", 2))[1]).find(
+				({ role }) => role === "toolResult",
+			);
+			expect(report?.text).toContain(kind === "pi" ? "SIGKILL" : "host ended");
+			expect(report?.isError).toBe(kind === "host" ? true : undefined);
+			expect(processAlive(look.childPid)).toBe(false);
+		},
+	);
+
+	it(
+		"lists and resumes a nested run after its orchestrator run resumes",
+		{ timeout: piStartsTimeout(5) },
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi();
+			real = pi;
+			writeFileSync(join(pi.cwd, "quartz.txt"), "quartz\n");
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate." } },
+				{ tool: "subagent_resume", args: { agent: "lead", task: "Continue your explorer's work." } },
+				{ text: "Resumed the lead." },
+				{ text: "Received the lead's Report." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Inspect quartz.", background: true } },
+				{ text: "Waiting for the explorer." },
+				{ tool: "subagent_resume", args: { agent: "look", task: "Continue inspecting quartz." } },
+				{ text: "Waiting for the explorer again." },
+				{ text: "The explorer resumed and inspected quartz." },
+			]);
+			pi.script("look", [
+				{ tool: "read", args: { path: "quartz.txt" } },
+				{ text: "Still working.", until: join(pi.agentDir, "look.go") },
+				{ text: "Quartz inspected." },
+			]);
+			pi.start(["--", "delegate"]);
+			await pi.waitForRequests("look", 2);
+			await pi.waitForRequests("lead", 2);
+			const { childPid } = storedHost(runDirOf(pi.agentDir, "lead"));
+			if (!childPid) throw new Error("The lead has no pi process.");
+			process.kill(childPid, "SIGKILL");
+			const resumed = (await pi.waitForRequests("lead", 3))[2];
+			expect(JSON.stringify(resumed.messages)).toContain("Stopped nested runs you can resume");
+			expect(JSON.stringify(resumed.messages)).toContain("look");
+			const explorer = conversation((await pi.waitForRequests("look", 3))[2]);
+			expect(explorer.map(({ text }) => text).join("\n")).toContain("Inspect quartz.");
+			const report = conversation((await pi.waitForRequests("main", 4))[3]);
+			expect(report.map(({ text }) => text).join("\n")).toContain("The explorer resumed and inspected quartz.");
+		},
+	);
+
+	it("asks before cleaning changed nested workspaces", { timeout: piStartsTimeout(3) }, async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const pi = await startRealPi();
+		real = pi;
+		startRepository(pi.cwd);
+		const lead = { ...relay, tools: [...relay.tools, "write"] };
+		const writer = {
+			name: "writer",
+			description: "Writes.",
+			instructions: "Write to your workspace.",
+			tools: ["write"],
+		};
+		pi.script("main", [
+			{ tool: "subagent", args: { agent: lead, name: "lead", task: "Make a nested workspace change." } },
+			{ text: "Received the Report." },
+		]);
+		pi.script("lead", [
+			{ tool: "subagent", args: { agent: writer, name: "write", task: "Write nested.txt." } },
+			{ text: "The nested run made a change." },
+		]);
+		pi.script("write", [
+			{ tool: "write", args: { path: "nested.txt", content: "kept\n" } },
+			{ text: "Wrote nested.txt." },
+		]);
+		const pane = pi.start(["--", "delegate"]);
+		await pi.waitForRequests("lead", 1);
+		await pi.waitForRequests("write", 2);
+		await pi.waitForRequests("main", 2);
+		const dir = runDirOf(pi.agentDir, "write");
+		const workspace = definitionOf(dir).workspace?.root;
+		const transcript = storedHost(dir).sessionFile;
+		if (!workspace || !transcript) throw new Error("The writer saved no workspace or transcript.");
+		expect(readFileSync(join(workspace, "nested.txt"), "utf8")).toBe("kept\n");
+		const screen = () => pi.tmux.capture(pane, 100).join("\n").replace(/\s+/g, " ");
+		pi.tmux.sendKeys(pane, ["/clean-workspace lead", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Remove changed nested workspaces?"));
+		expect(screen()).toContain("nested.txt");
+		pi.tmux.sendKeys(pane, ["Escape"]);
+		await waitFor(() => expect(screen()).toContain("Workspace cleanup cancelled"));
+		expect(existsSync(workspace)).toBe(true);
+		pi.tmux.sendKeys(pane, ["/clean-workspace lead", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Remove changed nested workspaces?"));
+		pi.tmux.sendKeys(pane, ["Enter"]);
+		await waitFor(() => expect(existsSync(workspace)).toBe(false));
+		expect(readFileSync(transcript, "utf8")).toContain("Wrote nested.txt.");
+	});
+
+	it.each(["lead", "all"])(
+		"stops nested work before returning from Stop %s",
+		{ timeout: piStartsTimeout(3) },
+		async (target) => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi();
+			real = pi;
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate.", background: true } },
+				{ text: "Waiting for the lead." },
+				{ tool: "subagent_stop", args: { agent: target } },
+				{ text: "Stopped the work." },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look around." }, expectError: true },
+				{ text: "Received the Report." },
+			]);
+			pi.script("look", [{ text: "Still working.", until: join(pi.agentDir, "look.go") }]);
+			const pane = pi.start(["--", "delegate"]);
+			await pi.waitForRequests("look", 1);
+			const { childPid } = storedHost(runDirOf(pi.agentDir, "look"));
+			if (!childPid) throw new Error("The explorer has no pi process.");
+			pi.tmux.sendKeys(pane, ["Stop the work", "Enter"]);
+			const request = (await pi.waitForRequests("main", 4))[3];
+			const report = conversation(request).find(({ toolName }) => toolName === "subagent_stop");
+			expect(report?.text).toContain('Stopped "lead"');
+			expect(processAlive(childPid)).toBe(false);
+		},
+	);
+
+	it("takes over the working tree after a crash of the user's session", { timeout: piStartsTimeout(4) }, async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const pi = await startRealPi();
+		real = pi;
+		pi.tmux.newSession({ cwd: pi.cwd, command: ["sleep", "3600"], args: [] });
+		const gate = join(pi.agentDir, "look.go");
+		pi.script("main", [
+			{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate." } },
+			{ text: "Received the lead's Report." },
+		]);
+		pi.script("lead", [
+			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look around." } },
+			{ text: "The nested run finished its work." },
+		]);
+		pi.script("look", [{ text: "The answer is quartz.", until: gate }]);
+		const pane = pi.start(["--", "delegate"]);
+		await pi.waitForRequests("look", 1);
+		const sessionFile = await waitFor(async () => {
+			const path = (await pi.rows()).find((row) => row.pane === pane)?.sessionFile;
+			if (path) return path;
+			throw new Error("The user's session was not listed.");
+		});
+		const pid = Number(
+			execFileSync("tmux", ["-S", pi.tmux.socket, "display-message", "-p", "-t", `=${pane}:`, "#{pane_pid}"], {
+				encoding: "utf8",
+			}),
+		);
+		if (!(pid > 0)) throw new Error("The user's pane has no pi process.");
+		process.kill(pid, "SIGKILL");
+		const reopened = pi.start(["--session", sessionFile]);
+		await waitFor(async () =>
+			expect((await pi.rows()).find((row) => row.pane === reopened)?.sessionFile).toBe(sessionFile),
+		);
+		writeFileSync(gate, "");
+		const report = conversation((await pi.waitForRequests("main", 2))[1]);
+		expect(report.map(({ text }) => text).join("\n")).toContain("The nested run finished its work.");
+		expect(pi.requests("look")).toHaveLength(1);
+	});
 
 	it("uses the global depth of one even in a trusted project with a higher limit", async () => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);

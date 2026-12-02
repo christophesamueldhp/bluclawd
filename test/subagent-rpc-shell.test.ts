@@ -91,39 +91,45 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		pi = undefined;
 	});
 
-	it("keeps the run's extension helper through a command and ends it with the generation", async () => {
-		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, DETACHED_LINGERER].join(":"));
-		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"] });
-		pi = real;
-		const settings = join(real.agentDir, "settings.json");
-		writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
-		git(real.cwd, "init", "-q");
-		git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
-		real.script("main", [
-			{ tool: "subagent", args: { agent: "general-purpose", name: "worker", task: "Check the helper." } },
-			{ text: "Done." },
-		]);
-		real.script("worker", [
-			{ tool: "bash", args: { command: "echo first" } },
-			{ tool: "bash", args: { command: 'kill -0 "$(cat lingerer.pid)" && echo alive' } },
-			{ text: "Finished." },
-		]);
-		real.start(["--", "delegate"]);
-		const pidFile = await waitFor(() => {
-			const path = join(worktreeOf(real, "worker"), "lingerer.pid");
-			return existsSync(path) && path;
-		});
-		const pid = Number(readFileSync(pidFile, "utf8"));
-		expect(pid).toBeGreaterThan(1);
-		try {
-			const main = await real.waitForRequests("main", 2);
-			expect(toolResults(real.requests("worker")[2])).toEqual(["first\n", "alive\n"]);
-			expect(toolResults(main[1]).at(-1)).toContain("Outcome: completed");
-			expect(processAlive(pid)).toBe(false);
-		} finally {
-			if (processAlive(pid)) process.kill(pid, "SIGKILL");
-		}
-	});
+	it.each([
+		{ kind: "RPC", runsInPanes: false },
+		{ kind: "pane", runsInPanes: true },
+	])(
+		"keeps the $kind run's extension helper through a command and ends it with the generation",
+		async ({ runsInPanes }) => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, DETACHED_LINGERER].join(":"));
+			const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"], runsInPanes });
+			pi = real;
+			const settings = join(real.agentDir, "settings.json");
+			writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
+			git(real.cwd, "init", "-q");
+			git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
+			real.script("main", [
+				{ tool: "subagent", args: { agent: "general-purpose", name: "worker", task: "Check the helper." } },
+				{ text: "Done." },
+			]);
+			real.script("worker", [
+				{ tool: "bash", args: { command: "echo first" } },
+				{ tool: "bash", args: { command: 'kill -0 "$(cat lingerer.pid)" && echo alive' } },
+				{ text: "Finished." },
+			]);
+			real.start(["--", "delegate"]);
+			const pidFile = await waitFor(() => {
+				const path = join(worktreeOf(real, "worker"), "lingerer.pid");
+				return existsSync(path) && path;
+			});
+			const pid = Number(readFileSync(pidFile, "utf8"));
+			expect(pid).toBeGreaterThan(1);
+			try {
+				const main = await real.waitForRequests("main", 2);
+				expect(toolResults(real.requests("worker")[2])).toEqual(["first\n", "alive\n"]);
+				expect(toolResults(main[1]).at(-1)).toContain("Outcome: completed");
+				expect(processAlive(pid)).toBe(false);
+			} finally {
+				if (processAlive(pid)) process.kill(pid, "SIGKILL");
+			}
+		},
+	);
 
 	it.each(["Report", "Stop"])("reports process cleanup uncertainty in %s when the walk fails", async (delivery) => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, NO_PROCESS_TABLE].join(":"));

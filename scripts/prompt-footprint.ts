@@ -274,7 +274,10 @@ export async function capturePrompt(
 	const { role, extensions: paths, ...profile } = options;
 	const extensions = await loadExtensions(paths ?? (role ? RUN_EXTENSIONS : ORCHESTRATOR_EXTENSIONS));
 	return inScratch(async (scratch) => {
-		const piDefault = await firstRequest(scratch, { mode: "tui" });
+		const piDefault = await firstRequest(scratch, {
+			mode: "tui",
+			...(role ? { defaultTools: ["+grep", "+find", "+ls"] } : {}),
+		});
 		let measuredSpec: SessionSpec = { extensions, ...profile, mode: "tui" };
 		let baselineSpec: SessionSpec | undefined;
 		let runTools: string[] | undefined;

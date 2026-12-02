@@ -7,11 +7,12 @@ import { writeAtomicPrivateFile } from "./storage.ts";
 
 const SAMPLE_MS = 1000;
 const REAP_GRACE_MS = 250;
+export const PROCESS_CLEANUP_UNCERTAIN = "Process cleanup is uncertain. Some processes may still run.";
 
 type ProcessEntry = { pid: number; parent: number; group: number; start: string; zombie: boolean };
 
 function processTable(): Promise<ProcessEntry[] | undefined> {
-	return new Promise((resolve) => {
+	return new Promise<ProcessEntry[] | undefined>((resolve) => {
 		execFile(
 			"/bin/ps",
 			["-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="],
@@ -34,7 +35,7 @@ function processTable(): Promise<ProcessEntry[] | undefined> {
 				resolve(table);
 			},
 		);
-	});
+	}).catch(() => undefined);
 }
 
 const kill = (target: number) => {

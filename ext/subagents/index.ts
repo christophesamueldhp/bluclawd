@@ -47,7 +47,7 @@ import {
 	SubagentMessageBus,
 } from "./messages.ts";
 import { describeSubagentModels } from "./models.ts";
-import { NESTED_WORK_EVENT, NESTED_WORK_STATUS } from "./nested-runtime.ts";
+import { NESTED_RUN_CONTROLS, NESTED_WORK_EVENT, NESTED_WORK_STATUS } from "./nested-runtime.ts";
 import { createRunOpening } from "./opening.ts";
 import { createPanel, formatRunElapsed, SUBAGENT_PANEL_WIDGET } from "./panel.ts";
 import { createParentScope, type ParentInboxItem } from "./parent-scope.ts";
@@ -376,6 +376,25 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			tools: () => (latestLoadout ? orchestratorTools(latestLoadout) : []),
 			registeredTools: () => latestLoadout?.registered.map((tool) => tool.name) ?? [],
 			ensureQueue: () => slots.ensure(),
+			roleInherited: (role) => {
+				const ctx = parentScope.context();
+				if (!ctx) return;
+				const entryType = "subagent-role-inheritance-notice";
+				const noticeKey = `${ctx.sessionManager.getSessionId()}:${role}`;
+				if (
+					ctx.sessionManager
+						.getEntries()
+						.some(
+							(entry) => entry.type === "custom" && entry.customType === entryType && entry.data === noticeKey,
+						)
+				)
+					return;
+				pi.appendEntry(entryType, noticeKey);
+				ctx.ui.notify(
+					`${role} names no tools, so it now has every tool its orchestrator has; add tools: to narrow it`,
+					"warning",
+				);
+			},
 			maxDepth: () => maxDepth,
 			runPolicy: options.runPolicy,
 		});
@@ -658,7 +677,9 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		const registerOrchestratorTool: typeof pi.registerTool = (tool) => {
-			if (options.runPolicy ? tool.name === DELEGATE_TOOL : !launchedBy) pi.registerTool(tool);
+			if (options.runPolicy ? [DELEGATE_TOOL, ...NESTED_RUN_CONTROLS].includes(tool.name) : !launchedBy) {
+				pi.registerTool(tool);
+			}
 		};
 		registerOrchestratorTool({
 			name: SUBAGENT_MESSAGE_TOOL,
@@ -777,7 +798,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			exposure: "model-only",
 			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 			description:
-				'Stop a subagent by name or run ID, every member of a batch or chain by its ID (batch_… or chain_…), or every one with "all". Stop cancels queued or ongoing work and reports if process cleanup is uncertain. Its session, Reports and files are kept. Only subagent_resume continues it.',
+				'Stop a subagent by name or run ID, every member of a batch or chain by its ID (batch_… or chain_…), or every one with "all". Stop cancels queued and running work, including nested runs, and reports if process cleanup is uncertain. Their sessions, Reports and files are kept. Only subagent_resume continues a stopped run.',
 			parameters: Type.Object(
 				{ agent: Type.String({ description: 'A subagent name or run ID, a batch or chain ID, or "all".' }) },
 				{ additionalProperties: false },
