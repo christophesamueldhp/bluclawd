@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { textOf } from "./results.ts";
 import type { RpcHostSpec, RpcHostState } from "./rpc-host.ts";
@@ -23,7 +24,7 @@ export const promptsFirst = (spec: Pick<RpcHostSpec, "prompt">): boolean => spec
 export type GenerationRecord = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle">;
 
 export interface PiLink {
-	give(text: string): Promise<true | { refused?: string }>;
+	give(text: string, images?: ImageContent[]): Promise<true | { refused?: string }>;
 	quiet(): Promise<boolean>;
 	availableModels(): Promise<{ provider: string; id: string }[]>;
 }
@@ -48,7 +49,7 @@ export interface GenerationWork {
 
 export function startGeneration(options: {
 	runDir: string;
-	spec: Pick<RpcHostSpec, "generation" | "prompt" | "model" | "sessionFile">;
+	spec: Pick<RpcHostSpec, "generation" | "prompt" | "promptImages" | "model" | "sessionFile">;
 	link: PiLink;
 	save: (record: GenerationRecord) => void;
 	ended: (outcome: PiSettlement | undefined) => void;
@@ -142,7 +143,7 @@ export function startGeneration(options: {
 			});
 		}
 		if (promptsFirst(spec)) {
-			const prompted = await link.give(spec.prompt);
+			const prompted = await link.give(spec.prompt, spec.promptImages);
 			if (prompted !== true) return end({ status: "failed", error: prompted.refused ?? "its task was refused" });
 		}
 		if (done || stopped) return;

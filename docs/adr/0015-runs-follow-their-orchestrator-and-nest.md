@@ -1,10 +1,8 @@
 # Runs follow their orchestrator's sandbox, nest three deep, and may fork its conversation
 
-Revises ADR-0003 (one level of delegation, no quotas), ADR-0013 (a run loads a fixed list of extensions), ADR-0010 (a run never copies the parent conversation; a role that names no tools only reads) and the parts of ADR-0011 and ADR-0014 that give every run a contained shell whatever its orchestrator's sandbox. Decided 2026-11-25 in an audit with the user, after comparing Codex, Claude Code and Gemini CLI (`docs/research/subagent-best-practice.md`, `docs/research/subagent-confinement-and-context.md`). Not yet implemented.
+Revises ADR-0003 (one level of delegation, no quotas), ADR-0013 (a run loads a fixed list of extensions), ADR-0010 (a run never copies the parent conversation; a role that names no tools only reads) and the parts of ADR-0011 and ADR-0014 that give every run a contained shell whatever its orchestrator's sandbox. Decided 2026-11-25 in an audit with the user, after comparing Codex, Claude Code and Gemini CLI (`docs/research/subagent-best-practice.md`, `docs/research/subagent-confinement-and-context.md`).
 
 The user chose to follow Claude Code: a run is confined exactly as far as its orchestrator is. bluclawd was stricter than all three agents compared, which confine a subagent only through its parent. That strictness cost runs every host resource their orchestrator could use, and the user preferred one switch for the whole tree.
-
-[ADR-0016](0016-the-sandbox-confines-file-tools.md) governs run confinement until spec 3 implements this decision.
 
 ## Decisions
 

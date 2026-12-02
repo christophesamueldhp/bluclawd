@@ -2,6 +2,7 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
@@ -110,6 +111,12 @@ export interface RpcLaunch {
 	tools: string[];
 	extensions?: readonly string[];
 	task: string;
+	fork?: {
+		context: string;
+		images?: ImageContent[];
+		systemPrompt: string;
+		full?: { source: string; version: string };
+	};
 	cwd: string;
 	runDir: string;
 	agentDir: string;
@@ -127,6 +134,7 @@ export interface RpcLaunch {
 
 export interface RunDefinition extends AgentDefinition {
 	depth?: number;
+	forkedThrough?: string;
 	rootOrchestrator?: RunPolicy["rootOrchestrator"];
 	tools: string[];
 	deny: RpcDenyRules[];
@@ -334,7 +342,7 @@ export const REPORT_INSTRUCTIONS = [
 ].join("\n");
 
 export function runInstructions(
-	definition: Pick<RunDefinition, "instructions" | "sandbox">,
+	definition: Pick<RunDefinition, "instructions" | "sandbox"> & Partial<Pick<RunDefinition, "source">>,
 	tools: readonly string[],
 	workspace: IsolatedWorkspace | undefined,
 ): string {
@@ -346,6 +354,7 @@ export function runInstructions(
 					tools.some((tool) => WORKTREE_TOOLS.includes(tool)),
 					tools.includes("bash"),
 					definition.sandbox?.state?.kind !== "off",
+					definition.source !== "fork",
 				)}`
 			: "") +
 		REPORT_INSTRUCTIONS
@@ -454,17 +463,23 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 		: "";
 	writeFileSync(instructions, runInstructions(launch.definition, launch.tools, launch.workspace) + resumable);
 	openRunInbox(launch.runDir, record.generation);
+	const task = runTaskText(launch.task, launch.sessionFile !== undefined);
+	const fork = launch.fork;
 	const spec: RpcHostSpec = {
 		args: rpcArgs(launch, instructions, runDefinitionPath(launch.runDir, record.generation)),
 		...(orchestrates ? { orchestrates: true } : {}),
 		...(owner ? { owner } : {}),
 		cwd: launch.cwd,
 		agentDir: launch.agentDir,
+		...(fork
+			? { fork: { systemPrompt: fork.systemPrompt, ...(fork.full && { full: { ...fork.full, task } }) } }
+			: {}),
+		...(fork?.images ? { promptImages: fork.images } : {}),
 		prompt: launch.typed
 			? TASK_TYPED_IN_PANE
 			: launch.taskFrom === "user"
 				? rpcRunMessageText({ kind: "user" }, record, launch.task)
-				: runTaskText(launch.task, launch.sessionFile !== undefined),
+				: (fork?.context ?? "") + task,
 		model: { provider: launch.provider, id: launch.modelId, thinkingLevel: launch.thinkingLevel },
 		generation: record.generation,
 		...(launch.sessionFile ? { sessionFile: launch.sessionFile } : {}),
@@ -667,7 +682,9 @@ export async function executeRpcRun(
 	}
 	relay();
 	const entries = state?.sessionFile ? sessionFileEntries(state.sessionFile) : undefined;
-	const usage = entries && sessionUsage(entries);
+	const forkedThrough = launch.definition.forkedThrough;
+	const copiedThrough = forkedThrough ? entries?.findIndex((entry) => entry.id === forkedThrough) : undefined;
+	const usage = entries && sessionUsage(entries.slice((copiedThrough ?? -1) + 1));
 	if (usage) {
 		controller.updateUsage(usage);
 		deps.usage(state?.sessionId ?? record.runId, usage);

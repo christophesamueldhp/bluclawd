@@ -26,7 +26,8 @@ export function parseSubagentModelSpec(value: string): SubagentModelSpec | undef
 	return MODEL_SPEC_RE.test(trimmed) ? (trimmed as `${string}/${string}`) : undefined;
 }
 
-export type AgentDefinitionSource = "bundled" | "user" | "project" | "inline";
+export type AgentDefinitionSource = "bundled" | "user" | "project" | "inline" | "fork";
+export const FORK_NAME = "fork";
 
 export interface AgentDefinition {
 	readonly name: string;
@@ -508,6 +509,15 @@ export function createInlineAgentDefinition(role: InlineAgentRole): ResolveAgent
 		return { ok: false, error: `Inline role "${fields.value.name}" must have non-empty instructions` };
 	}
 	return { ok: true, definition: deepFreezeDefinition({ ...fields.value, instructions, source: "inline" }) };
+}
+
+export function createForkDefinition(tools?: string[], disallowedTools?: string[]): ResolveAgentDefinitionResult {
+	const fields = validateRoleFields(
+		{ name: FORK_NAME, description: "Continues from its orchestrator's conversation.", tools, disallowedTools },
+		"for a forked run",
+	);
+	if (!fields.ok) return fields;
+	return { ok: true, definition: { ...fields.value, source: "fork", instructions: "" } };
 }
 
 export function resolveAgentDefinition(

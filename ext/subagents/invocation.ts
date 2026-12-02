@@ -3,25 +3,29 @@ import { type Static, Type } from "typebox";
 import { SUBAGENT_THINKING_LEVELS } from "./definitions.ts";
 
 const RUN_PARAMETERS = Type.Object({
-	agent: Type.Union([
-		Type.String({
-			description: "Saved subagent role name (for example 'explorer' or 'reviewer').",
-		}),
-		Type.Object(
-			{
-				name: Type.String({ description: "Run-local role name; never saved." }),
-				description: Type.String({ description: "One-line purpose of this role." }),
-				instructions: Type.String({ description: "System instructions for the child." }),
-				tools: Type.Optional(Type.Array(Type.String())),
-				disallowedTools: Type.Optional(
-					Type.Array(Type.String(), { description: "Tools to remove from this role." }),
-				),
-				model: Type.Optional(Type.String({ description: '"inherit" or "provider/model".' })),
-				thinkingLevel: Type.Optional(Type.String({ description: "Default thinking level for this role." })),
-			},
-			{ additionalProperties: false, description: "Inline role used only for this run." },
-		),
-	]),
+	agent: Type.Optional(
+		Type.Union([
+			Type.String({
+				description: "Saved subagent role name (for example 'explorer' or 'reviewer').",
+			}),
+			Type.Object(
+				{
+					name: Type.String({ description: "Run-local role name; never saved." }),
+					description: Type.String({ description: "One-line purpose of this role." }),
+					instructions: Type.String({ description: "System instructions for the child." }),
+					tools: Type.Optional(Type.Array(Type.String())),
+					disallowedTools: Type.Optional(
+						Type.Array(Type.String(), { description: "Tools to remove from this role." }),
+					),
+					model: Type.Optional(Type.String({ description: '"inherit" or "provider/model".' })),
+					thinkingLevel: Type.Optional(Type.String({ description: "Default thinking level for this role." })),
+				},
+				{ additionalProperties: false, description: "Inline role used only for this run." },
+			),
+		]),
+	),
+	tools: Type.Optional(Type.Array(Type.String(), { description: "Tools a forked run can use, drawn from yours." })),
+	disallowedTools: Type.Optional(Type.Array(Type.String(), { description: "Tools to remove from a forked run." })),
 	name: Type.Optional(
 		Type.String({
 			description:
@@ -62,12 +66,11 @@ const RUN_PARAMETERS = Type.Object({
 	),
 });
 
-const TASK_ENTRY_KEYS = ["agent", "task", "name", "cwd", "model", "thinkingLevel"] as const;
+const TASK_ENTRY_KEYS = ["agent", "task", "name", "cwd", "model", "thinkingLevel", "tools", "disallowedTools"] as const;
 const run = RUN_PARAMETERS.properties;
 
 export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 	...run,
-	agent: Type.Optional(run.agent),
 	task: Type.Optional(run.task),
 	tasks: Type.Optional(
 		Type.Array(
@@ -79,13 +82,15 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 					cwd: run.cwd,
 					model: run.model,
 					thinkingLevel: run.thinkingLevel,
+					tools: run.tools,
+					disallowedTools: run.disallowedTools,
 				},
 				{ additionalProperties: false },
 			),
 			{
 				minItems: 1,
 				description:
-					"Independent assignments to run side by side, in place of agent and task: each entry is a subagent of its own, with its own role, task, name, cwd, model and thinking level. The call waits for every one (unless background) and returns one combined report.",
+					"Independent assignments to run side by side, in place of agent and task. Each entry can name a role or fork your conversation. The call waits for every one (unless background) and returns one combined report.",
 			},
 		),
 	),
@@ -93,7 +98,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 		Type.Array(
 			Type.Object(
 				{
-					agent: Type.Optional(run.agent),
+					agent: run.agent,
 					resume: Type.Optional(
 						Type.String({
 							description:
@@ -121,7 +126,7 @@ export type LaunchParams = Static<typeof RUN_PARAMETERS>;
 export type SubagentCallParams = Static<typeof SUBAGENT_TOOL_PARAMETERS>;
 
 export type ChainStep =
-	| { readonly run: LaunchParams }
+	| { readonly run: LaunchParams & { agent: NonNullable<LaunchParams["agent"]> } }
 	| { readonly resume: number; readonly task: string; readonly model?: string; readonly thinkingLevel?: string };
 
 export type SubagentInvocation =
@@ -140,9 +145,8 @@ export function subagentInvocation(params: SubagentCallParams): SubagentInvocati
 	}
 	const shape = tasks !== undefined ? "tasks" : chain !== undefined ? "chain" : undefined;
 	if (shape === undefined) {
-		if (call.agent === undefined) return { ok: false, error: "Missing required parameter: agent" };
 		if (call.task === undefined) return { ok: false, error: "Missing required parameter: task" };
-		return { ok: true, run: { ...call, agent: call.agent, task: call.task } };
+		return { ok: true, run: { ...call, task: call.task } };
 	}
 	const conflicting = TASK_ENTRY_KEYS.filter((key) => call[key] !== undefined).map((key) => `\`${key}\``);
 	if (conflicting.length > 0) {
@@ -159,7 +163,10 @@ export function subagentInvocation(params: SubagentCallParams): SubagentInvocati
 	for (const [i, { resume, ...step }] of (chain ?? []).entries()) {
 		if (resume === undefined) {
 			if (step.agent === undefined) {
-				return { ok: false, error: `chain[${i}]: give a step either \`agent\` or \`resume\`.` };
+				return {
+					ok: false,
+					error: `chain[${i}]: give a step either \`agent\` or \`resume\`. A chain step cannot fork.`,
+				};
 			}
 			steps.push({ run: { ...step, agent: step.agent, agentScope, background } });
 			continue;

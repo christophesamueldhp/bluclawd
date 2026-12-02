@@ -162,7 +162,7 @@ export async function admitBatch(
 ): Promise<{ ok: true; handles: AdmittedSubagentHandle[] } | { ok: false; error: string }> {
 	const label = (i: number) => {
 		const { agent, name } = entries[i];
-		return `tasks[${i}] (${JSON.stringify(name?.trim() || (typeof agent === "string" ? agent : agent.name))})`;
+		return `tasks[${i}] (${JSON.stringify(name?.trim() || (typeof agent === "string" ? agent : (agent?.name ?? "fork")))})`;
 	};
 	const faults: { i: number; error: string }[] = [];
 	entries.forEach(({ name }, i) => {

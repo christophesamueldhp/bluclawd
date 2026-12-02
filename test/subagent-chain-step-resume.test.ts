@@ -114,6 +114,7 @@ async function settledUnchangedChain(stopAtSecond = false) {
 		model: faux.getModel("faux-main"),
 		modelRegistry: new ModelRegistry(runtime),
 		isProjectTrusted: () => false,
+		getSystemPrompt: () => "",
 		sessionManager,
 	};
 	const chains: ChainDeps = {

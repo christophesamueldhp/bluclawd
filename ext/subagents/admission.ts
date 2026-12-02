@@ -10,8 +10,10 @@ import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
 import {
+	createForkDefinition,
 	createInlineAgentDefinition,
 	discoverAgentDefinitions,
+	FORK_NAME,
 	isSubagentThinkingLevel,
 	parseSubagentModelSpec,
 	resolveAgentDefinition,
@@ -20,6 +22,7 @@ import {
 } from "./definitions.ts";
 import { sanitizeDiagnosticText } from "./diagnostics.ts";
 import type { RunDirectory } from "./directory.ts";
+import { captureFork, type ForkSource } from "./forks.ts";
 import {
 	admitGeneration,
 	generationDefinition,
@@ -76,7 +79,7 @@ import {
 	type SubagentRunRecord,
 	type SubagentRunScheduler,
 } from "./runs.ts";
-import { chainPlanPath, ensureRunStorageDir, readChainPlan } from "./storage.ts";
+import { chainPlanPath, ensureRunStorageDir, readChainPlan, writeAtomicPrivateFile } from "./storage.ts";
 import { legacyRunRefusal, type RunLaunch } from "./tmux-runs.ts";
 
 export const MAX_TASK_INPUT_BYTES = 32 * 1024;
@@ -118,9 +121,9 @@ export type Refusal = Extract<AdmissionResult, { ok: false }>;
 
 export type AdmissionContext = Pick<
 	ExtensionContext,
-	"cwd" | "mode" | "model" | "modelRegistry" | "isProjectTrusted"
+	"cwd" | "mode" | "model" | "modelRegistry" | "isProjectTrusted" | "getSystemPrompt"
 > & {
-	sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId" | "getLeafId" | "getBranch">;
+	sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId" | "getLeafId"> & ForkSource;
 };
 
 export interface RunAdmissionDeps {
@@ -193,6 +196,7 @@ interface LaunchEntry extends Entry {
 	requestedName: string | undefined;
 	parentSessionId: string;
 	originEntryId: string | undefined;
+	fork?: ReturnType<typeof captureFork>;
 }
 
 interface ResumeEntry extends Entry {
@@ -462,21 +466,24 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!read.ok) return refuse(read.error);
 		const deny = orchestrator ? [...read.deny, ...worktreeDenyRules(orchestrator)] : read.deny;
 
+		const agent = entry.kind === "launch" ? entry.launch.params.agent : undefined;
 		const role =
 			entry.kind === "resume"
 				? { ok: true as const, definition: entry.admitted }
-				: typeof entry.launch.params.agent !== "string"
-					? createInlineAgentDefinition(entry.launch.params.agent)
-					: resolveAgentDefinition(
-							discoverAgentDefinitions({
-								cwd,
-								root: workspace.root,
-								agentDir,
-								projectTrusted: workspace.trusted,
-								scope: entry.launch.params.agentScope,
-							}),
-							entry.agentName,
-						);
+				: agent === undefined
+					? createForkDefinition(entry.launch.params.tools, entry.launch.params.disallowedTools)
+					: typeof agent !== "string"
+						? createInlineAgentDefinition(agent)
+						: resolveAgentDefinition(
+								discoverAgentDefinitions({
+									cwd,
+									root: workspace.root,
+									agentDir,
+									projectTrusted: workspace.trusted,
+									scope: entry.launch.params.agentScope,
+								}),
+								entry.agentName,
+							);
 		if (!role.ok) return refuse(role.error);
 		const { definition } = role;
 		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools()).filter(
@@ -743,6 +750,24 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			const runId = entry.launch.runId ?? createRunId();
 			const storageBeforeListing = ensureRunStorageDir(agentDir, entry.parentSessionId, runId);
 			if (!storageBeforeListing.ok) return cannot(`storage is unavailable (${storageBeforeListing.error}).`);
+			const { runDir } = storageBeforeListing;
+			const fork = entry.fork;
+			let forkLaunch: RpcLaunch["fork"];
+			if (fork) {
+				try {
+					const systemPrompt = join(runDir, "fork-system-prompt.md");
+					writeAtomicPrivateFile(systemPrompt, fork.systemPrompt);
+					forkLaunch = { context: fork.context, images: fork.images, systemPrompt };
+					const full = fork.full;
+					if (full) {
+						const source = join(runDir, "fork-source", "snapshot.jsonl");
+						writeAtomicPrivateFile(source, full.snapshot);
+						forkLaunch.full = { source, version: full.version };
+					}
+				} catch (error) {
+					return cannot(`storage is unavailable (${String(error)}).`);
+				}
+			}
 			const childTrusted = workspace.trusted(target);
 			let isolated: IsolatedWorkspace | undefined;
 			let runCwd = target;
@@ -779,6 +804,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			};
 			const held: RunDefinition = {
 				...definition,
+				...(fork?.full?.lastCopiedEntry ? { forkedThrough: fork.full.lastCopiedEntry } : {}),
 				depth,
 				rootOrchestrator,
 				tools,
@@ -832,6 +858,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 							name,
 							...admitted,
 							task: params.task,
+							...(forkLaunch ? { fork: forkLaunch } : {}),
 							...(!readOnly && typeof shared === "object" ? { worktreeMade: true } : {}),
 							...(entry.launch.keepWorktree ? { keepWorktree: true } : {}),
 							...pane,
@@ -841,7 +868,8 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				},
 			});
 			if (!admitRes.ok) return refuseIsolated(admitRes.error);
-			if (definition.source !== "bundled" && definition.tools === undefined) deps.roleInherited?.(definition.name);
+			if (!fork && definition.source !== "bundled" && definition.tools === undefined)
+				deps.roleInherited?.(definition.name);
 			return { ok: true, handle: admitRes.handle };
 		};
 		return { checked: { cwd, root: workspace.root, writes }, admit: admitWithoutAwaiting };
@@ -854,15 +882,27 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			if (!dispatched) return reject("Subagent runtime is not initialized for this session.");
 			const parentSessionId = ctx.sessionManager.getSessionId();
 			const originEntryId = request.origin ?? ctx.sessionManager.getLeafId() ?? undefined;
-			const inlineRole = typeof params.agent === "string" ? undefined : params.agent;
-			const agentName = (typeof params.agent === "string" ? params.agent : params.agent.name).trim();
-
-			if (!agentName && !inlineRole) return reject("Missing required parameter: agent");
+			const { agent } = params;
+			const agentName = (typeof agent === "string" ? agent : (agent?.name ?? FORK_NAME)).trim();
+			if (typeof agent === "string" && !agentName) return reject("Missing required parameter: agent");
 			const invalidTask = invalidTaskText(params.task);
 			if (invalidTask) return reject(invalidTask);
 			const requestedName = params.name?.trim();
 			const invalidName = requestedName === undefined ? undefined : invalidRunName(requestedName);
 			if (invalidName) return reject(invalidName);
+			let fork: LaunchEntry["fork"];
+			if (agent === undefined) {
+				if (deps.runPolicy?.()?.forked) return reject("A forked run cannot launch another fork.");
+				if (request.group && "chain" in request.group) return reject("A chain step cannot fork.");
+				if (params.model !== undefined || params.thinkingLevel !== undefined || "thinking" in params) {
+					return reject("A forked run inherits its model and thinking level. Omit model and thinkingLevel.");
+				}
+				fork = captureFork(ctx.sessionManager, ctx.model?.provider, ctx.getSystemPrompt());
+			} else if (params.tools !== undefined || params.disallowedTools !== undefined) {
+				return reject(
+					"Set tools and disallowedTools inside an inline role, or omit agent to narrow a fork's tools.",
+				);
+			}
 
 			const passed = await checkOnRpc(
 				{
@@ -880,6 +920,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					requestedName,
 					parentSessionId,
 					originEntryId,
+					fork,
 				},
 				ctx,
 			);
