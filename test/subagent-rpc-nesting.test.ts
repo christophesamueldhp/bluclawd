@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runPaneSession } from "../daemon/run-queue.ts";
 import { conversation, FAUX, hasTmux, type RealPi, startRealPi, toolNames } from "./helpers/real-pi.ts";
-import { definitionOf, runDirOf } from "./helpers/run-files.ts";
+import { definitionOf, runDirOf, runNamed } from "./helpers/run-files.ts";
 import { nothingWithin, piStartsTimeout } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -72,6 +73,8 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			pi.script("look", [{ text: "The answer is quartz.", until: gate }]);
 			pi.start(["--", "delegate"]);
 			await pi.waitForRequests("look", 1);
+			const lookPane = runPaneSession(runNamed(pi.agentDir, "look").record.runId, 0);
+			expect(pi.tmux.hasSession(lookPane)).toBe(kind === "pane");
 			const [fixer] = await pi.waitForRequests("fixer", 2);
 			expect(toolNames(fixer)).toContain("subagent");
 
@@ -85,6 +88,43 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 				({ role }) => role === "toolResult",
 			);
 			expect(rootReport?.text).toContain("The explorer found quartz. I'll use it.");
+			expect(rootReport?.text).toMatch(/Run usage: \d+ tokens\nSubtree usage: \d+ tokens across 1 run\b/);
+		},
+	);
+
+	it(
+		"uses the root session's pane setting even when the immediate orchestrator is on RPC",
+		{
+			timeout: piStartsTimeout(3),
+		},
+		async () => {
+			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+			const pi = await startRealPi();
+			real = pi;
+			const delegate = join(pi.agentDir, "delegate.go");
+			const finish = join(pi.agentDir, "finish.go");
+			pi.script("main", [
+				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate to an explorer." } },
+				{ text: "done" },
+			]);
+			pi.script("lead", [
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look." }, until: delegate },
+				{ text: "delegated" },
+			]);
+			pi.script("look", [{ text: "Looked.", until: finish }]);
+			pi.start(["--", "delegate"]);
+			await pi.waitForRequests("lead", 1);
+			expect(pi.tmux.hasSession(runPaneSession(runNamed(pi.agentDir, "lead").record.runId, 0))).toBe(false);
+			const settings = join(pi.agentDir, "settings.json");
+			writeFileSync(
+				settings,
+				JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), subagents: { panes: true } }),
+			);
+			writeFileSync(delegate, "");
+			await pi.waitForRequests("look", 1);
+			expect(pi.tmux.hasSession(runPaneSession(runNamed(pi.agentDir, "look").record.runId, 0))).toBe(true);
+			writeFileSync(finish, "");
+			await pi.waitForRequests("main", 2);
 		},
 	);
 

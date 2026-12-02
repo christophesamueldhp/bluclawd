@@ -47,6 +47,16 @@ const readState = (runDir: string) => readJson(statePath(runDir)) as RpcHostStat
 const readSpec = (runDir: string) => readJson(specPath(runDir)) as RpcHostSpec | undefined;
 const readChild = (runDir: string) => readJson(childPath(runDir)) as PaneChildState | undefined;
 
+export function readRunHost(
+	runDir: string,
+	generation: number,
+	pane: boolean,
+): (RpcHostState & PaneChildState) | undefined {
+	const state = readState(runDir);
+	if (state?.generation !== generation) return undefined;
+	return pane && !state.exit ? { ...state, ...readChild(runDir) } : state;
+}
+
 function claimedHost(runDir: string, generation: number): number | undefined {
 	try {
 		const pid = Number(readFileSync(claimPath(runDir, generation), "utf8"));
