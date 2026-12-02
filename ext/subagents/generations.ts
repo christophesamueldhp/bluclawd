@@ -17,7 +17,12 @@ import {
 import { inParentScope, type ParentScope, type ParentScopeChecks, type ScopedRun } from "./parent-scope.ts";
 import { buildSubagentResultEnvelope, MAX_PARENT_REPORT_BYTES, type SubagentResultDetails } from "./results.ts";
 import { executeRpcRun, type RunSlots } from "./rpc-runs.ts";
-import { NETWORK_ACCESS, type RunApprovalAnswer, type RunApprovalRequest } from "./run-approvals.ts";
+import {
+	NETWORK_ACCESS,
+	type RelayRunQuestion,
+	type RunApprovalRequest,
+	type RunQuestionAnswer,
+} from "./run-approvals.ts";
 import { generationReport } from "./run-evidence.ts";
 import { userInstructionNote } from "./run-intervention.ts";
 import { postToRun, whenGiven } from "./run-mailbox.ts";
@@ -55,6 +60,7 @@ export interface GenerationDeps {
 	send: (pane: string, message: SessionMessage) => Promise<void>;
 	handOff: AbortSignal;
 	slots: RunSlots;
+	relayQuestion?: RelayRunQuestion;
 }
 
 const noticeOf = (
@@ -81,25 +87,48 @@ export function createGenerations(deps: GenerationDeps) {
 
 	const allowed = new Set<string>();
 	let lastDialogSettled: Promise<unknown> = Promise.resolve();
-	const approve = (runId: string, request: RunApprovalRequest, signal: AbortSignal): Promise<RunApprovalAnswer> => {
-		const answer = lastDialogSettled.then(async (): Promise<RunApprovalAnswer> => {
-			const record = scheduler.getRun(runId);
-			if (!record || signal.aborted || !deps.scope.inScope(record)) return "blocked";
+	const approve = async (
+		runId: string,
+		request: RunApprovalRequest,
+		signal: AbortSignal,
+	): Promise<RunQuestionAnswer> => {
+		const record = scheduler.getRun(runId);
+		if (!record || signal.aborted || !deps.scope.inScope(record)) return "blocked";
+		const path = [...(request.path ?? []), record.name ?? record.runId];
+		if (deps.relayQuestion) {
+			const relayed = await deps.relayQuestion({ ...request, path }, signal);
+			return signal.aborted || !deps.scope.inScope(record) ? "blocked" : relayed;
+		}
+		const answer = lastDialogSettled.then(async (): Promise<RunQuestionAnswer> => {
+			if (signal.aborted || !deps.scope.inScope(record)) return "blocked";
+			const ctx = deps.scope.context();
+			const runPath = [...path, "you"].join(" ← ");
+			if (request.kind === "selection") {
+				if (!ctx?.hasUI) return "blocked";
+				const value = await ctx.ui.select(`Subagent ${runPath}\n${request.title}`, request.options, { signal });
+				if (
+					signal.aborted ||
+					!deps.scope.inScope(record) ||
+					value === undefined ||
+					!request.options.includes(value)
+				)
+					return "blocked";
+				return { value };
+			}
 			const key = JSON.stringify([record.parentSessionId, record.sessionEpoch, request.action, request.target]);
 			if (allowed.has(key)) return "allow";
 			const alreadyAllowedForSession = request.action === NETWORK_ACCESS && hostAllowed(request.target);
 			if (alreadyAllowedForSession) return "allow";
-			const ctx = deps.scope.context();
 			if (!ctx?.hasUI) return "blocked";
 			const yes = await ctx.ui.confirm(
-				`Subagent ${formatRunLabel(record)}, generation ${record.generation}, asks for approval`,
-				`${request.action} ${request.target}\n\nYes holds for every run of this session that asks the same.`,
+				path.length === 1
+					? `Subagent ${formatRunLabel(record)}, generation ${record.generation}, asks for approval`
+					: `Subagent ${runPath} asks for approval`,
+				`${request.action} ${request.target}\n\nYes holds for every run in this session's tree that asks the same.`,
 				{ signal },
 			);
-			if (signal.aborted) return "blocked";
+			if (signal.aborted || !deps.scope.inScope(record)) return "blocked";
 			if (yes) allowed.add(key);
-			const leftScope = !deps.scope.inScope(record);
-			if (leftScope) return "blocked";
 			return yes ? "allow" : "deny";
 		});
 		lastDialogSettled = answer.catch(() => {});
