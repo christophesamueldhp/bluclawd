@@ -14,6 +14,8 @@ Decided 2026-11-10; the spec is GitHub issue #268, settled by comparing bluclawd
 
 - A Silent pane keeps its row across daemon restarts while tmux still has the pane. The daemon leaves its wake-ups for that pi to fire when it beats again. The daemon also leaves wake-ups to a held-up pi outside tmux.
 - The daemon counts a session's pi as gone when its process no longer runs (decided in #280), not by its heartbeat. A pi outside tmux never registers one. The pi hands over its pid with its start time, which `ps` gives both sides, so a later process with the same pid, as after a restart of the Mac, is not taken for it. A Silent pane's pi, or a held-up pi outside tmux, still runs, so the daemon leaves its wake-ups to it.
+- A failed or timed-out process check leaves the wake-ups with their pi and uses none of the reopen attempts. The daemon refuses a start while the wake-ups' holder is alive, even after its heartbeat lapses.
+- After three failed reopens, the daemon records the session file and the reason in `wakeups.log` and stops reopening it. The daemon keeps the held wake-ups across restarts. They fire when the session next opens.
 - A Delete cancels wake-ups the session log cannot record, so a later `/resume` of the session file must not revive them. The daemon leaves word of each one it cancelled in the server dir (decided in #281), whether its pi crashed earlier or agent view's Delete killed it just now. Neither the daemon nor a pi reopening the session takes those wake-ups; the pi records them cancelled in the log.
 - A session's pi that ran outside tmux comes back in agent view's tmux when the daemon reopens it.
 - No wake-up is dropped for being late; it fires once, saying when it was due.
