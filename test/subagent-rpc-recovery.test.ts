@@ -1,12 +1,30 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { piPackageRoot } from "../daemon/orchestrator-client.ts";
 import { relayedRunOutbox } from "../ext/subagents/run-mailbox.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
-import { conversation, FAUX, type FauxRequest, hasTmux, type RealPi, startRealPi } from "./helpers/real-pi.ts";
-import { hostedGenerations, hostState, reportOf, runDirOf, runNamed, storedHost } from "./helpers/run-files.ts";
+import {
+	conversation,
+	FAUX,
+	type FauxRequest,
+	fixturePiCli,
+	hasTmux,
+	PI_CLI,
+	type RealPi,
+	startRealPi,
+} from "./helpers/real-pi.ts";
+import {
+	definitionOf,
+	hostedGenerations,
+	hostState,
+	reportOf,
+	runDirOf,
+	runNamed,
+	storedHost,
+} from "./helpers/run-files.ts";
 import { piStartsTimeout, whicheverStarted } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -19,9 +37,9 @@ function addSettings(real: RealPi, added: Record<string, unknown>): void {
 	writeFileSync(path, JSON.stringify({ ...readJson(path), ...added }));
 }
 
-const batch = (...names: string[]) => ({
+const batch = (names: string[], agent: string | typeof writer = "explorer") => ({
 	tool: "subagent",
-	args: { tasks: names.map((name) => ({ agent: "explorer", name, task: `Look, ${name}.` })), background: true },
+	args: { tasks: names.map((name) => ({ agent, name, task: `Look, ${name}.` })), background: true },
 });
 
 const countHolding = (request: FauxRequest, text: string) =>
@@ -222,13 +240,14 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		4 * readinessMs,
 	);
 
-	async function crashWithQueuedMember(real: RealPi) {
+	async function crashWithQueuedMember(real: RealPi, cli?: string, agent?: typeof writer) {
 		addSettings(real, { subagents: { panes: false, maxActive: 1 } });
 		const names = ["first", "second"];
 		const gate = (name: string) => join(real.cwd, `${name}.go`);
-		real.script("main", [batch(...names), { text: "waiting" }, { text: "noted" }, { text: "noted again" }]);
+		const launchBatch = batch(names, agent);
+		real.script("main", [launchBatch, { text: "waiting" }, { text: "noted" }, { text: "noted again" }]);
 		for (const name of names) real.script(name, [{ text: `${name} done.`, until: gate(name) }]);
-		const pane = real.start(["--", "delegate"]);
+		const pane = real.start(["--", "delegate"], cli);
 		const [working] = await waitFor(() => {
 			const started = whicheverStarted(real, names);
 			expect(started).toHaveLength(1);
@@ -245,8 +264,49 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		await sleep(3000);
 		expect(real.requests(queued)).toHaveLength(0);
 		expect(hostState(runDirOf(real.agentDir, queued))).toBeUndefined();
-		return { sessionFile, working, queued };
+		return { sessionFile, working, queued, launchBatch };
 	}
+
+	it(
+		"fails a queued generation whose pi is gone and resumes it with the current pi",
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			repository(real.cwd);
+			const oldRoot = join(dirname(real.cwd), "old-pi");
+			const cli = fixturePiCli(oldRoot, "1.5.2");
+			const recordedRoot = piPackageRoot(cli);
+			const { sessionFile, queued, launchBatch } = await crashWithQueuedMember(real, cli, writer);
+			const runDir = runDirOf(real.agentDir, queued);
+			const originalCwd = recordOf(real, queued).cwd;
+			renameSync(oldRoot, `${oldRoot}-removed`);
+			const pane = real.start(["--session", sessionFile]);
+			await waitFor(() =>
+				expect(recordOf(real, queued)).toMatchObject({
+					status: "failed",
+					errorMessage: expect.stringContaining("pi 1.5.2 is gone"),
+				}),
+			);
+			expect(real.requests(queued)).toHaveLength(0);
+			expect(definitionOf(runDir).pi).toEqual({ root: recordedRoot, version: "1.5.2" });
+
+			await real.waitForRequests("main", 3);
+			real.script("main", [
+				launchBatch,
+				{ text: "waiting" },
+				{ text: "noted" },
+				{ tool: "subagent_resume", args: { agent: queued, task: "Resume with the current pi." } },
+				{ text: "waiting" },
+				{ text: "noted again" },
+			]);
+			real.tmux.sendKeys(pane, ["Resume the queued run.", "Enter"]);
+			const [request] = await real.waitForRequests(queued, 1);
+			expect(conversation(request).at(-1)?.text).toContain("Resume with the current pi.");
+			expect(definitionOf(runDir, 1).pi).toEqual({ root: piPackageRoot(PI_CLI), version: request.piVersion });
+			expect(recordOf(real, queued).cwd).toBe(originalCwd);
+		},
+		4 * readinessMs,
+	);
 
 	it(
 		"pauses a queued batch member while its orchestrator is gone, and starts it once the reopened orchestrator may",
@@ -450,7 +510,7 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 			pi = real;
 			const gate = join(real.cwd, "second.go");
 			real.script("main", [
-				batch("first", "second"),
+				batch(["first", "second"]),
 				{ text: "waiting" },
 				{ text: "noted" },
 				{ text: "noted again" },
