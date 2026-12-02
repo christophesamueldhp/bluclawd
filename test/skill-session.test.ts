@@ -16,6 +16,8 @@ import { CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import photon from "@silvia-odwyer/photon-node";
 import { afterEach, describe, expect, it } from "vitest";
 import paste, { PasteEditor } from "../ext/paste/index.ts";
+import promptAssist from "../ext/prompt-assist/index.ts";
+import { saveAssistModel } from "../ext/prompt-assist/prefs.ts";
 import skills from "../ext/skills/index.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -24,7 +26,10 @@ afterEach(() => {
 	for (const dispose of cleanup.splice(0).reverse()) dispose();
 });
 
-async function composer(mode: "tui" | "rpc" = "tui") {
+async function composer(
+	mode: "tui" | "print" | "json" | "rpc" = "tui",
+	assistSession?: { agentDir: string; sessionFile?: string },
+) {
 	const cwd = mkdtempSync(join(tmpdir(), "bluclawd-skill-session-"));
 	cleanup.push(() => rmSync(cwd, { recursive: true, force: true }));
 	const paths = Object.fromEntries(
@@ -55,6 +60,18 @@ async function composer(mode: "tui" | "rpc" = "tui") {
 	});
 	const faux = fauxProvider({ provider: "faux-skills" });
 	modelRuntime.registerNativeProvider(faux.provider);
+	const assist = fauxProvider({ provider: "faux-assist" });
+	const assistRequests: string[] = [];
+	if (assistSession) {
+		modelRuntime.registerNativeProvider(assist.provider);
+		saveAssistModel(assistSession.agentDir, `${assist.getModel().provider}/${assist.getModel().id}`);
+		const respond: Parameters<typeof assist.appendResponses>[0][number] = (context) => {
+			assistRequests.push(contentText(context.messages.find((message) => message.role === "user")?.content ?? ""));
+			assist.appendResponses([respond]);
+			return fauxAssistantMessage("");
+		};
+		assist.appendResponses([respond]);
+	}
 	await modelRuntime.refresh({ allowNetwork: false });
 	let api!: ExtensionAPI;
 	const commands: string[] = [];
@@ -71,7 +88,7 @@ async function composer(mode: "tui" | "rpc" = "tui") {
 		cwd,
 		agentDir: cwd,
 		settingsManager,
-		extensionFactories: [paste, skills, capture],
+		extensionFactories: [paste, skills, ...(assistSession ? [promptAssist] : []), capture],
 		additionalSkillPaths: [join(cwd, "skills")],
 		additionalPromptTemplatePaths: [promptPath, fixedPath],
 		noExtensions: true,
@@ -89,10 +106,16 @@ async function composer(mode: "tui" | "rpc" = "tui") {
 		model: faux.getModel(),
 		noTools: "builtin",
 		resourceLoader,
-		sessionManager: SessionManager.inMemory(cwd),
+		sessionManager: assistSession?.sessionFile
+			? SessionManager.open(assistSession.sessionFile)
+			: assistSession
+				? SessionManager.create(cwd, join(cwd, "sessions"))
+				: SessionManager.inMemory(cwd),
 		settingsManager,
 	});
-	cleanup.push(() => session.dispose());
+	cleanup.push(() => {
+		session.dispose();
+	});
 	const notifications: string[] = [];
 	const tui = { requestRender() {}, terminal: { rows: 40, columns: 120 } };
 	const theme = {
@@ -162,6 +185,7 @@ async function composer(mode: "tui" | "rpc" = "tui") {
 		commands,
 		notifications,
 		requests,
+		assistRequests,
 		respond,
 		submit,
 		lastText,
@@ -178,6 +202,65 @@ async function choose(editor: PasteEditor, name = "review") {
 
 const block = (name: string, path: string) =>
 	`<skill name="${name}" location="${path}">\nReferences are relative to ${dirname(path)}.\n\n${name.toUpperCase()} INSTRUCTIONS. Read references/example.md.\n</skill>`;
+
+describe("prompt assistance with real pi input", () => {
+	it("uses the unexpanded editor text for naming and suggestions, including after resume", async () => {
+		const agentDir = process.env.PI_CODING_AGENT_DIR;
+		if (!agentDir) throw new Error("Missing test agent directory");
+		const c = await composer("tui", { agentDir });
+		c.respond();
+		await c.session.prompt("Earlier message passed directly to Pi");
+		c.assistRequests.splice(0);
+		c.editor.handleInput("/review-template inspect ");
+		await choose(c.editor);
+		c.editor.handleInput(" ");
+		const clipboard = "Private clipboard content\n".repeat(12).trim();
+		c.editor.handleInput(`\x1b[200~${clipboard}\x1b[201~`);
+		const typed = c.editor.getText().trim();
+		expect(typed).toContain("[paste #1");
+		await c.submit();
+		expect(c.lastText()).toContain(block("review", c.paths.review));
+		expect(c.lastText()).toContain("Template first=inspect");
+		expect(c.lastText()).toContain(clipboard.replaceAll("\n", " "));
+		expect(c.requests.at(-1)?.messages.filter((entry) => entry.role === "user")).toHaveLength(2);
+		expect(JSON.stringify(c.requests.at(-1))).not.toContain("[paste #1");
+		expect(c.assistRequests).toContain(typed);
+
+		const sessionFile = c.session.sessionFile;
+		if (!sessionFile) throw new Error("The session was not saved");
+		const resumed = await composer("tui", { agentDir, sessionFile });
+		await waitFor(() => {
+			expect(resumed.assistRequests).toContain(JSON.stringify({ conversation: `user: ${typed}`, draft: "" }));
+		});
+		expect(JSON.stringify(resumed.assistRequests)).not.toContain("Earlier message passed directly to Pi");
+		resumed.assistRequests.splice(0);
+		await resumed.session.reload();
+		await waitFor(() => {
+			expect(resumed.assistRequests).toContain(JSON.stringify({ conversation: `user: ${typed}`, draft: "" }));
+		});
+	});
+
+	it("sends at most 1,500 characters of a 5,000-character draft", async () => {
+		const agentDir = process.env.PI_CODING_AGENT_DIR;
+		if (!agentDir) throw new Error("Missing test agent directory");
+		const c = await composer("tui", { agentDir });
+		const draft = "x".repeat(5000);
+		c.editor.handleInput(draft);
+		await waitFor(() =>
+			expect(c.assistRequests).toEqual([JSON.stringify({ conversation: "", draft: "x".repeat(1500) })]),
+		);
+		expect(c.editor.getText()).toBe(draft);
+	});
+
+	it.each(["print", "json", "rpc"] as const)("makes no assist request in %s mode", async (mode) => {
+		const agentDir = process.env.PI_CODING_AGENT_DIR;
+		if (!agentDir) throw new Error("Missing test agent directory");
+		const c = await composer(mode, { agentDir });
+		c.respond();
+		await c.session.prompt("Private headless prompt");
+		expect(c.assistRequests).toEqual([]);
+	});
+});
 
 describe("explicit terminal skills in a real session", () => {
 	it.each(["beginning", "middle", "end", "later line"])(

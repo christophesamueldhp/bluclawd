@@ -75,6 +75,20 @@ describe("task_stop", () => {
 	});
 });
 
+describe("schedule_wakeup", () => {
+	it.each([
+		[{ at: "14:05" }, "at 14:05"],
+		[{ delay: 120 }, "in 120s"],
+	])("shows the requested time and the scheduled wake-up", (time, label) => {
+		const scheduled = "Wake-up w00000001 scheduled for 2026-12-03 14:05.";
+		const output = `${scheduled} It starts a turn with its prompt then; cancel it with task_stop.`;
+		const call = { args: { prompt: "Check the job", ...time }, result: text(output) };
+		const header = `${DOT} ScheduleWakeup(${label})`;
+		expect(row("schedule_wakeup", call)).toBe(`${header}\n  ⎿  ${scheduled}`);
+		expect(row("schedule_wakeup", { ...call, expanded: true }, 180)).toBe(`${header}\n${output}`);
+	});
+});
+
 describe("subagent", () => {
 	it("is the run's name and how long its report is", () => {
 		const out = row("subagent", {
@@ -155,6 +169,49 @@ describe("the subagent tools", () => {
 		];
 		const out = row("subagent_models", { args: { provider: "anthropic" }, result: text(JSON.stringify({ models })) });
 		expect(out).toBe(`${DOT} SubagentModels(anthropic)\n  ⎿  2 models`);
+	});
+});
+
+describe("subagent_resume", () => {
+	it("shows the run and background status, with the generation details on expansion", () => {
+		const status = 'Resuming "auth-scan" (sub_1) in the background';
+		const output = `${status} with its earlier context, as its generation 2 on faux/faux-main at thinking low.\nIts report will follow.`;
+		const call = { args: { agent: "auth-scan", task: "Check another path" }, result: text(output) };
+		const header = `${DOT} SubagentResume(auth-scan)`;
+		expect(row("subagent_resume", call)).toBe(`${header}\n  ⎿  ${status}`);
+		expect(row("subagent_resume", { ...call, expanded: true }, 180)).toBe(`${header}\n${output}`);
+	});
+});
+
+describe("subagent_integrate", () => {
+	it.each([
+		{
+			preview: true,
+			status: 'Preview of integrating "auth-scan" (sub_1) into /work; nothing was applied.',
+			detail: "It would apply cleanly.\n\n+new line",
+		},
+		{
+			preview: false,
+			status:
+				"Integration: applied M auth.ts to /work, onto your checkout as it is now. Nothing was staged, committed or pushed.",
+			detail: "Merged with your changes since its baseline: none\nValidation: `npm test` exited with code 0.",
+		},
+	])("keeps integration detail available on expansion (preview: $preview)", ({ preview, status, detail }) => {
+		const call = { args: { agent: "auth-scan", preview }, result: text(`${status}\n${detail}`) };
+		const header = `${DOT} SubagentIntegrate(auth-scan)`;
+		expect(row("subagent_integrate", call, 180)).toBe(`${header}\n  ⎿  ${status}`);
+		expect(row("subagent_integrate", { ...call, expanded: true }, 180)).toBe(`${header}\n${status}\n${detail}`);
+	});
+});
+
+describe("collaborator_message", () => {
+	it("shows the recipient and receipt, with delivery details on expansion", () => {
+		const receipt = 'Sent to "review" as a finding (not yet handled).';
+		const output = `${receipt} It reaches review at its next safe point while it works, or with its next turn; it never wakes it. Keep working; do not wait for a reply.`;
+		const call = { args: { to: "review", kind: "finding", content: "Found a duplicate" }, result: text(output) };
+		const header = `${DOT} CollaboratorMessage(review)`;
+		expect(row("collaborator_message", call)).toBe(`${header}\n  ⎿  ${receipt}`);
+		expect(row("collaborator_message", { ...call, expanded: true }, 240)).toBe(`${header}\n${output}`);
 	});
 });
 
