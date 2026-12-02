@@ -198,7 +198,7 @@ bluclawd adds these names and behaviours on top of pi's own commands:
 | `/prompt-assist [on\|off\|provider/model\|default]` | enable or disable prompt suggestions and automatic session naming, or choose and save their Pi model without changing the coding model |
 | `/status`, `/context` | `/status`: model, auth, project trust; `/context`: context window usage (session file, messages, tokens and cost stay in pi's `/session`) |
 | `/theme` | bluclawd's theme picker: Auto (match terminal), Dark / Light mode, their colorblind-friendly and ANSI-only variants (bluclawd's six palettes, with the bluclawd mascot cyan as accent), then every other pi theme; the focused theme previews live over a `demo.js` diff, Enter saves it, Esc restores the saved one. `/theme <name>` sets one directly |
-| `exit`, `/exit`, `quit`, `:q`, `:wq` alone at the prompt | works as bluclawd's `/exit`, ending a normal session and detaching from a background one (see [Session switching](#session-switching)) |
+| `exit`, `/exit`, `quit`, `:q`, `:q!`, `:wq`, `:wq!` alone at the prompt | case-insensitive in every interactive session. They quit pi outside tmux. In tmux they end a normal session or detach from a background session (see [Session switching](#session-switching)) |
 | `/help` | all of the above, grouped |
 
 bluclawd draws no footer of its own. Its footer items go through pi's `setStatus`, keyed so they
@@ -312,18 +312,22 @@ one. Ctrl+c twice, `exit` or `/exit` leave tmux while it keeps running, even wit
 closed, and so does a single ctrl+d; running `pi` again starts a new session and lists them all.
 Ctrl+c while a turn runs stops the turn, and `/quit` ends any session. Ending a session kills a
 turn in progress with its pi, and the session stays listed as a stopped row. In agent view,
-ctrl+c twice or `exit` leave tmux, and ctrl+x on a running session ends its pi and keeps its row as
+ctrl+c twice or `exit` leave tmux. If the current session is idle and started in the terminal, it ends.
+Ctrl+x on a running session ends its pi and keeps its row as
 stopped, and a second press deletes the row; on this terminal's own session the first press stops
 its turn and the second moves the terminal to agent view with no session of its own once the session you came from is deleted. The list can be empty, and esc quits from
 there. A session nothing has been asked in yet ends when its terminal leaves it. A peek reply is
 the session's next prompt. tmux runs with no prefix key and no status line, passing keys through as CSI u.
 
+`/new` keeps the previous saved session as a stopped row and gives the new session its own row.
+Open the old row with enter or → to resume it.
+
 If a pane stops sending heartbeats, agent view keeps its row while the pane still exists.
 Opening that row switches to the pane, even after the daemon restarts. A deleted row stays
 hidden after a restart, including when its old pane sends a late heartbeat.
 
-Without tmux, agent view is off. Pi says so once at startup and again on ←, and the rest of
-bluclawd works as usual.
+With tmux missing or older than 3.3, pi stays in the terminal and warns at startup. Press ← on an
+empty prompt or run `/agent-view` to see the warning again. The warning names an older installed version.
 
 An empty foreground prompt opens agent view with one ←. Just after editing text or navigating
 history, it asks for a second press so you do not leave the conversation by accident.

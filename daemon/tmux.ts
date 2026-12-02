@@ -152,6 +152,8 @@ function killUnlessExited(pid: number): boolean {
 	}
 }
 
+type TmuxAvailability = { kind: "missing" } | { kind: "tooOld"; version: string } | { kind: "supported" };
+
 export class Tmux {
 	readonly dir: string;
 	private readonly run: Run;
@@ -171,7 +173,18 @@ export class Tmux {
 	}
 
 	static available(): boolean {
-		return spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
+		return Tmux.checkVersion().kind === "supported";
+	}
+
+	static checkVersion(): TmuxAvailability {
+		const result = spawnSync("tmux", ["-V"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		const match = result.status === 0 && /^tmux ((\d+)(?:\.(\d+)\S*)?)$/.exec(result.stdout.trim());
+		if (!match) return { kind: "missing" };
+		const [, version, major, minor = "0"] = match;
+		if (Number(major) < 3 || (Number(major) === 3 && Number(minor) < 3)) {
+			return { kind: "tooOld", version };
+		}
+		return { kind: "supported" };
 	}
 
 	static gone(error: unknown): boolean {
