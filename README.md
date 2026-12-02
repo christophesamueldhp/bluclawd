@@ -291,6 +291,10 @@ scripts/check-at.sh <commit> [vitest args...]     # check a commit in a detached
 node --experimental-strip-types scripts/probe-extensions.ts   # what each extension registers
 ```
 
+Real-pi tests and delegation eval trials record their owner in their temporary directory. Before starting
+pi, either one stops the private daemons and tmux servers left by dead test processes, then removes
+their directories.
+
 To see how long each extension's handlers take, start pi with `BLUCLAWD_TIMING=1`. Every handler call,
 and each agent-view pane `heartbeat` that a timer runs, is appended to
 `~/.pi/agent/bluclawd/timing.jsonl` (under `$PI_CODING_AGENT_DIR` when set) as
