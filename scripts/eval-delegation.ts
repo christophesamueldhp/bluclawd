@@ -427,7 +427,11 @@ export async function runTrial(options: TrialOptions): Promise<TrialResult> {
 		createFixture(options.scenario.files, cwd);
 		if (!options.agentDir) {
 			const scripted = live ? {} : { compaction: { enabled: false }, retry: { enabled: false } };
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ quietStartup: true, ...scripted }));
+			const defaultTools = ["+grep", "+find", "+ls"];
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ quietStartup: true, defaultTools, ...scripted }),
+			);
 		}
 		if (options.auth) {
 			symlinkSync(options.auth, join(agentDir, "auth.json"));

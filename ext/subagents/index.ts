@@ -376,6 +376,25 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			tools: () => (latestLoadout ? orchestratorTools(latestLoadout) : []),
 			registeredTools: () => latestLoadout?.registered.map((tool) => tool.name) ?? [],
 			ensureQueue: () => slots.ensure(),
+			roleInherited: (role) => {
+				const ctx = parentScope.context();
+				if (!ctx) return;
+				const entryType = "subagent-role-inheritance-notice";
+				const noticeKey = `${ctx.sessionManager.getSessionId()}:${role}`;
+				if (
+					ctx.sessionManager
+						.getEntries()
+						.some(
+							(entry) => entry.type === "custom" && entry.customType === entryType && entry.data === noticeKey,
+						)
+				)
+					return;
+				pi.appendEntry(entryType, noticeKey);
+				ctx.ui.notify(
+					`${role} names no tools, so it now has every tool its orchestrator has; add tools: to narrow it`,
+					"warning",
+				);
+			},
 			maxDepth: () => maxDepth,
 			runPolicy: options.runPolicy,
 		});

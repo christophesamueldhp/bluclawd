@@ -13,6 +13,9 @@ const RUN_PARAMETERS = Type.Object({
 				description: Type.String({ description: "One-line purpose of this role." }),
 				instructions: Type.String({ description: "System instructions for the child." }),
 				tools: Type.Optional(Type.Array(Type.String())),
+				disallowedTools: Type.Optional(
+					Type.Array(Type.String(), { description: "Tools to remove from this role." }),
+				),
 				model: Type.Optional(Type.String({ description: '"inherit" or "provider/model".' })),
 				thinkingLevel: Type.Optional(Type.String({ description: "Default thinking level for this role." })),
 			},

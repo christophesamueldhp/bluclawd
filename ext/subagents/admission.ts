@@ -82,17 +82,10 @@ import { legacyRunRefusal, type RunLaunch } from "./tmux-runs.ts";
 export const MAX_TASK_INPUT_BYTES = 32 * 1024;
 const MODEL_DEFAULT_THINKING = "model default";
 const QUEUE_DOWN = "the daemon that queues runs is not running and could not be started.";
-const INHERITABLE_DECLARED_TOOLS = ["codemode", "tool_search", DELEGATE_TOOL];
 export const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export function orchestratorTools(loadout: ToolLoadout): string[] {
-	const declared = new Set(loadout.declared.map((tool) => tool.name));
-	return [
-		...new Set([
-			...loadout.callable.map((tool) => tool.name),
-			...INHERITABLE_DECLARED_TOOLS.filter((name) => declared.has(name)),
-		]),
-	];
+	return [...new Set([...loadout.callable, ...loadout.declared].map((tool) => tool.name))];
 }
 
 export type RunExecutionContext = { launch: RunLaunch } | { rpc: RpcLaunch };
@@ -144,6 +137,7 @@ export interface RunAdmissionDeps {
 	tools: () => readonly string[];
 	registeredTools: () => readonly string[];
 	ensureQueue: () => Promise<boolean>;
+	roleInherited?: (role: string) => void;
 	maxDepth?: () => number;
 	runPolicy?: () => RunPolicy | undefined;
 }
@@ -488,7 +482,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				if (!shell.ok) return cannot(`it runs commands, and a run gets no shell here: ${shell.reason}.`);
 			}
 		} else {
-			const shell = rpcRunMayShell(definition)
+			const shell = rpcRunMayShell(definition, grantable)
 				? needsContainment
 					? await prepareRunContainment()
 					: { ok: true as const }
@@ -828,6 +822,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				},
 			});
 			if (!admitRes.ok) return refuseIsolated(admitRes.error);
+			if (definition.source !== "bundled" && definition.tools === undefined) deps.roleInherited?.(definition.name);
 			return { ok: true, handle: admitRes.handle };
 		};
 		return { checked: { cwd, root: workspace.root, writes }, admit: admitWithoutAwaiting };
