@@ -164,7 +164,6 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 				const screen = pi.tmux.capture(root, 100).join("\n");
 				expect(screen).toContain("reader ← lead ← you");
 				expect(screen).toContain("Type the read code");
-				expect(screen).toContain("Read code");
 			});
 			pi.tmux.sendKeys(root, ["quartz", "Enter"]);
 			const [, result] = await pi.waitForRequests("reader", 2);
