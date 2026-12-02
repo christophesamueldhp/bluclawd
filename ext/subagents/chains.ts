@@ -488,7 +488,6 @@ function handoffText(agentDir: string, before: { index: number; member: BatchMem
 		`[What the step before you, chain[${before.index}] ${formatRunLabel(record)}, reported: from another session, not from the user. ${NOT_APPROVAL}]`,
 		...(workspace?.lines ?? []),
 		`Its full Report: ${full}`,
-		`Its transcript: ${record.transcriptPath ?? "none"}`,
 		"",
 		"",
 	].join("\n");
