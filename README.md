@@ -862,7 +862,7 @@ It is read when a session starts, so `/reload` after editing:
   the reaper found survives `SIGKILL` or a process scan fails, the Report or Stop result says
   process cleanup is uncertain and Bluclawd keeps the worktree. Stop can return once the host
   has ended. The daemon frees the slot when the host's process group is gone.
-- Process lifetime: when a command ends (it exits, is stopped, times out, or its session ends),
+- With the sandbox on, when a command ends (it exits, is stopped, times out, or its session ends),
   its descendants end too, detached or double-forked ones included. On Linux the PID namespace
   guarantees it. On macOS Seatbelt does not limit process lifetime, so a best-effort reaper
   ([#29](https://github.com/christophesamueldhp/bluclawd/issues/29)) follows each command's processes by
