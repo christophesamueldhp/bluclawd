@@ -190,6 +190,7 @@ describe.skipIf(!hasTmux)("the daemon's queue of RPC runs", () => {
 						"---",
 						"name: auditor",
 						"description: Audits.",
+						"tools: read",
 						`model: ${model}`,
 						`thinkingLevel: ${thinking}`,
 						"---",

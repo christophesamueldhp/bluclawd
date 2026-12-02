@@ -45,6 +45,7 @@ describe.skipIf(!hasTmux)("an RPC run's model and thinking", () => {
 				name,
 				description: "A role.",
 				instructions: "Answer.",
+				tools: ["read"],
 				...defaults,
 			});
 			const tuned = { model: "faux/faux-3", thinkingLevel: "low" };

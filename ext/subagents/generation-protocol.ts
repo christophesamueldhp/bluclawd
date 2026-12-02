@@ -158,7 +158,7 @@ export function startGeneration(options: {
 		// pi goes on by itself with what was queued meanwhile, so the work is done once nothing is.
 		const quiet = await link.quiet();
 		if (done || !quiet || waiting.length > 0) return;
-		waitingForRuns = nestedWorking;
+		waitingForRuns = nestedWorking && outcome().status === "completed";
 		if (waitingForRuns) return;
 		const late = sealRunInbox(runDir, generation).filter(({ id }) => !given.has(id));
 		if (late.length > 0) {

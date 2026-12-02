@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { Value } from "typebox/value";
 import { processAlive, processGroupAlive, processStarted } from "../../daemon/processes.ts";
+import { type RunOwner, runOwnerSchema } from "./nested-runtime.ts";
 import type { PaneChildState, RpcHostSpec, RpcHostState } from "./rpc-host.ts";
 import type { RunDefinition } from "./rpc-runs.ts";
 import { isRunSandboxInputs } from "./run-sandbox-inputs.ts";
@@ -69,6 +71,21 @@ const readState = (runDir: string) => readJson(statePath(runDir)) as RpcHostStat
 const readSpec = (runDir: string) => readJson(specPath(runDir)) as RpcHostSpec | undefined;
 const readChild = (runDir: string) => readJson(childPath(runDir)) as PaneChildState | undefined;
 
+export function runOwnerAlive({ runDir, generation }: RunOwner): boolean {
+	const state = readState(runDir);
+	return (
+		!!state &&
+		state.generation === generation &&
+		state.exit === undefined &&
+		Number.isSafeInteger(state.hostPid) &&
+		state.hostPid > 0 &&
+		processAlive(state.hostPid)
+	);
+}
+
+const withPaneChild = (runDir: string, state: RpcHostState): RpcHostState & PaneChildState =>
+	state.exit ? state : { ...state, ...readChild(runDir) };
+
 export function readRunHost(
 	runDir: string,
 	generation: number,
@@ -76,7 +93,7 @@ export function readRunHost(
 ): (RpcHostState & PaneChildState) | undefined {
 	const state = readState(runDir);
 	if (state?.generation !== generation) return undefined;
-	return pane && !state.exit ? { ...state, ...readChild(runDir) } : state;
+	return pane ? withPaneChild(runDir, state) : state;
 }
 
 function claimedHost(runDir: string, generation: number): number | undefined {
@@ -137,7 +154,8 @@ export function generationState(runDir: string, generation: number, launched?: n
 	}
 	const stored = readState(runDir);
 	const thisHostsState = stored?.hostPid === hostPid ? stored : undefined;
-	const { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted } = thisHostsState ?? {};
+	const current = launch.launch?.pane && thisHostsState ? withPaneChild(runDir, thisHostsState) : thisHostsState;
+	const { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted } = current ?? {};
 	const record: HostRecord = { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted };
 	const followedHostPid = launched !== undefined;
 	if (thisHostsState?.exit) {
@@ -213,6 +231,7 @@ function validateUntrustedRpcHostSpec(value: unknown): value is RpcHostSpec {
 		Number.isInteger(spec.generation) &&
 		(spec.generation ?? -1) >= 0 &&
 		(spec.sessionFile === undefined || text(spec.sessionFile)) &&
+		(spec.owner === undefined || Value.Check(runOwnerSchema, spec.owner)) &&
 		(spec.pane === undefined || (text(spec.pane?.session) && text(spec.pane?.parent)))
 	);
 }

@@ -33,6 +33,7 @@ export const PI_CLI = join(
 );
 export const FAUX = fileURLToPath(new URL("../fixtures/real-pi/faux.ts", import.meta.url));
 export const DEFAULT_EXTENSIONS = ["agent-view", "subagents"];
+export const RUN_READER_FLAGS = ["+grep", "+find", "+ls"];
 
 export interface FauxMessage {
 	role: "system" | "user" | "assistant" | "toolResult";
@@ -200,7 +201,7 @@ export async function startRealPi(
 			compaction: { enabled: false },
 			retry: { enabled: false },
 			...(options.runsInPanes ? {} : { subagents: { panes: false } }),
-			...(options.defaultTools ? { defaultTools: options.defaultTools } : {}),
+			defaultTools: [...(options.defaultTools ?? []), ...RUN_READER_FLAGS],
 		}),
 	);
 	// A stored credential, as a real provider has. Without one, pi 1.5.2 may resume a session before it has checked

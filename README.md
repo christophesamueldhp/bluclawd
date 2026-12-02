@@ -488,8 +488,10 @@ queued launches before receiving the Report. A run's process ends once it report
 
 What a run may do is its role's, held by the run's own pi at every call, nested codemode calls
 included, never by its instructions:
-- A role that names no `tools` only reads: `read`, `grep`, `find`, `ls` and `codemode`, those you
-  have. A run that only reads works in your checkout.
+- A role that omits `tools` inherits the orchestrator's tools, including `websearch` and `webfetch`
+  when available. Set `tools` to name the allowed tools or `disallowedTools` to remove specific
+  tools. The first launch of each custom role without `tools` shows a notice in the orchestrator's
+  session. A run that only reads works in your checkout.
 - A run given `edit`, `write` or `bash` normally works in an isolated Git worktree of its own, outside the
   repository (`<getAgentDir()>/bluclawd/worktrees/<run>`), made from your checkout as it was at the call:
   its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
@@ -506,9 +508,12 @@ included, never by its instructions:
   `TMUX_PANE` removed. User deny rules still apply. The `write` and `edit` tools are limited to
   the worktree and refuse `.git` paths. A writer first admitted under the read-only profile gets
   its worktree on its first sandbox-off Resume.
-- MCP tools and tool search are refused. At the depth limit, a run does not receive `subagent`.
-- A tool named with a trailing `?` is given only where it can be; any other the run cannot be given
-  refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?, subagent?`.
+- `schedule_wakeup`, `monitor`, and `memory` stay in the user's session. A run's `bash` is
+  foreground only. At the depth limit, a run does not receive `subagent`.
+- A trailing `?` makes a tool optional. Admission refuses a role that requires an unavailable tool.
+  `explorer` and `reviewer` require `read`, `grep`, `find`, and `ls` and can also use `codemode`,
+  `websearch`, and `webfetch`. Enable any missing readers with `"defaultTools": ["+grep", "+find", "+ls"]`
+  in your Pi settings. `general-purpose` inherits its tools.
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
 - Runs take `search.respectGitignore` at Admission and Resume. With the sandbox on, they use the
@@ -538,7 +543,7 @@ The orchestrator has these tools:
 - `subagent_message({ to, content })`: information for a working run, which it gets at its next safe
   point. It continues no finished run.
 - `subagent_stop`: cancels a run, a batch or chain by its ID, or `"all"`, queued or working, and
-  returns once none of its processes runs. Its session, Reports and worktree are kept.
+  returns once their processes and nested runs have stopped. Their sessions, Reports and worktrees are kept.
 - `subagent_resume({ agent, task, model?, thinkingLevel? })`: continues a finished or stopped run in
   its saved session, with its role and permissions as admitted, narrowed to what you can give now, in
   its own worktree, made again from its baseline if it was removed unchanged. It never resumes in your checkout as
@@ -581,11 +586,13 @@ naming the run, its generation, the action and the target. Yes holds, until a re
 of the session that asks the same; with no one to ask, the request is blocked.
 
 A worktree that holds changes stays, after the run completed, failed or was stopped, until you remove
-it with `/clean-workspace <name or run ID>`, which is refused while the run or another in that worktree works. That
-run can no longer be resumed. One left as it was made is removed once its run ends, and a Resume makes it
-again. Its transcript and Reports always stay.
+it with `/clean-workspace <name or run ID>`. The command checks the whole subtree before removing any worktrees
+and asks before removing changed nested worktrees. A run whose changed worktree was removed can no longer be
+resumed. An unchanged worktree that was removed can be made again on Resume. Transcripts and Reports stay.
 
-A run's host outlives its orchestrator. After a reload or a crash, the reopened session takes its
+When an orchestrator run's generation ends, its working nested runs stop and keep their saved sessions and
+worktrees. Its next Resume lists the stopped runs it can resume. A crash of the user's session leaves the tree
+working. After a reload or a crash, the reopened session takes its
 open runs over: one still working is followed to its Report; one that had not started queues again, if
 the session may still start it; one whose host ended with no Report is reported failed, with what
 became of it uncertain, and is never started again. Its chains go on with their next steps. The daemon
@@ -618,14 +625,14 @@ model: inherit
 Review only the supplied targets. Cite path:line evidence.
 ```
 
-Only `name`, `description`, `tools`, `model`, and `thinkingLevel` are supported; the obsolete
+The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, and `thinkingLevel`. The obsolete
 `maxTurns` field is rejected with a remove-field diagnostic. The body is the run's added instructions.
 Explicit models use `provider/model`; virtual routers and model aliases are unsupported. A run gets a
 fresh conversation, not the parent's history.
 
 The parent can also pass an inline role instead of a name:
 `{ "agent": { "name": "schema-check", "description": "…", "instructions": "…" }, "task": "…" }`,
-with optional `tools`, `model`, and `thinkingLevel`. An inline role is validated like a saved
+with optional `tools`, `disallowedTools`, `model`, and `thinkingLevel`. An inline role is validated like a saved
 one, recorded with source `inline`, and never written to disk.
 
 Each run has a name, unique among the open runs of the session: the call's `name`, or `<role>-<n>`.

@@ -6,7 +6,7 @@ import type { ParentScopeViews } from "./views.ts";
 export interface StopDeps {
 	scheduler: Pick<SubagentRunScheduler, "cancelRun" | "whenFinal">;
 	runs: Pick<ParentScopeViews, "open" | "findOpen">;
-	calls: Pick<CallsUnderWay, "kind" | "stop">;
+	calls: Pick<CallsUnderWay, "kind" | "stop" | "stopAll">;
 }
 
 export async function stopTarget(
@@ -55,7 +55,8 @@ function stopMembersThenChain(
 	const stopping = members.map(({ record }) =>
 		stopRun(deps, record, signal, kind ? `Its ${kind} ${target} was stopped` : undefined),
 	);
-	if (chain) deps.calls.stop(target);
+	if (target === "all") deps.calls.stopAll();
+	else if (chain) deps.calls.stop(target);
 	return Promise.all(stopping);
 }
 
