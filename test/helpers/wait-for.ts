@@ -42,8 +42,8 @@ export function unreportedToolErrors(agentDir = realPiAgentDir): Error | undefin
 
 type Waited<T> = { toolFailed: Error } | { result: T };
 
-export function waitFor<T>(check: () => T): Promise<Exclude<T, false>> {
-	const stillFalseWithCallerStack = new Error(`condition still false after ${readinessMs}ms`);
+export function waitFor<T>(check: () => T, { timeout = readinessMs } = {}): Promise<Exclude<T, false>> {
+	const stillFalseWithCallerStack = new Error(`condition still false after ${timeout}ms`);
 	// biome-ignore lint/plugin: the one place that sizes vi.waitFor's deadline.
 	return vi
 		.waitFor(
@@ -63,7 +63,7 @@ export function waitFor<T>(check: () => T): Promise<Exclude<T, false>> {
 				if (result === false) throw stillFalseWithCallerStack;
 				return { result: result as Exclude<T, false> };
 			},
-			{ timeout: readinessMs },
+			{ timeout },
 		)
 		.then(
 			(waited) => {
