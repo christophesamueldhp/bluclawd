@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -245,7 +245,9 @@ async function host(runDir: string): Promise<void> {
 		}, 500);
 	try {
 		const pi = piRuntime();
-		const full = spec.fork?.full?.version === pi.version ? spec.fork?.full : undefined;
+		const snapshot = spec.fork?.full;
+		const full = snapshot?.version === pi.version ? snapshot : undefined;
+		if (snapshot && !full) rmSync(snapshot.source, { force: true });
 		const command = [
 			pi.entry,
 			...spec.args,
