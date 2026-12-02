@@ -13,7 +13,7 @@ const relay = {
 	name: "relay",
 	description: "Delegates research.",
 	instructions: "Ask another run to research.",
-	tools: ["subagent", "read"],
+	tools: ["subagent", "read", "grep", "find", "ls"],
 };
 
 function startRepository(cwd: string): void {

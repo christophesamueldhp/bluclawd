@@ -90,13 +90,12 @@ import { sessionUsage } from "./usage.ts";
 const CHILD_EXTENSION = fileURLToPath(new URL("./rpc-child.ts", import.meta.url));
 const PANE_CHILD_EXTENSION = fileURLToPath(new URL("./pane-child.ts", import.meta.url));
 const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", import.meta.url));
+const WEB_EXTENSION = fileURLToPath(new URL("../web/index.ts", import.meta.url));
 
-const READ_TOOLS = ["read", "grep", "find", "ls"];
 export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
 export { DELEGATE_TOOL };
-const RPC_TOOLS = [...READ_TOOLS, "codemode", ...WORKTREE_TOOLS, DELEGATE_TOOL];
+const SESSION_TOOLS = new Set(["schedule_wakeup", "monitor", "memory"]);
 const OPTIONAL_TOOL = "?";
-const DEFAULT_RPC_TOOLS = [...READ_TOOLS, "codemode"].map((tool) => `${tool}${OPTIONAL_TOOL}`);
 
 /** pi's names for MCP tools, which its `--tools` list does not filter. */
 const MCP_TOOLS = ["mcp__*", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
@@ -151,9 +150,10 @@ export function narrowRunDefinition(
 	deny: readonly RpcDenyRules[],
 ): RunDefinition {
 	const stored = new Set(definition.deny.map((rules) => JSON.stringify(rules)));
+	const tools = definition.tools.filter((tool) => grantable.includes(tool));
 	return {
 		...definition,
-		tools: definition.tools.filter((tool) => grantable.includes(tool)),
+		tools: tools.includes(DELEGATE_TOOL) ? tools : tools.filter((tool) => !NESTED_RUN_CONTROLS.includes(tool)),
 		deny: [...definition.deny, ...deny.filter((rules) => !stored.has(JSON.stringify(rules)))],
 	};
 }
@@ -169,27 +169,32 @@ export function rpcRunProviderRefusal(provider: string, extensionProviders: read
 	return `Cannot launch subagent: provider "${provider}" is registered by an extension of this pi, which a run's pi does not load, so the run would not have it as you do. Choose a model of a provider pi has built in, or one configured in models.json.`;
 }
 
-export function rpcRunMayShell(definition: Pick<AgentDefinition, "tools">): boolean {
-	return definition.tools?.some((tool) => toolName(tool) === "bash") === true;
+type RoleTools = Pick<AgentDefinition, "name" | "tools" | "disallowedTools">;
+
+export function rpcRunMayShell(definition: RoleTools, available: readonly string[]): boolean {
+	return (
+		available.includes("bash") &&
+		!definition.disallowedTools?.includes("bash") &&
+		(definition.tools === undefined || definition.tools.some((tool) => toolName(tool) === "bash"))
+	);
 }
 
 export function rpcRunTools(
-	definition: Pick<AgentDefinition, "name" | "tools">,
+	definition: RoleTools,
 	available: readonly string[],
 	shell: RunContainmentReady | undefined,
 	canDelegate = true,
 ): { ok: true; tools: string[] } | { ok: false; error: string } {
-	const listed = (definition.tools ?? DEFAULT_RPC_TOOLS).filter(
-		(tool) => canDelegate || toolName(tool) !== DELEGATE_TOOL,
-	);
+	const listed = (definition.tools ?? available.map((tool) => `${tool}${OPTIONAL_TOOL}`)).filter((entry) => {
+		const tool = toolName(entry);
+		return (
+			!SESSION_TOOLS.has(tool) &&
+			!NESTED_RUN_CONTROLS.includes(tool) &&
+			!definition.disallowedTools?.includes(tool) &&
+			(canDelegate || tool !== DELEGATE_TOOL)
+		);
+	});
 	const givable = (tool: string) => available.includes(tool) && (tool !== "bash" || shell?.ok === true);
-	const refused = listed.map(toolName).filter((tool) => !RPC_TOOLS.includes(tool));
-	if (refused.length > 0) {
-		return {
-			ok: false,
-			error: `Subagent role "${definition.name}" names tools a run cannot have: ${refused.join(", ")}. Supported tools: ${RPC_TOOLS.join(", ")}.`,
-		};
-	}
 	const unknown = listed.filter((tool) => !tool.endsWith(OPTIONAL_TOOL) && !available.includes(tool));
 	if (unknown.length > 0) {
 		return {
@@ -204,7 +209,10 @@ export function rpcRunTools(
 			error: `Subagent role "${definition.name}" names bash, and a run gets no shell here: ${shell?.ok === false ? shell.reason : "it was not checked"}. Give it a role that does not run commands.`,
 		};
 	}
-	return { ok: true, tools: [...named] };
+	const controls = named.includes(DELEGATE_TOOL)
+		? NESTED_RUN_CONTROLS.filter((tool) => available.includes(tool) && !definition.disallowedTools?.includes(tool))
+		: [];
+	return { ok: true, tools: [...new Set([...named, ...controls])] };
 }
 
 const ADDITIONAL_HOME_CREDENTIALS = [
@@ -282,11 +290,17 @@ function paneExtensions(agentDir: string, cwd: string): string[] {
 
 function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: string): string[] {
 	const providers = (process.env[RPC_PROVIDER_EXTENSIONS_ENV] ?? "").split(":").filter(Boolean);
-	const orchestrates = launch.tools.includes(DELEGATE_TOOL);
-	const child = orchestrates ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
+	const child = launch.tools.includes(DELEGATE_TOOL) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
+	const inherited = [
+		...(launch.tools.includes("websearch") || launch.tools.includes("webfetch") ? [WEB_EXTENSION] : []),
+		...(launch.tools.includes("tool_search") ? ["builtin:tool-search"] : []),
+	];
 	const extensions = launch.parentPane
-		? [child, PANE_CHILD_EXTENSION, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
-		: [child, ...providers];
+		? [child, PANE_CHILD_EXTENSION, ...inherited, ...providers, ...paneExtensions(launch.agentDir, launch.cwd)]
+		: [child, ...inherited, ...providers];
+	const excludedTools = launch.definition.disallowedTools?.includes(SUBAGENT_MESSAGE_TOOL)
+		? [...MCP_TOOLS, SUBAGENT_MESSAGE_TOOL]
+		: MCP_TOOLS;
 	return [
 		...(launch.parentPane ? [] : ["--mode", "rpc"]),
 		"-ne",
@@ -298,9 +312,9 @@ function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: st
 		"--thinking",
 		launch.thinkingLevel,
 		"--tools",
-		[...launch.tools, SUBAGENT_MESSAGE_TOOL, ...(orchestrates ? NESTED_RUN_CONTROLS : [])].join(","),
+		[...new Set([...launch.tools, SUBAGENT_MESSAGE_TOOL])].join(","),
 		"--exclude-tools",
-		MCP_TOOLS.join(","),
+		excludedTools.join(","),
 		"--name",
 		launch.name,
 		"--append-system-prompt",
@@ -432,7 +446,10 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 	const instructions = join(launch.runDir, "instructions.md");
 	const owner = currentRunOwner();
 	const orchestrates = launch.tools.includes(DELEGATE_TOOL);
-	const sessionId = orchestrates && record.generation > 0 && nestedSessionId(launch.runDir, record.generation - 1);
+	const sessionId =
+		launch.tools.includes("subagent_resume") &&
+		record.generation > 0 &&
+		nestedSessionId(launch.runDir, record.generation - 1);
 	const stopped = sessionId ? stoppedNestedRunLabels(launch.agentDir, sessionId) : [];
 	const resumable = stopped.length
 		? `\n\nStopped nested runs you can resume with subagent_resume: ${stopped.join(", ")}.`

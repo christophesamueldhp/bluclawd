@@ -24,7 +24,6 @@ import { fileToolRule } from "../permissions/rules.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
 import { generationSlot } from "./generation-slot.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
-import { DELEGATE_TOOL, NESTED_RUN_CONTROLS } from "./nested-runtime.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
 import {
@@ -286,8 +285,7 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 		if (alwaysGranted) return undefined;
 		const lost = shell.uncontained();
 		if (lost) return { block: true, reason: lost };
-		const managesNestedRuns = admitted.tools.includes(DELEGATE_TOOL) && NESTED_RUN_CONTROLS.includes(event.toolName);
-		if (!managesNestedRuns && !admitted.tools.includes(event.toolName)) {
+		if (!admitted.tools.includes(event.toolName)) {
 			return { block: true, reason: `Refused: this run was not given ${event.toolName}.` };
 		}
 		const state = admitted.sandbox?.state;
