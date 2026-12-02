@@ -264,6 +264,7 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 			);
 			if (refused) return { block: true, reason: refused };
 		}
+		const shellEnv = event.toolName === "bash" ? shell.commandEnv() : undefined;
 		for (const { cwd, rules } of admitted.deny) {
 			for (const [input, at] of spellings(
 				event.input as Record<string, unknown>,
@@ -271,7 +272,7 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 				cwd,
 				admitted.workspace,
 			)) {
-				const denied = evaluateToolCallDeny(rules, event.toolName, input, at);
+				const denied = evaluateToolCallDeny(rules, event.toolName, input, at, shellEnv);
 				if (denied) return denied;
 			}
 		}
@@ -401,6 +402,7 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 			return shell;
 		},
 		policyError: () => shell?.policyError() ?? Promise.resolve("the run sandbox is not ready"),
+		commandEnv: () => shell?.commandEnv(),
 		tmp: () => shell?.tmp,
 		tool: {
 			...base,

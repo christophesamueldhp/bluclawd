@@ -261,26 +261,30 @@ export function createRunShell(
 		);
 	}
 
+	const commandEnv = (source = process.env): NodeJS.ProcessEnv => ({
+		...Object.fromEntries(
+			Object.entries(source).filter(
+				([name]) =>
+					!name.startsWith("BLUCLAWD_") &&
+					!PANE_ONLY_ENV.includes(name) &&
+					name !== "EXA_API_KEY" &&
+					!hiddenEnv.has(name) &&
+					(!namesCredential(name) || confinement.releasedEnv.has(name)),
+			),
+		),
+		TMPDIR: tmp,
+	});
 	const exec: Exec = (command, commandCwd, options) =>
 		execute(options.signal, async (wrap) => {
-			const env = Object.fromEntries(
-				Object.entries(options.env ?? process.env).filter(
-					([name]) =>
-						!name.startsWith("BLUCLAWD_") &&
-						!PANE_ONLY_ENV.includes(name) &&
-						name !== "EXA_API_KEY" &&
-						!hiddenEnv.has(name) &&
-						(!namesCredential(name) || confinement.releasedEnv.has(name)),
-				),
-			);
 			const wrapped = await wrap(command, randomUUID());
 			return createLocalBashOperations({ shellPath: "/bin/bash" }).exec(wrapped, commandCwd, {
 				...options,
-				env: { ...env, TMPDIR: tmp },
+				env: commandEnv(options.env),
 			});
 		});
 	return {
 		exec,
+		commandEnv,
 		tmp,
 		checkRead: (path: string) => confinement.checkPath("read", path),
 		delegationPolicy: { cwd, settings },
