@@ -7,6 +7,44 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 
+export function captureTypedSubmissions(
+	editor: Editor,
+	record: (submitted: string, typed: string) => void,
+	isFollowUp: (data: string) => boolean,
+): void {
+	let typed: string | undefined;
+	let followUp = false;
+	let onSubmit = editor.onSubmit;
+	const submit = (text: string) => {
+		if (typed && !followUp) record(text, typed);
+		onSubmit?.call(editor, text);
+	};
+	Object.defineProperty(editor, "onSubmit", {
+		configurable: true,
+		get: () => (onSubmit ? submit : undefined),
+		set: (callback: typeof editor.onSubmit) => {
+			onSubmit = callback;
+		},
+	});
+	const expandedText = editor.getExpandedText.bind(editor);
+	editor.getExpandedText = () => {
+		const text = expandedText();
+		if (followUp && typed && text.trim()) record(text, typed);
+		return text;
+	};
+	const handleInput = editor.handleInput.bind(editor);
+	editor.handleInput = (data) => {
+		typed = editor.getText().trim();
+		followUp = isFollowUp(data);
+		try {
+			handleInput(data);
+		} finally {
+			typed = undefined;
+			followUp = false;
+		}
+	};
+}
+
 export function attachSuggestions(
 	editor: Editor,
 	generate: (draft: string, signal: AbortSignal) => Promise<string>,
