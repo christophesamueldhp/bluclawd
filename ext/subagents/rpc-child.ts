@@ -22,6 +22,7 @@ import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions
 import { globalSandboxSetting } from "../sandbox/config.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
+import { DELEGATE_TOOL, NESTED_RUN_CONTROLS } from "./nested-runtime.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
 import { RUN_MESSAGE_KINDS, type RunOutboxMessage } from "./run-mailbox.ts";
 import { isRunSandboxInputs, type RunSandboxInputs } from "./run-sandbox-inputs.ts";
@@ -232,7 +233,8 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 		if (alwaysGranted) return undefined;
 		const lost = shell.uncontained();
 		if (lost) return { block: true, reason: lost };
-		if (!admitted.tools.includes(event.toolName)) {
+		const managesNestedRuns = admitted.tools.includes(DELEGATE_TOOL) && NESTED_RUN_CONTROLS.includes(event.toolName);
+		if (!managesNestedRuns && !admitted.tools.includes(event.toolName)) {
 			return { block: true, reason: `Refused: this run was not given ${event.toolName}.` };
 		}
 		const problem = await shell.policyError();

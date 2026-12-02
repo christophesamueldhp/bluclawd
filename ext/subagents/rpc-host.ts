@@ -7,8 +7,8 @@ import type { RunHostLaunch } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type StartedPi, startGeneration } from "./generation-protocol.ts";
-import { claimGeneration, type HostSeat } from "./generation-state.ts";
-import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV } from "./nested-runtime.ts";
+import { claimGeneration, type HostSeat, runOwnerAlive } from "./generation-state.ts";
+import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, type RunOwner } from "./nested-runtime.ts";
 import {
 	dialogAnswer,
 	type RunApprovalAnswer,
@@ -19,6 +19,7 @@ import {
 	withdrawRunApproval,
 } from "./run-approvals.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
+import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport } from "./storage.ts";
 
@@ -31,6 +32,8 @@ export interface RpcHostSpec {
 	generation: number;
 	sessionFile?: string;
 	orchestrates?: true;
+	owner?: RunOwner;
+	contained?: true;
 	pane?: { session: string; parent: string };
 }
 
@@ -58,7 +61,6 @@ export const PANE_ENDED = "its pane was ended";
 const stderrPath = (runDir: string) => join(runDir, "rpc-child.stderr");
 export const noteRunError = (runDir: string, text: string): void =>
 	appendFileSync(stderrPath(runDir), `${text}\n`, { mode: 0o600 });
-export const STOP_GRACE_MS = 10_000;
 const APPROVAL_CHECK_MS = 50;
 export const ORCHESTRATOR_ABSENT_AFTER_MS = 5000;
 const DIALOGS = ["select", "confirm", "input", "editor"];
@@ -83,12 +85,6 @@ function piEntry(): string {
 	const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin?: { pi?: unknown } };
 	if (typeof bin?.pi !== "string") throw new Error(`${root} names no pi to start`);
 	return join(root, bin.pi);
-}
-
-export function stopRpcHost(hostPid: number): void {
-	try {
-		process.kill(hostPid, "SIGTERM");
-	} catch {}
 }
 
 const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
@@ -171,11 +167,40 @@ async function host(runDir: string): Promise<void> {
 	if (!seat) return;
 	const { spec } = seat;
 	diag(spec.agentDir, "host.start", { run: basename(runDir), pane: spec.pane !== undefined });
-	if (spec.pane) return paneHost(runDir, seat, spec.pane);
+	const owner = spec.owner;
+	if (owner && !runOwnerAlive(owner)) {
+		seat.save({ notStarted: "its orchestrator run's generation ended" });
+		return;
+	}
+	const checkOwner =
+		owner &&
+		setInterval(() => {
+			if (runOwnerAlive(owner)) return;
+			clearInterval(checkOwner);
+			process.kill(process.pid, "SIGTERM");
+		}, 500);
+	try {
+		if (spec.pane) await paneHost(runDir, seat, spec.pane);
+		else await rpcHost(runDir, seat);
+	} finally {
+		clearInterval(checkOwner);
+		if (spec.orchestrates) {
+			const { nestedSessionId, stopNestedRuns } = await import("./run-tree.ts");
+			const sessionId = nestedSessionId(runDir, spec.generation);
+			if (sessionId) await stopNestedRuns(spec.agentDir, sessionId);
+		}
+	}
+}
 
+function orchestrationEnv(runDir: string, spec: RpcHostSpec): NodeJS.ProcessEnv {
+	return spec.orchestrates ? { [RUN_OWNER_ENV]: JSON.stringify({ runDir, generation: spec.generation }) } : {};
+}
+
+async function rpcHost(runDir: string, seat: HostSeat): Promise<void> {
+	const { spec } = seat;
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
 		cwd: spec.cwd,
-		env: childEnv(process.env, spec.agentDir, spec.orchestrates),
+		env: { ...childEnv(process.env, spec.agentDir, spec.orchestrates), ...orchestrationEnv(runDir, spec) },
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
@@ -252,6 +277,7 @@ async function host(runDir: string): Promise<void> {
 		withdrawApprovals();
 		// pi ends its work in order on a SIGTERM, its shell commands included.
 		child.kill("SIGTERM");
+		setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS).unref();
 	});
 	void exited.then((exit) =>
 		work.end(
@@ -334,7 +360,10 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 	const saidBefore = stderrSize(runDir);
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
 		cwd: spec.cwd,
-		env: paneChildEnv(launched, process.env, runDir, pane, spec.agentDir, spec.orchestrates === true),
+		env: {
+			...paneChildEnv(launched, process.env, runDir, pane, spec.agentDir, spec.orchestrates === true),
+			...orchestrationEnv(runDir, spec),
+		},
 		stdio: "inherit",
 	});
 	running = child;
@@ -352,6 +381,7 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 		stopped = true;
 		sealRunInbox(runDir, spec.generation);
 		child.kill("SIGTERM");
+		setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS).unref();
 	});
 	const exit = await exited;
 	const stored = seat.takeChild();

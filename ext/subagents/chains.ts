@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type AdmissionContext,
@@ -22,6 +22,7 @@ import {
 	type RunReports,
 	whileRunning,
 } from "./messages.ts";
+import { currentRunOwner } from "./nested-runtime.ts";
 import type { ParentScopeChecks } from "./parent-scope.ts";
 import { sanitizeReportText, truncateUtf8Safe } from "./results.ts";
 import {
@@ -53,7 +54,7 @@ import {
 	chainPlanPath,
 	chainResultPath,
 	getSubagentsRootDir,
-	readChainPlan,
+	listChainPlans,
 	readPersistedRunRecord,
 	storedRunReportTextPath,
 	subagentRunDir,
@@ -364,7 +365,7 @@ async function driveChain(
 
 	const settle = async () => {
 		const owner = { agentDir, runId: start.runId, runDir: firstDir };
-		if (workspace) await releaseUnchangedWorktree(workspace, owner);
+		if (workspace && !(stopped.aborted && currentRunOwner())) await releaseUnchangedWorktree(workspace, owner);
 		const lines = workspace ? await describeWorkspace(workspace, firstDir) : [];
 		const completed = results.every(
 			(result) => result && "member" in result && memberOutcome(result.member).status === "completed",
@@ -411,20 +412,11 @@ async function driveChain(
 
 export function resumeChains(deps: ChainDeps, parentSessionId: string): void {
 	const agentDir = deps.agentDir();
-	const dir = join(getSubagentsRootDir(agentDir), parentSessionId, "chain-plans");
 	const scope = deps.scope.current();
-	let files: string[];
-	try {
-		files = readdirSync(dir).filter((file) => file.endsWith(".json"));
-	} catch {
-		return;
-	}
 	if (!scope) return;
 	const recordOf = (runId: string) => deps.getRun(runId) ?? readPersistedRunRecord(agentDir, parentSessionId, runId);
-	for (const file of files) {
-		const planPath = join(dir, file);
-		const plan = readChainPlan(planPath);
-		if (!plan || plan.settled || deps.calls.kind(plan.chain)) continue;
+	for (const { path: planPath, plan } of listChainPlans(agentDir, parentSessionId)) {
+		if (plan.settled || deps.calls.kind(plan.chain)) continue;
 		const first = plan.ran[0] && recordOf(plan.ran[0].runId);
 		if (!first) {
 			plan.settled = true;

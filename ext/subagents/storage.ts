@@ -228,6 +228,21 @@ export function readChainPlan(path: string): ChainPlan | undefined {
 	}
 }
 
+export function listChainPlans(agentDir: string, parentSessionId: string): { path: string; plan: ChainPlan }[] {
+	if (!isSafePathSegment(parentSessionId)) return [];
+	const dir = join(getSubagentsRootDir(agentDir), parentSessionId, "chain-plans");
+	try {
+		return readdirSync(dir).flatMap((file) => {
+			if (!file.endsWith(".json")) return [];
+			const path = join(dir, file);
+			const plan = readChainPlan(path);
+			return plan ? [{ path, plan }] : [];
+		});
+	} catch {
+		return [];
+	}
+}
+
 export function readChainResult(
 	agentDir: string,
 	parentSessionId: string,
