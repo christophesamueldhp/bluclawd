@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { BLOCKING_PROMPT_KINDS } from "../agent-view/self-registration.ts";
 import { promptsFirst, startGeneration } from "./generation-protocol.ts";
+import { generationSlot } from "./generation-slot.ts";
 import { claimGeneration, type HostSeat } from "./generation-state.ts";
 import { NESTED_WORK_EVENT } from "./nested-runtime.ts";
 import { noteRunError, ORCHESTRATOR_ABSENT_AFTER_MS, PANE_ENDED } from "./rpc-host.ts";
@@ -44,6 +45,7 @@ export default function paneChild(pi: ExtensionAPI): void {
 	const pane = seat.spec.pane;
 	if (!pane) return;
 	const { spec } = seat;
+	const slot = generationSlot();
 	let awaiting = false;
 	const socket = process.env.TMUX?.split(",")[0];
 	const tmux = socket ? new Tmux(dirname(socket), undefined, { timeoutMs: 2000 }) : undefined;
@@ -122,9 +124,10 @@ export default function paneChild(pi: ExtensionAPI): void {
 		if (left) work.end(working ? { status: "stopped", error: "the user stopped its work in its pane" } : undefined);
 	};
 
-	pi.on("session_start", (event, started) => {
+	pi.on("session_start", async (event, started) => {
 		ctx = started;
 		if (event.reason !== "startup") return;
+		if (slot && !working) await slot.suspend();
 		checks = setInterval(() => {
 			followParent();
 			checkLeft();
@@ -160,11 +163,12 @@ export default function paneChild(pi: ExtensionAPI): void {
 		pi.events.on(NESTED_WORK_EVENT, (working) => work.nestedWorkChanged(working === true));
 	}
 
-	pi.on("agent_settled", (event, settled) => {
+	pi.on("agent_settled", async (event, settled) => {
 		ctx = settled;
 		if (done) return;
 		if (event.aborted) {
 			held = shown = true;
+			await slot?.suspend();
 			return;
 		}
 		void work.settled();

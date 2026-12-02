@@ -48,6 +48,7 @@ import {
 	settleCall,
 	settledMember,
 	storeManifest,
+	type WaitForRuns,
 } from "./settling.ts";
 import {
 	type ChainPlan,
@@ -96,6 +97,7 @@ export interface ChainDeps {
 	scope: Pick<ParentScopeChecks, "current" | "inScope" | "onBranch">;
 	context(): AdmissionContext | undefined;
 	calls: CallsUnderWay;
+	waitForRuns?: WaitForRuns;
 	notify(first: Readonly<SubagentRunRecord>, notice: { parentText: string; details: ChainResultDetails }): void;
 }
 
@@ -235,7 +237,12 @@ export async function runChain(
 		);
 	return settleCall(
 		settled,
-		{ background, signal: request.signal, notify: (notice) => deps.notify(start, notice) },
+		{
+			background,
+			signal: request.signal,
+			waitForRuns: deps.waitForRuns,
+			notify: (notice) => deps.notify(start, notice),
+		},
 		launched,
 		cancelled,
 	);

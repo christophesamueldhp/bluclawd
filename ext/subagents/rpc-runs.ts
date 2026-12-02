@@ -34,7 +34,13 @@ import {
 	runTaskText,
 	SUBAGENT_MESSAGE_TOOL,
 } from "./messages.ts";
-import { currentRunOwner, DELEGATE_TOOL, NESTED_RUN_CONTROLS, RPC_PROVIDER_EXTENSIONS_ENV } from "./nested-runtime.ts";
+import {
+	currentRunOwner,
+	DELEGATE_TOOL,
+	NESTED_RUN_CONTROLS,
+	RPC_PROVIDER_EXTENSIONS_ENV,
+	RUN_SLOT_ENV,
+} from "./nested-runtime.ts";
 import { truncateUtf8Safe } from "./results.ts";
 import { type RpcDenyRules, RUN_DEFINITION_FLAG, type RunPolicy, WRITE_TOOLS } from "./rpc-child.ts";
 import { prepareRpcHost, type RpcHostSpec } from "./rpc-host.ts";
@@ -333,6 +339,7 @@ export interface RunSlots {
 }
 
 export function daemonRunSlots(): RunSlots {
+	const parentRun = process.env[RUN_SLOT_ENV];
 	let sharedEnsure: Promise<boolean> | undefined;
 	return {
 		ensure: () => {
@@ -342,8 +349,8 @@ export function daemonRunSlots(): RunSlots {
 			return sharedEnsure;
 		},
 		claim: async (run, parent, signal) =>
-			(await new OrchestratorClient().claimRun(run, parent, signal)) ? "granted" : "waitExpired",
-		claimNow: (run, parent) => new OrchestratorClient().claimRunNow(run, parent),
+			(await new OrchestratorClient().claimRun(run, parent, signal, parentRun)) ? "granted" : "waitExpired",
+		claimNow: (run, parent) => new OrchestratorClient().claimRunNow(run, parent, parentRun),
 		launch: (run, host) => new OrchestratorClient().launchRun(run, host),
 		release: (run) => new OrchestratorClient().releaseRun(run),
 	};

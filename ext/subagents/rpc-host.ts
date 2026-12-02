@@ -3,12 +3,18 @@ import { appendFileSync, openSync, readFileSync, realpathSync, statSync, writeFi
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
-import type { RunHostLaunch } from "../../daemon/run-queue.ts";
+import { type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, type HostSeat, runOwnerAlive } from "./generation-state.ts";
-import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, type RunOwner } from "./nested-runtime.ts";
+import {
+	NESTED_WORK_STATUS,
+	RPC_PROVIDER_EXTENSIONS_ENV,
+	RUN_OWNER_ENV,
+	RUN_SLOT_ENV,
+	type RunOwner,
+} from "./nested-runtime.ts";
 import {
 	APPROVAL_CHECK_MS,
 	dialogAnswer,
@@ -91,15 +97,20 @@ function piEntry(): string {
 
 const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
 
-function childEnv(env: NodeJS.ProcessEnv, agentDir: string, orchestrates = false): NodeJS.ProcessEnv {
+function childEnv(env: NodeJS.ProcessEnv, runDir: string, spec: RpcHostSpec): NodeJS.ProcessEnv {
 	const kept = Object.fromEntries(
 		Object.entries(env).filter(
 			([key]) =>
 				(keptByRuns(key) && !ENDPOINT_ENV.includes(key)) ||
-				(orchestrates && (key === "PI_SERVER_DIR" || key === RPC_PROVIDER_EXTENSIONS_ENV)),
+				(spec.orchestrates && (key === "PI_SERVER_DIR" || key === RPC_PROVIDER_EXTENSIONS_ENV)),
 		),
 	);
-	return { ...kept, PI_CODING_AGENT_DIR: agentDir };
+	return {
+		...kept,
+		PI_CODING_AGENT_DIR: spec.agentDir,
+		...(spec.orchestrates ? { [RUN_OWNER_ENV]: JSON.stringify({ runDir, generation: spec.generation }) } : {}),
+		...(spec.orchestrates || spec.pane ? { [RUN_SLOT_ENV]: runQueueKey(basename(runDir), spec.generation) } : {}),
+	};
 }
 
 function paneChildEnv(
@@ -107,17 +118,16 @@ function paneChildEnv(
 	own: NodeJS.ProcessEnv,
 	runDir: string,
 	pane: NonNullable<RpcHostSpec["pane"]>,
-	agentDir: string,
-	orchestrates: boolean,
+	spec: RpcHostSpec,
 ): NodeJS.ProcessEnv {
 	const kept = Object.entries(own).filter(
 		(entry): entry is [string, string] =>
 			entry[1] !== undefined && (ENDPOINT_ENV.includes(entry[0]) || /^PI_\w*(DIR|ROOT)$/.test(entry[0])),
 	);
 	return {
-		...childEnv(launched, agentDir, orchestrates),
+		...childEnv(launched, runDir, spec),
 		...Object.fromEntries(kept),
-		PI_CODING_AGENT_DIR: agentDir,
+		PI_CODING_AGENT_DIR: spec.agentDir,
 		[RUN_PANE_ENV]: runDir,
 		[RUN_HOST_ENV]: String(process.pid),
 		[PANE_ENV]: pane.session,
@@ -212,15 +222,11 @@ async function host(runDir: string): Promise<void> {
 	}
 }
 
-function orchestrationEnv(runDir: string, spec: RpcHostSpec): NodeJS.ProcessEnv {
-	return spec.orchestrates ? { [RUN_OWNER_ENV]: JSON.stringify({ runDir, generation: spec.generation }) } : {};
-}
-
 async function rpcHost(runDir: string, seat: HostSeat): Promise<void> {
 	const { spec } = seat;
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
 		cwd: spec.cwd,
-		env: { ...childEnv(process.env, spec.agentDir, spec.orchestrates), ...orchestrationEnv(runDir, spec) },
+		env: childEnv(process.env, runDir, spec),
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
 	const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
@@ -380,10 +386,7 @@ async function paneHost(runDir: string, seat: HostSeat, pane: NonNullable<RpcHos
 	const saidBefore = stderrSize(runDir);
 	const child = spawn(process.execPath, [piEntry(), ...spec.args], {
 		cwd: spec.cwd,
-		env: {
-			...paneChildEnv(launched, process.env, runDir, pane, spec.agentDir, spec.orchestrates === true),
-			...orchestrationEnv(runDir, spec),
-		},
+		env: paneChildEnv(launched, process.env, runDir, pane, spec),
 		stdio: "inherit",
 	});
 	running = child;

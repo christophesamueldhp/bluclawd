@@ -19,6 +19,7 @@ import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions/policy.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
+import { generationSlot } from "./generation-slot.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { DELEGATE_TOOL, NESTED_RUN_CONTROLS } from "./nested-runtime.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
@@ -163,6 +164,17 @@ function unwritable(root: string | undefined, path: unknown, cwd: string, readOn
 
 export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined {
 	diag(getAgentDir(), "child.load");
+	const slot = generationSlot();
+	if (slot) {
+		pi.on("before_agent_start", async (_event, ctx) => {
+			try {
+				await slot.withSlot(() => {});
+			} catch (error) {
+				ctx.abort();
+				throw error;
+			}
+		});
+	}
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
 	pi.registerFlag(RUN_DEFINITION_FLAG, { description: "The run's admitted definition", type: "string" });
