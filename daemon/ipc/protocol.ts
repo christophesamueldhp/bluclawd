@@ -349,8 +349,8 @@ export type RefusedReason =
 /** Why a prompt never reached pi's turn: its pane went (reaped or unregistered) with it still queued,
  *  in its inbox or in pi, or pi dropped it from its queue (`dequeued`: a stopped turn, the dequeue key,
  *  or its session reloading or switching).
- *  `daemon_restarted`: a daemon before a restart accepted it, as the daemon answers a phone that
- *  asks about it (delivery.ts) and an older phone judges from the daemon's replay. */
+ *  `daemon_restarted`: an earlier Daemon lifetime accepted it, and the daemon still has no record
+ *  of it after the row's pane reports outcomes. */
 export type LostReason = "pane_gone" | "daemon_restarted" | "dequeued";
 
 /** What became of a prompt a phone sent, by the phone's id: pi started a turn with it (`taken`),
