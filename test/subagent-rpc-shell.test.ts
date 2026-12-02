@@ -114,12 +114,12 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 				{ text: "Finished." },
 			]);
 			real.start(["--", "delegate"]);
-			const pidFile = await waitFor(() => {
+			const pid = await waitFor(() => {
 				const path = join(worktreeOf(real, "worker"), "lingerer.pid");
-				return existsSync(path) && path;
+				const written = existsSync(path) ? Number(readFileSync(path, "utf8")) : NaN;
+				expect(written).toBeGreaterThan(1);
+				return written;
 			});
-			const pid = Number(readFileSync(pidFile, "utf8"));
-			expect(pid).toBeGreaterThan(1);
 			try {
 				const main = await real.waitForRequests("main", 2);
 				expect(toolResults(real.requests("worker")[2])).toEqual(["first\n", "alive\n"]);
