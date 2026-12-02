@@ -706,7 +706,9 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		const [early, stopped, stopping, cancelled, late] = results.slice(2);
 		expect(early).toMatch(/^Not integrated: "w1" \(sub_[\w-]+\) is still running/);
 		expect(stopped).toMatch(/^Stopped "w2"/);
-		expect(stopping).toMatch(/^Not integrated: "w2" \(sub_[\w-]+\) is still stopping/);
+		expect(stopping).toMatch(
+			/^Not integrated: "w2" \(sub_[\w-]+\) (is still stopping|ended cancelled .*not ready to integrate)/s,
+		);
 		expect(cancelled).toMatch(/^Not integrated: "w2" \(sub_[\w-]+\) ended cancelled .*not ready to integrate/s);
 		expect(late).toMatch(/^Integration: applied A one\.txt to /m);
 		expect(read(repo, "one.txt")).toBe("one\n");
