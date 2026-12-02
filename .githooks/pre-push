@@ -3,16 +3,11 @@
 # commit so uncommitted work can't make the result green or red.
 set -eu
 
-root=$(git rev-parse --show-toplevel)
-# Linked worktrees often have no install of their own; borrow the main checkout's.
-modules="$root/node_modules"
-[ -d "$modules" ] || modules="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/node_modules"
-dir=""
-cleanup() {
-	if [ -n "$dir" ]; then git -C "$root" worktree remove --force "$dir"; fi
-	dir=""
-}
-trap cleanup EXIT INT TERM
+# shellcheck source=scripts/check-worktree.sh
+. "$(dirname "$0")/../scripts/check-worktree.sh"
+trap remove_check_worktree EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # stdin lines: <local ref> <local sha> <remote ref> <remote sha>; an all-zero local sha is a branch deletion.
 shas=$(awk '$2 !~ /^0+$/ { print $2 }' | sort -u)
@@ -23,16 +18,18 @@ if [ -n "$shas" ]; then
 fi
 
 for sha in $shas; do
-	dir=$(mktemp -d)
-	git worktree add --quiet --detach "$dir" "$sha"
-	ln -s "$modules" "$dir/node_modules"
+	add_check_worktree "$sha"
 	echo "pre-push: checking $(git log -1 --format='%h %s' "$sha")"
 	# The steps of `npm run check`, spelled out so commits predating that script are checked too.
 	# Unset GIT_DIR and friends: git exports them to hooks, and tests that make their own repos would hit this one.
 	# shellcheck disable=SC2046
 	if ! (cd "$dir" && unset $(git rev-parse --local-env-vars) && npm run lint && npm run deadcode && npm run typecheck && npm test); then
+		if [ -f "$dir/.vitest/last-run.json" ] && mkdir -p "$root/.vitest" &&
+			mv -f "$dir/.vitest/last-run.json" "$root/.vitest/pre-push-last-run.json"; then
+			echo "pre-push: report $root/.vitest/pre-push-last-run.json"
+		fi
 		echo "pre-push: checks failed, push aborted (bypass with git push --no-verify)" >&2
 		exit 1
 	fi
-	cleanup
+	remove_check_worktree
 done

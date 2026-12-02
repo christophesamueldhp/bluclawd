@@ -272,6 +272,8 @@ bump is what would catch a break.
 npm run typecheck   # tsc --noEmit
 npm run lint        # biome check .
 npm test            # vitest
+scripts/rerun-failed.sh [report.json]              # rerun failures from a Vitest report at low worker count
+scripts/check-at.sh <commit> [vitest args...]     # check a commit in a detached worktree
 node --experimental-strip-types scripts/probe-extensions.ts   # what each extension registers
 ```
 
