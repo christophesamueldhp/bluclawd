@@ -101,7 +101,11 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			const pi = await startRealPi();
 			real = pi;
 			pi.script("main", [
-				{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate." } },
+				{
+					tool: "subagent",
+					args: { agent: relay, name: "lead", task: "Delegate." },
+					expectError: kind === "host" ? true : undefined,
+				},
 				{ text: "Received the Report." },
 			]);
 			pi.script("lead", [
@@ -119,6 +123,7 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 				({ role }) => role === "toolResult",
 			);
 			expect(report?.text).toContain(kind === "pi" ? "SIGKILL" : "host ended");
+			expect(report?.isError).toBe(kind === "host" ? true : undefined);
 			expect(processAlive(look.childPid)).toBe(false);
 		},
 	);
@@ -226,7 +231,7 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 				{ text: "Stopped the work." },
 			]);
 			pi.script("lead", [
-				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look around." } },
+				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look around." }, expectError: true },
 				{ text: "Received the Report." },
 			]);
 			pi.script("look", [{ text: "Still working.", until: join(pi.agentDir, "look.go") }]);
