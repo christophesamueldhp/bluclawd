@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import {
 	type ExtensionContext,
@@ -6,8 +7,10 @@ import {
 	SettingsManager,
 	type ToolLoadout,
 } from "@earendil-works/pi-coding-agent";
+import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
+import { fileToolRule } from "../permissions/rules.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
 import {
 	createInlineAgentDefinition,
@@ -31,7 +34,9 @@ import type { LaunchParams } from "./invocation.ts";
 import { PARENT_MESSAGE_ADDRESS } from "./messages.ts";
 import { resolveChildModelAndRuntime } from "./models.ts";
 import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";
+import type { RpcDenyRules, RunPolicy } from "./rpc-child.ts";
 import {
+	DELEGATE_TOOL,
 	narrowRunDefinition,
 	type RpcLaunch,
 	type RunDefinition,
@@ -71,12 +76,17 @@ import { legacyRunRefusal, type RunLaunch } from "./tmux-runs.ts";
 export const MAX_TASK_INPUT_BYTES = 32 * 1024;
 const MODEL_DEFAULT_THINKING = "model default";
 const QUEUE_DOWN = "the daemon that queues runs is not running and could not be started.";
-const BUILTIN_EXTENSIONS = ["codemode", "tool_search"];
+const INHERITABLE_DECLARED_TOOLS = ["codemode", "tool_search", DELEGATE_TOOL];
 export const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export function orchestratorTools(loadout: ToolLoadout): string[] {
 	const declared = new Set(loadout.declared.map((tool) => tool.name));
-	return [...loadout.callable.map((tool) => tool.name), ...BUILTIN_EXTENSIONS.filter((name) => declared.has(name))];
+	return [
+		...new Set([
+			...loadout.callable.map((tool) => tool.name),
+			...INHERITABLE_DECLARED_TOOLS.filter((name) => declared.has(name)),
+		]),
+	];
 }
 
 export type RunExecutionContext = { launch: RunLaunch } | { rpc: RpcLaunch };
@@ -128,6 +138,8 @@ export interface RunAdmissionDeps {
 	tools: () => readonly string[];
 	registeredTools: () => readonly string[];
 	ensureQueue: () => Promise<boolean>;
+	maxDepth?: () => number;
+	runPolicy?: () => RunPolicy | undefined;
 }
 
 export type AdmissionResult =
@@ -227,6 +239,22 @@ export function delegationDenied(
 	return delegationDeny.blocked ? (delegationDeny.reason ?? "Blocked by permission rule") : undefined;
 }
 
+function inheritedRunDeny(policy: RunPolicy): RpcDenyRules[] {
+	const { deny, workspace } = policy;
+	if (!workspace) return deny;
+	const rules = deny.flatMap(({ cwd, rules }) =>
+		rules.flatMap((rule) => {
+			const file = fileToolRule(rule);
+			if (!file) return [];
+			const path = resolveDenyRulePath(file.path, cwd, homedir());
+			return within(workspace.source, path)
+				? [`${file.verb}(/${join(workspace.root, relative(workspace.source, path))})`]
+				: [];
+		}),
+	);
+	return [...deny, { cwd: workspace.root, rules }];
+}
+
 export function invalidTaskText(task: string): string | undefined {
 	if (!task.trim()) return "Missing required parameter: task";
 	const bytes = Buffer.byteLength(task, "utf8");
@@ -261,6 +289,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 	const autoNameCounters = new Map<string, number>();
 	const reject = (error: string): Refusal => ({ ok: false, error });
 	const admits = new WeakMap<Checked, () => AdmissionResult>();
+	const maxDepth = () => deps.maxDepth?.() ?? forkSettings.DEFAULT_SUBAGENT_MAX_DEPTH;
 
 	const deniedReason = (agentName: string, ctx: AdmissionContext): string | undefined =>
 		delegationDenied(agentName, ctx.cwd, deps.agentDir(), ctx.isProjectTrusted());
@@ -361,9 +390,21 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 	const checkOnRpc = async (asked: LaunchEntry | ResumeEntry, ctx: AdmissionContext): Promise<Refusal | Passed> => {
 		const { scope, refuse, cannot } = asked;
 		const agentDir = deps.agentDir();
+		const orchestrator = deps.runPolicy?.();
+		if (deps.runPolicy && (orchestrator?.depth === undefined || !orchestrator.tools.includes(DELEGATE_TOOL))) {
+			return refuse("Cannot launch subagent: its orchestrator has no admitted delegation policy.");
+		}
+		const depth = (orchestrator?.depth ?? 0) + 1;
+		const limit = maxDepth();
+		if (depth > limit) return refuse(`Cannot launch subagent at depth ${depth}: subagents.maxDepth is ${limit}.`);
+		const canDelegate = depth < limit;
 
 		const denied = deniedReason(asked.agentName, ctx);
 		if (denied) return refuse(denied);
+		for (const { cwd, rules } of orchestrator?.deny ?? []) {
+			const inherited = evaluateSubagentDelegationDeny(rules, asked.agentName, cwd);
+			if (inherited.blocked) return refuse(inherited.reason ?? "Blocked by permission rule");
+		}
 		if (
 			asked.kind === "launch" &&
 			asked.launch.params.background === true &&
@@ -391,12 +432,15 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!resolved.ok) return refuse(resolved.error);
 		const { workspace } = resolved;
 		const { cwd } = workspace;
+		if (orchestrator && !within(orchestrator.workspace?.root ?? realpathSync(ctx.cwd), cwd)) {
+			return refuse(`Cannot launch subagent: ${cwd} is outside its orchestrator's workspace.`);
+		}
 		const read = rpcDenyRules(agentDir, [
 			{ cwd: ctx.cwd, trusted: projectTrusted },
 			{ cwd, trusted: workspace.trusted(cwd) },
 		]);
 		if (!read.ok) return refuse(read.error);
-		const { deny } = read;
+		const deny = orchestrator ? [...read.deny, ...inheritedRunDeny(orchestrator)] : read.deny;
 		const sandbox = admitRunSandboxInputs(SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), ctx.cwd);
 		if (!sandbox.ok) return refuse(sandbox.error);
 
@@ -417,7 +461,9 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 						);
 		if (!role.ok) return refuse(role.error);
 		const { definition } = role;
-		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools());
+		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools()).filter(
+			(tool) => (canDelegate || tool !== DELEGATE_TOOL) && (!orchestrator || orchestrator.tools.includes(tool)),
+		);
 		let tools: string[];
 		if (entry.kind === "resume") {
 			tools = narrowRunDefinition(entry.admitted, grantable, []).tools;
@@ -427,7 +473,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 		} else {
 			const shell = rpcRunMayShell(definition) ? await prepareRunContainment() : undefined;
-			const given = rpcRunTools(definition, grantable, shell);
+			const given = rpcRunTools(definition, grantable, shell, canDelegate);
 			if (!given.ok) return refuse(given.error);
 			tools = given.tools;
 		}
@@ -544,6 +590,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const model = { provider: childModel.model.provider, modelId: childModel.model.id, thinkingLevel };
 				const held: RunDefinition = {
 					...narrowRunDefinition(admitted, grantable, deny),
+					depth,
 					sandbox: narrowRunSandboxInputs(
 						admitted.sandbox,
 						rebaseRunSandboxInputs(sandbox.inputs, ctx.cwd, admitted.workspace?.baseline.source ?? cwd),
@@ -634,6 +681,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			};
 			const held: RunDefinition = {
 				...definition,
+				depth,
 				tools,
 				deny,
 				cwd: runCwd,

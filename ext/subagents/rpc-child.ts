@@ -37,7 +37,8 @@ export interface RpcDenyRules {
 	rules: string[];
 }
 
-interface RunPolicy {
+export interface RunPolicy {
+	depth?: number;
 	tools: string[];
 	deny: RpcDenyRules[];
 	workspace?: { root: string; source: string; gitDir: string };
@@ -50,6 +51,7 @@ const SHELL_EXCLUSIVE_FILE_TOOLS = ["read", "grep", "find", "ls", "edit", "write
 export const WRITE_TOOLS = ["edit", "write"];
 
 const runPolicySchema = Type.Object({
+	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 	tools: Type.Array(Type.String()),
 	deny: Type.Array(Type.Object({ cwd: Type.String(), rules: Type.Array(Type.String()) })),
 	workspace: Type.Optional(
@@ -62,16 +64,17 @@ const runPolicySchema = Type.Object({
 	sandbox: Type.Optional(Type.Unknown()),
 });
 
-function readPolicy(path: unknown): RunPolicy | undefined {
+function readRunPolicy(path: unknown): RunPolicy | undefined {
 	try {
 		if (typeof path !== "string") return undefined;
 		const data: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (!Value.Check(runPolicySchema, data)) return undefined;
-		const { tools, deny, workspace, shell, sandbox } = data;
+		const { depth, tools, deny, workspace, shell, sandbox } = data;
 		if (sandbox !== undefined && !isRunSandboxInputs(sandbox)) return undefined;
 		return {
 			tools,
 			deny,
+			depth,
 			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
 			...(shell && { shell }),
 			...(sandbox && { sandbox }),
@@ -142,7 +145,7 @@ function unwritable(workspace: RunPolicy["workspace"], path: unknown, cwd: strin
 	return undefined;
 }
 
-export default function rpcChild(pi: ExtensionAPI): void {
+export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined {
 	diag(getAgentDir(), "child.load");
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
@@ -150,7 +153,7 @@ export default function rpcChild(pi: ExtensionAPI): void {
 
 	let policy: RunPolicy | undefined;
 	const currentPolicy = () => {
-		policy ??= readPolicy(pi.getFlag(RUN_DEFINITION_FLAG));
+		policy ??= readRunPolicy(pi.getFlag(RUN_DEFINITION_FLAG));
 		return policy;
 	};
 
@@ -309,6 +312,11 @@ export default function rpcChild(pi: ExtensionAPI): void {
 	pi.on("user_bash", () => ({
 		result: { output: "Refused: a subagent run has no shell.", exitCode: 1, cancelled: false, truncated: false },
 	}));
+	return currentPolicy;
+}
+
+export default function rpcChild(pi: ExtensionAPI): void {
+	registerRunTools(pi);
 }
 
 function dropDeniedGrepLines(

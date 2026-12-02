@@ -88,6 +88,8 @@ async function setup(
 		pane?: string | null;
 		sameSession?: { cwd: string; agentDir: string; sessionManager: SessionManager };
 		queueDown?: boolean;
+		maxDepth?: RunAdmissionDeps["maxDepth"];
+		runPolicy?: RunAdmissionDeps["runPolicy"];
 		runPane?: () => string | undefined;
 	} = {},
 ) {
@@ -146,6 +148,8 @@ async function setup(
 		tools: () => options.tools ?? [],
 		registeredTools: () => [],
 		ensureQueue: async () => !options.queueDown,
+		maxDepth: options.maxDepth,
+		runPolicy: options.runPolicy,
 	};
 	const ctx: AdmissionContext = {
 		cwd,
@@ -219,6 +223,17 @@ const saveConversation = (agentDir: string, cwd: string) => {
 };
 
 describe("Run admission", () => {
+	it("refuses a launch past the depth limit before admitting a run", async () => {
+		const { launch, scheduler } = await setup({
+			maxDepth: () => 3,
+			runPolicy: () => ({ depth: 3, tools: ["subagent", "read"], deny: [] }),
+		});
+		expect(errorOf(await launch({ agent: "explorer", task: "Look around." }))).toBe(
+			"Cannot launch subagent at depth 4: subagents.maxDepth is 3.",
+		);
+		expect(scheduler.listRuns()).toEqual([]);
+	});
+
 	it("admits a saved role with the inherited model and the parent's thinking level, named after the role", async () => {
 		const { launch, storageDir } = await setup();
 		const first = await launch({ agent: "explorer", task: "Look." });
