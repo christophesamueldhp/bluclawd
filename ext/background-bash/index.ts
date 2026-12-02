@@ -168,6 +168,7 @@ const backgroundBash: InlineExtension = {
 		const cleanups: (() => void)[] = [];
 
 		const owner = () => ctx?.sessionManager?.getSessionId();
+		const foregroundShells = () => runningForegroundShells().filter((shell) => shell.owner === owner());
 
 		let shellPath: string | undefined;
 		let commandPrefix: string | undefined;
@@ -327,7 +328,7 @@ const backgroundBash: InlineExtension = {
 
 		const onForegroundChange = () => {
 			clearTimeout(hintTimer);
-			const shells = runningForegroundShells();
+			const shells = foregroundShells();
 			if (shells.length > 0) {
 				const due = Math.min(...shells.map((s) => s.startedAt)) + BACKGROUND_HINT_MS - Date.now();
 				hintTimer = setTimeout(() => tui?.requestRender(), Math.max(0, due));
@@ -420,7 +421,7 @@ const backgroundBash: InlineExtension = {
 					tui = widgetTui;
 					return {
 						render: () => {
-							const shells = runningForegroundShells();
+							const shells = foregroundShells();
 							if (!shells.some((s) => Date.now() - s.startedAt >= BACKGROUND_HINT_MS)) return [];
 							return [`     ${theme.fg("dim", backgroundHint())}`];
 						},
@@ -431,7 +432,7 @@ const backgroundBash: InlineExtension = {
 					ui.onTerminalInput((data) => {
 						// Ctrl+B is the editor's cursor-left, so the key is taken only while a
 						// foreground bash is running and would otherwise do nothing useful.
-						if (matchesKey(data, "ctrl+b") && detachAll("user") > 0) return { consume: true };
+						if (matchesKey(data, "ctrl+b") && detachAll("user", { owner: session }) > 0) return { consume: true };
 						// getFocusedComponent is on pi-tui's TUI class, not its TUI interface.
 						const focused = (tui as { getFocusedComponent?: () => unknown } | undefined)?.getFocusedComponent?.();
 						if (!tui || tui.hasOverlay() || !isEditor(focused)) {
