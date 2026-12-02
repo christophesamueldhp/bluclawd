@@ -58,6 +58,22 @@ describe("Prompt footprint", () => {
 		expect(system.sections?.memory).toContain("Memory index");
 	});
 
+	it("keeps the delegation guidance that the ceiling must not squeeze out", async () => {
+		const { tools } = await capturePrompt();
+		const description = tools.find((tool) => tool.name === "subagent")?.description ?? "";
+		expect(description).toContain("Do small work yourself");
+		expect(description).toContain("give them together as `tasks`");
+		expect(description).toContain("give them as `chain`");
+		expect(description).toContain("No sequence of roles is required");
+		expect(description).toContain("no need to fill every slot");
+		expect(description).toContain("A run that only reads shares your checkout and needs no worktree");
+		expect(description).toContain("`subagent_integrate`");
+		expect(description).not.toContain("A Report ends with what the runtime saw");
+		expect(description).toContain("Do not paste the conversation or large file contents");
+		expect(description).not.toContain("last write wins");
+		expect(description).not.toContain("Tightly coupled sequential steps");
+	});
+
 	it.each(Object.entries(RUN_CEILINGS))("a run of %s stays at or under its ceiling", async (role, ceiling) => {
 		asDarwin();
 		const { footprint } = await capturePrompt({ role });

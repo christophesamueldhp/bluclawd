@@ -31,6 +31,11 @@ for sha in $shas; do
 	# Unset GIT_DIR and friends: git exports them to hooks, and tests that make their own repos would hit this one.
 	# shellcheck disable=SC2046
 	if ! (cd "$dir" && unset $(git rev-parse --local-env-vars) && npm run lint && npm run deadcode && npm run typecheck && npm test); then
+		if [ -f "$dir/.vitest/last-run.json" ]; then
+			mkdir -p "$root/.vitest"
+			cp "$dir/.vitest/last-run.json" "$root/.vitest/pre-push-last-run.json"
+			echo "pre-push: test report kept in .vitest/pre-push-last-run.json" >&2
+		fi
 		echo "pre-push: checks failed, push aborted (bypass with git push --no-verify)" >&2
 		exit 1
 	fi
