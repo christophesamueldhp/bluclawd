@@ -117,6 +117,24 @@ describe("the daemon's queue of runs", () => {
 		expect([first.state.granted, second.state.granted]).toEqual([true, undefined]);
 	});
 
+	it("keeps a waiting run's priority between attempts to reclaim its slot", async () => {
+		const f = fixture(() => 1);
+		await f.claim("lead", "alpha").done;
+		f.launch("lead");
+		f.queue.suspend("lead");
+		await f.claim("worker", "beta").done;
+		f.launch("worker");
+
+		const wake = f.queue.wake("lead");
+		await vi.advanceTimersByTimeAsync(RUN_CLAIM_WAIT_MS);
+		expect(await wake).toBe(false);
+		const queued = f.claim("next", "beta");
+		f.end("worker");
+		await settle();
+		expect(queued.state.granted).toBeUndefined();
+		expect(await f.queue.wake("lead")).toBe(true);
+	});
+
 	it("launches each run's host as its orchestrator gave it", async () => {
 		const f = fixture();
 		f.claim("a1", "alpha");

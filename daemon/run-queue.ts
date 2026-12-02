@@ -70,12 +70,12 @@ export interface ActiveRun {
 	parent: string;
 	pid: number;
 	contained?: boolean;
-	waiting?: true;
+	slot?: "waiting" | "waking";
 }
 
 interface Entry {
 	parent: string;
-	state: "queued" | "granted" | "active" | "waiting";
+	state: "queued" | "granted" | "active" | NonNullable<ActiveRun["slot"]>;
 	answer?: (granted: boolean) => void;
 	claimedAt: number;
 	grantedAt?: number;
@@ -125,11 +125,11 @@ export class RunQueue {
 	constructor(deps: RunQueueDeps) {
 		this.deps = deps;
 		this.capacity = deps.capacity() ?? DEFAULT_CAPACITY;
-		for (const { run, parent, pid, contained, waiting } of deps.store?.load() ?? []) {
+		for (const { run, parent, pid, contained, slot } of deps.store?.load() ?? []) {
 			if (!this.holdsSlot(pid, markerOf(run, contained))) continue;
 			this.entriesInClaimOrder.set(run, {
 				parent,
-				state: waiting ? "waiting" : "active",
+				state: slot === "waiting" || slot === "waking" ? slot : "active",
 				claimedAt: deps.now(),
 				pid,
 				contained,
@@ -145,19 +145,11 @@ export class RunQueue {
 	}
 
 	private save(): void {
-		const active = [...this.entriesInClaimOrder].flatMap(([run, { parent, state, pid, contained }]): ActiveRun[] =>
-			pid === undefined
-				? []
-				: [
-						{
-							run,
-							parent,
-							pid,
-							...(contained ? { contained } : {}),
-							...(state === "waiting" ? { waiting: true } : {}),
-						},
-					],
-		);
+		const active = [...this.entriesInClaimOrder].flatMap(([run, { parent, state, pid, contained }]): ActiveRun[] => {
+			if (pid === undefined) return [];
+			const slot = state === "waiting" || state === "waking" ? state : undefined;
+			return [{ run, parent, pid, ...(contained ? { contained } : {}), ...(slot ? { slot } : {}) }];
+		});
 		saveForNextDaemon(this.deps.store, active);
 	}
 
@@ -188,7 +180,7 @@ export class RunQueue {
 				resolve(granted);
 			};
 			entry.answer = answer;
-			if (entry.state === "waiting") this.check();
+			if (entry.state === "waking") this.check();
 			else this.schedule();
 		});
 	}
@@ -259,6 +251,10 @@ export class RunQueue {
 		const entry = this.entriesInClaimOrder.get(run);
 		if (!entry || entry.pid === undefined) throw new Error(`run ${run} has no host`);
 		if (entry.state === "active") return Promise.resolve(true);
+		if (entry.state !== "waking") {
+			entry.state = "waking";
+			this.save();
+		}
 		this.capacity = this.deps.capacity() ?? this.capacity;
 		return this.waitForSlot(entry);
 	}
@@ -298,7 +294,7 @@ export class RunQueue {
 		while (held < this.capacity) {
 			const next = this.next();
 			if (!next) break;
-			if (next.state === "waiting") {
+			if (next.state === "waking") {
 				next.state = "active";
 				woke = true;
 			} else {
@@ -322,9 +318,8 @@ export class RunQueue {
 		let waking: Entry | undefined;
 		const servedAt = (entry: Entry) => this.served.get(entry.parent) ?? 0;
 		for (const entry of this.entriesInClaimOrder.values()) {
-			if (!entry.answer) continue;
-			if (entry.state === "waiting" && (!waking || servedAt(entry) < servedAt(waking))) waking = entry;
-			if (entry.state === "queued" && (!best || servedAt(entry) < servedAt(best))) best = entry;
+			if (entry.state === "waking" && (!waking || servedAt(entry) < servedAt(waking))) waking = entry;
+			if (entry.state === "queued" && entry.answer && (!best || servedAt(entry) < servedAt(best))) best = entry;
 		}
 		return waking ?? best;
 	}

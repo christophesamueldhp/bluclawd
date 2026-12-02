@@ -98,14 +98,13 @@ function childEnv(env: NodeJS.ProcessEnv, runDir: string, spec: RpcHostSpec): No
 		Object.entries(env).filter(
 			([key]) =>
 				(keptByRuns(key) && !ENDPOINT_ENV.includes(key)) ||
-				key === "PI_SERVER_DIR" ||
-				(spec.orchestrates && key === RPC_PROVIDER_EXTENSIONS_ENV),
+				(spec.orchestrates && (key === "PI_SERVER_DIR" || key === RPC_PROVIDER_EXTENSIONS_ENV)),
 		),
 	);
 	return {
 		...kept,
 		PI_CODING_AGENT_DIR: spec.agentDir,
-		[RUN_SLOT_ENV]: runQueueKey(basename(runDir), spec.generation),
+		...(spec.orchestrates || spec.pane ? { [RUN_SLOT_ENV]: runQueueKey(basename(runDir), spec.generation) } : {}),
 	};
 }
 
