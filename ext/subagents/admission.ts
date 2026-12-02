@@ -1,5 +1,4 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import {
 	type ExtensionContext,
@@ -7,10 +6,8 @@ import {
 	SettingsManager,
 	type ToolLoadout,
 } from "@earendil-works/pi-coding-agent";
-import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
-import { fileToolRule } from "../permissions/rules.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
 import {
 	createInlineAgentDefinition,
@@ -29,12 +26,13 @@ import {
 	generationState,
 	narrowGeneration,
 	runProcessesLeft,
+	workspaceDefinition,
 } from "./generation-state.ts";
 import type { LaunchParams } from "./invocation.ts";
 import { PARENT_MESSAGE_ADDRESS } from "./messages.ts";
 import { resolveChildModelAndRuntime } from "./models.ts";
 import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";
-import type { RpcDenyRules, RunPolicy } from "./rpc-child.ts";
+import { type RunPolicy, worktreeDenyRules } from "./rpc-child.ts";
 import {
 	DELEGATE_TOOL,
 	narrowRunDefinition,
@@ -45,12 +43,14 @@ import {
 	rpcRunMayShell,
 	rpcRunProviderRefusal,
 	rpcRunTools,
+	runDenyForSandbox,
 	WORKTREE_TOOLS,
 } from "./rpc-runs.ts";
 import {
 	admitRunSandboxInputs,
 	liveRunSandbox,
 	narrowRunSandboxInputs,
+	needsRunContainment,
 	rebaseRunSandboxInputs,
 	runSandboxPolicy,
 } from "./run-sandbox-inputs.ts";
@@ -212,6 +212,7 @@ interface ResumeEntry extends Entry {
 interface ResumedFrom {
 	runDir: string;
 	admitted: RunDefinition;
+	worktree: (RunDefinition & { workspace: IsolatedWorkspace }) | undefined;
 	sessionFile: string;
 }
 
@@ -243,22 +244,6 @@ export function delegationDenied(
 	const sm = SettingsManager.create(cwd, agentDir, { projectTrusted });
 	const delegationDeny = evaluateSubagentDelegationDeny(forkSettings.denyRules(sm), agentName, cwd);
 	return delegationDeny.blocked ? (delegationDeny.reason ?? "Blocked by permission rule") : undefined;
-}
-
-function inheritedRunDeny(policy: RunPolicy): RpcDenyRules[] {
-	const { deny, workspace } = policy;
-	if (!workspace) return deny;
-	const rules = deny.flatMap(({ cwd, rules }) =>
-		rules.flatMap((rule) => {
-			const file = fileToolRule(rule);
-			if (!file) return [];
-			const path = resolveDenyRulePath(file.path, cwd, homedir());
-			return within(workspace.source, path)
-				? [`${file.verb}(/${join(workspace.root, relative(workspace.source, path))})`]
-				: [];
-		}),
-	);
-	return [...deny, { cwd: workspace.root, rules }];
 }
 
 export function invalidTaskText(task: string): string | undefined {
@@ -333,16 +318,17 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		const left = runProcessesLeft(runDir);
 		if (left?.host) return cannot("its pi from before is still running.");
 		if (left) return cannot(`processes its earlier Generation started still run (process group ${left.group}).`);
-		if (admitted.workspace && !readOnly) {
-			const owner = worktreeOwner(admitted.workspace, agentDir, current.parentSessionId);
-			const lost = await restoreWorktree(admitted.workspace, owner);
+		const worktree = workspaceDefinition(runDir, current.generation);
+		if (worktree && !readOnly) {
+			const owner = worktreeOwner(worktree.workspace, agentDir, current.parentSessionId);
+			const lost = await restoreWorktree(worktree.workspace, owner);
 			if (lost) {
 				return cannot(
 					`${lost}. It resumes only in its own workspace, never in the checkout as it is now; its transcript and Reports are kept: spawn a new subagent and point it at ${current.reportPath ?? "its report"}.`,
 				);
 			}
 		}
-		return { ...entry, runDir, admitted, sessionFile };
+		return { ...entry, runDir, admitted, worktree, sessionFile };
 	};
 
 	const kindOf = (pane: { parentPane?: string }): LatestGenerationKind => (pane.parentPane ? "pane" : "rpc");
@@ -359,10 +345,15 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			if (denied) return denied;
 			const definition = generationDefinition(runDir, generation);
 			if (!definition) return "the definition it was admitted with is not stored";
-			const deny = rpcDenyRules(agentDir, [parent, { cwd: definition.cwd, trusted: definition.projectTrusted }]);
+			const state = definition.sandbox?.state;
+			const deny = rpcDenyRules(
+				agentDir,
+				[parent, { cwd: definition.cwd, trusted: definition.projectTrusted }],
+				state,
+			);
 			if (!deny.ok) return deny.error;
 			const narrowed = narrowRunDefinition(
-				definition,
+				{ ...definition, deny: runDenyForSandbox(definition.deny, state) },
 				rpcGrantableTools(deps.tools(), deps.registeredTools()),
 				deny.deny,
 			);
@@ -452,16 +443,21 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (orchestrator && !within(orchestrator.workspace?.root ?? realpathSync(ctx.cwd), cwd)) {
 			return refuse(`Cannot launch subagent: ${cwd} is outside its orchestrator's workspace.`);
 		}
-		const read = rpcDenyRules(agentDir, [
-			{ cwd: ctx.cwd, trusted: projectTrusted },
-			{ cwd, trusted: workspace.trusted(cwd) },
-		]);
-		if (!read.ok) return refuse(read.error);
-		const deny = orchestrator ? [...read.deny, ...inheritedRunDeny(orchestrator)] : read.deny;
 		const readSandbox = () =>
 			admitRunSandboxInputs(() => SettingsManager.create(ctx.cwd, agentDir, { projectTrusted }), ctx.cwd);
 		const checkedSandbox = readSandbox();
 		if (!checkedSandbox.ok) return refuse(checkedSandbox.error);
+		const checkedState = checkedSandbox.inputs.state;
+		const read = rpcDenyRules(
+			agentDir,
+			[
+				{ cwd: ctx.cwd, trusted: projectTrusted },
+				{ cwd, trusted: workspace.trusted(cwd) },
+			],
+			checkedState,
+		);
+		if (!read.ok) return refuse(read.error);
+		const deny = orchestrator ? [...read.deny, ...worktreeDenyRules(orchestrator)] : read.deny;
 
 		const role =
 			entry.kind === "resume"
@@ -483,19 +479,19 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools()).filter(
 			(tool) => (canDelegate || tool !== DELEGATE_TOOL) && (!orchestrator || orchestrator.tools.includes(tool)),
 		);
-		const parentSandboxUnavailable = checkedSandbox.inputs.state?.kind === "unavailable";
+		const needsContainment = needsRunContainment(checkedState);
 		let tools: string[];
 		if (entry.kind === "resume") {
 			tools = narrowRunDefinition(entry.admitted, grantable, []).tools;
-			if (tools.includes("bash") && !parentSandboxUnavailable) {
+			if (tools.includes("bash") && needsContainment) {
 				const shell = await prepareRunContainment();
 				if (!shell.ok) return cannot(`it runs commands, and a run gets no shell here: ${shell.reason}.`);
 			}
 		} else {
 			const shell = rpcRunMayShell(definition)
-				? parentSandboxUnavailable
-					? { ok: true as const }
-					: await prepareRunContainment()
+				? needsContainment
+					? await prepareRunContainment()
+					: { ok: true as const }
 				: undefined;
 			const given = rpcRunTools(definition, grantable, shell, canDelegate);
 			if (!given.ok) return refuse(given.error);
@@ -565,7 +561,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			if (!entry.inScope()) return entry.invalidated;
 			const sandbox = readSandbox();
 			if (!sandbox.ok) return refuse(sandbox.error);
-			const profile = runSandboxPolicy(sandbox.inputs.state)?.settings.profile?.kind;
+			const state = sandbox.inputs.state;
+			if (state?.kind !== checkedState?.kind)
+				return cannot("the sandbox state changed during Admission. Try again.");
+			const profile = runSandboxPolicy(state)?.settings.profile?.kind;
 			const readOnly = profile === "read-only";
 			if (entry.kind === "resume" && readOnly !== readOnlyAtCheck) {
 				return cannot("the sandbox's profile changed during its Resume. Try again.");
@@ -576,7 +575,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const checkRead = liveRunSandbox.get()?.checkRead;
 				const source =
 					entry.kind === "resume"
-						? entry.admitted.workspace?.baseline.source
+						? entry.worktree?.workspace.baseline.source
 						: typeof shared === "object"
 							? shared.baseline.source
 							: needsWorktree
@@ -623,7 +622,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			const root = readOnly
 				? undefined
 				: entry.kind === "resume"
-					? entry.admitted.workspace?.root
+					? entry.worktree?.workspace.root
 					: typeof shared === "object"
 						? shared.root
 						: undefined;
@@ -647,36 +646,51 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const invalidTask = typed ? undefined : invalidTaskText(task);
 				if (invalidTask) return refuse(invalidTask);
 				const model = { provider: childModel.model.provider, modelId: childModel.model.id, thinkingLevel };
-				const { workspace: originalWorkspace, ...original } = admitted;
+				const { workspace: _initialWorkspace, ...original } = admitted;
+				const retained = readOnly ? undefined : entry.worktree;
+				const needsFirstWorktree = state?.kind === "off" && needsWorktree && !retained;
+				let isolated = retained?.workspace;
+				let runCwd = retained?.cwd ?? target;
+				if (isolated && !worktreeInPlace(isolated, runDir)) {
+					return cannot("its worktree was cleaned up meanwhile.");
+				}
+				if (needsFirstWorktree) {
+					const captured = captureRunBaseline(target, current.runId);
+					if (!captured.ok) return cannotIsolate(captured.error);
+					isolated = { root: worktreePath(agentDir, current.runId), baseline: captured.baseline };
+					runCwd = join(isolated.root, captured.cwd);
+				}
+				const abandonFirstWorktree = () => {
+					if (needsFirstWorktree && isolated) dropRunBaseline(isolated.baseline);
+				};
 				const priorSandbox = generationDefinition(runDir, current.generation)?.sandbox ?? admitted.sandbox;
-				const source = readOnly ? target : (originalWorkspace?.baseline.source ?? target);
+				const source = isolated?.baseline.source ?? target;
 				const held: RunDefinition = {
-					...narrowRunDefinition(original, grantable, deny),
+					...narrowRunDefinition({ ...original, deny: runDenyForSandbox(original.deny, state) }, grantable, deny),
 					depth,
 					rootOrchestrator,
 					sandbox: narrowRunSandboxInputs(
 						priorSandbox &&
 							rebaseRunSandboxInputs(
 								priorSandbox,
-								priorSandbox.releaseCwd ?? originalWorkspace?.baseline.source ?? admitted.cwd,
+								priorSandbox.releaseCwd ?? entry.worktree?.workspace.baseline.source ?? admitted.cwd,
 								source,
 							),
 						rebaseRunSandboxInputs(sandbox.inputs, sandbox.inputs.releaseCwd ?? ctx.cwd, source),
 					),
-					cwd: target,
-					...(!readOnly && originalWorkspace && { workspace: originalWorkspace }),
+					cwd: runCwd,
+					...(isolated && { workspace: isolated }),
 					projectTrusted: admitted.projectTrusted && workspace.trusted(target),
 					admitted: model,
 				};
-				if (held.workspace && !worktreeInPlace(held.workspace, runDir)) {
-					return cannot("its worktree was cleaned up meanwhile.");
-				}
 				const generation = current.generation + 1;
 				try {
 					if (!admitGeneration(runDir, generation, held)) {
+						abandonFirstWorktree();
 						return cannot(`another Resume of it already started its generation ${generation}.`);
 					}
 				} catch (error) {
+					abandonFirstWorktree();
 					return cannot(`storage is unavailable (${error instanceof Error ? error.message : String(error)}).`);
 				}
 				const resumed = deps.scheduler.resume(
@@ -691,6 +705,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 								...model,
 								task,
 								sessionFile: entry.sessionFile,
+								...(needsFirstWorktree && { worktreeMade: false }),
 								...("typed" in instruction || instruction.from === "user" ? { taskFrom: "user" as const } : {}),
 								...(changes.keepWorktree ? { keepWorktree: true } : {}),
 								...pane,
@@ -702,7 +717,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					entry.known ? undefined : { ...current, sessionEpoch: scope.sessionEpoch },
 					{ ...model, kind: kindOf(pane), cwd: held.cwd },
 				);
-				if (!resumed.ok) return refuse(resumed.error);
+				if (!resumed.ok) {
+					abandonFirstWorktree();
+					return refuse(resumed.error);
+				}
 				return { ok: true, handle: resumed.handle };
 			}
 
@@ -891,6 +909,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			if (!definition || !spec) return false;
 			const { workspace } = definition;
 			const inheritsChainWorktree = workspace !== undefined && basename(workspace.root) !== run.runId;
+			const firstResumeWorktree =
+				workspace !== undefined &&
+				spec.sessionFile !== undefined &&
+				!workspaceDefinition(runDir, run.generation - 1);
 			const pane = spec.pane && { ...spec.pane, parent: deps.pane() ?? spec.pane.parent };
 			const plan = run.chain && readChainPlan(chainPlanPath(agentDir, run.parentSessionId, run.chain));
 			const stepKeepsWorktree =
@@ -912,6 +934,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 							task: "",
 							...(spec.sessionFile ? { sessionFile: spec.sessionFile } : {}),
 							...(inheritsChainWorktree ? { worktreeMade: true } : {}),
+							...(firstResumeWorktree ? { worktreeMade: false } : {}),
 							...(stepKeepsWorktree ? { keepWorktree: true } : {}),
 							...(pane ? { parentPane: pane.parent } : {}),
 							recovered: pane ? { ...spec, pane } : spec,

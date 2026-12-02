@@ -501,15 +501,20 @@ included, never by its instructions:
   the orchestrator's custom read roots. When the orchestrator's sandbox is unavailable, the run
   refuses `write`, `edit`, `grep` and `bash` with the reason. If the policy is valid, `read`, `ls`
   and `find` can still use it. See [Sandbox](#sandbox).
+- With the sandbox off, a run's shell can write outside its worktree and read credential files
+  and variables. It inherits the shell environment with `BLUCLAWD_*`, `PI_SERVER_DIR`, `TMUX`, and
+  `TMUX_PANE` removed. User deny rules still apply. The `write` and `edit` tools are limited to
+  the worktree and refuse `.git` paths. A writer first admitted under the read-only profile gets
+  its worktree on its first sandbox-off Resume.
 - MCP tools and tool search are refused. At the depth limit, a run does not receive `subagent`.
 - A tool named with a trailing `?` is given only where it can be; any other the run cannot be given
   refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?, subagent?`.
 - The run is held to your deny rules and those of its own directory, in its project's trust, as
   admitted. A later change to its role, your settings or your tools never widens a queued or resumed run.
-- Runs take the orchestrator's default-secret switch, effective releases, and
-  `search.respectGitignore` at Admission and Resume. Resume can only narrow the secret and release
-  settings. Only the user can grant releases from the orchestrator's terminal.
-  Runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
+- Runs take `search.respectGitignore` at Admission and Resume. With the sandbox on, they use the
+  orchestrator's default-secret switch and effective releases. Resume can only narrow the secret
+  and release settings. Only the user can grant releases from the orchestrator's terminal.
+  Contained runs also keep their own denies for `~/.gnupg`, `~/.config/gcloud`,
   `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` and `~/Library/Keychains`, as well as the
   agent and server state.
 
@@ -835,7 +840,7 @@ It is read when a session starts, so `/reload` after editing:
   could change. It is compiled when the sandbox starts, so without the Command Line Tools
   (`xcode-select --install`) commands run unreaped, and pi warns at session start. An escaped
   descendant keeps the sandbox's limits.
-- A subagent run keeps its own sandbox for commands and file tools. Its commands write in its
+- A run admitted with the sandbox on uses its own sandbox for commands and file tools. Its commands write in its
   own temp directory and, for a run with an isolated worktree, in that worktree. The worktree's `.git`,
   the Git directory it shares and the run's own state (approvals, inbox, definition) stay protected. It reads nothing of
   `~/.pi/agent` but its worktree, nor what a `Read` rule denies, in the checkout or its copy in the worktree,

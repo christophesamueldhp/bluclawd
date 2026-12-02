@@ -63,7 +63,7 @@ import {
 	sealRunInbox,
 } from "./run-mailbox.ts";
 import { endHostGroup, stopRpcHost, until } from "./run-processes.ts";
-import type { RunSandboxInputs } from "./run-sandbox-inputs.ts";
+import { needsRunContainment, type RunSandboxInputs, type RunSandboxState } from "./run-sandbox-inputs.ts";
 import { RUN_SANDBOX_RUNTIME_TOOLS, runShellTmp } from "./run-shell.ts";
 import { nestedSessionId, stopNestedRuns, stoppedNestedRunLabels } from "./run-tree.ts";
 import {
@@ -223,6 +223,7 @@ const absoluteRead = (path: string) => `Read(/${path})`;
 export function rpcDenyRules(
 	agentDir: string,
 	dirs: { cwd: string; trusted: boolean }[],
+	state?: RunSandboxState,
 ): { ok: true; deny: RpcDenyRules[] } | { ok: false; error: string } {
 	const deny: RpcDenyRules[] = [];
 	for (const { cwd, trusted } of dirs) {
@@ -239,20 +240,30 @@ export function rpcDenyRules(
 		}
 		deny.push({ cwd, rules: forkSettings.denyRules(settings) });
 	}
-	return {
-		ok: true,
-		deny: [
-			...deny,
-			{
-				cwd: homedir(),
-				rules: [
-					...ADDITIONAL_HOME_CREDENTIALS,
-					...["auth.json", "models.json"].map((name) => absoluteRead(join(agentDir, name))),
-					...ownAndDefaultServerDirs().map((dir) => absoluteRead(join(dir, "**"))),
-				],
-			},
-		],
-	};
+	if (state?.kind !== "off") {
+		deny.push({
+			cwd: homedir(),
+			builtIn: true,
+			rules: [
+				...ADDITIONAL_HOME_CREDENTIALS,
+				...["auth.json", "models.json"].map((name) => absoluteRead(join(agentDir, name))),
+				...ownAndDefaultServerDirs().map((dir) => absoluteRead(join(dir, "**"))),
+			],
+		});
+	}
+	return { ok: true, deny };
+}
+
+export function runDenyForSandbox(deny: RpcDenyRules[], state: RunSandboxState | undefined): RpcDenyRules[] {
+	if (state?.kind !== "off") return deny;
+	return deny.filter(({ rules, builtIn }, index) => {
+		const legacyBuiltIn =
+			index >= 2 &&
+			ADDITIONAL_HOME_CREDENTIALS.every((rule, i) => rules[i] === rule) &&
+			rules[ADDITIONAL_HOME_CREDENTIALS.length]?.endsWith("/auth.json)") &&
+			rules[ADDITIONAL_HOME_CREDENTIALS.length + 1]?.endsWith("/models.json)");
+		return !builtIn && !legacyBuiltIn;
+	});
 }
 
 function paneExtensions(agentDir: string, cwd: string): string[] {
@@ -311,7 +322,7 @@ export const REPORT_INSTRUCTIONS = [
 ].join("\n");
 
 export function runInstructions(
-	definition: Pick<AgentDefinition, "instructions">,
+	definition: Pick<RunDefinition, "instructions" | "sandbox">,
 	tools: readonly string[],
 	workspace: IsolatedWorkspace | undefined,
 ): string {
@@ -322,6 +333,7 @@ export function runInstructions(
 					workspace,
 					tools.some((tool) => WORKTREE_TOOLS.includes(tool)),
 					tools.includes("bash"),
+					definition.sandbox?.state?.kind !== "off",
 				)}`
 			: "") +
 		REPORT_INSTRUCTIONS
@@ -498,7 +510,7 @@ export async function executeRpcRun(
 	let contained: RunContainment | undefined;
 	const host = prepareRpcHost(launch.runDir, spec);
 	if (
-		launch.definition.sandbox?.state?.kind !== "unavailable" &&
+		needsRunContainment(launch.definition.sandbox?.state) &&
 		launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))
 	) {
 		const testStarted = Date.now();
@@ -520,7 +532,7 @@ export async function executeRpcRun(
 	const taken = found && "hostPid" in found ? found.hostPid : undefined;
 	if (
 		workspace &&
-		!launch.sessionFile &&
+		(!launch.sessionFile || launch.worktreeMade === false) &&
 		!launch.worktreeMade &&
 		!taken &&
 		!(recovered && existsSync(workspace.root))
@@ -528,6 +540,9 @@ export async function executeRpcRun(
 		try {
 			await materializeWorktree(workspace);
 		} catch (error) {
+			if (launch.sessionFile) {
+				discardWorktree(workspace, { agentDir: launch.agentDir, runId: record.runId, runDir: launch.runDir });
+			}
 			return didNotStart(
 				`its worktree could not be made (${error instanceof Error ? error.message : String(error)})`,
 			);

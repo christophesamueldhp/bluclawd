@@ -62,7 +62,7 @@ export function registerWorkspaceCleanup(
 			};
 			const seen = new Set<string>();
 			const worktrees = runs.flatMap((run) => {
-				const workspace = runWorkspace(runDirOf(run));
+				const workspace = runWorkspace(runDirOf(run), run.generation);
 				if (!workspace || seen.has(workspace.root)) return [];
 				seen.add(workspace.root);
 				return [{ run, workspace, owner: worktreeOwner(workspace, agentDir, run.parentSessionId) }];

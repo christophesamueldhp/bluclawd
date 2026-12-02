@@ -52,8 +52,19 @@ export function generationDefinition(runDir: string, generation: number): RunDef
 	return valid ? definition : undefined;
 }
 
-export function runWorkspace(runDir: string): IsolatedWorkspace | undefined {
-	return generationDefinition(runDir, 0)?.workspace;
+export function workspaceDefinition(
+	runDir: string,
+	through: number,
+): (RunDefinition & { workspace: IsolatedWorkspace }) | undefined {
+	for (let generation = 0; generation <= through; generation++) {
+		const definition = generationDefinition(runDir, generation);
+		if (definition?.workspace) return { ...definition, workspace: definition.workspace };
+	}
+	return undefined;
+}
+
+export function runWorkspace(runDir: string, through = 0): IsolatedWorkspace | undefined {
+	return workspaceDefinition(runDir, through)?.workspace;
 }
 
 const readState = (runDir: string) => readJson(statePath(runDir)) as RpcHostState | undefined;
