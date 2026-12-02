@@ -490,9 +490,10 @@ by default, and a limit of 1 allows only the user's session to delegate. At the 
 `subagent` or `subagent_integrate` tool. Admission refuses launches past the limit. An invalid value
 warns and uses 3. Project settings cannot change the limit.
 
-Pane runs are enabled by default for interactive pi sessions in agent view's tmux. You can open,
-watch, and type in a pane run. Print, JSON, and RPC sessions launch RPC runs. To turn pane runs off,
-set `subagents.panes` to `false` in the global pi `settings.json`. Bluclawd ignores the project
+Pane runs are enabled by default when the user's pi session is interactive and in agent view's tmux.
+You can open, watch, and type in a pane run. A user's session in print, JSON, or RPC mode launches RPC
+runs throughout its tree. To turn pane runs off, set `subagents.panes` to `false` in the global pi
+`settings.json`. Bluclawd ignores the project
 setting and warns once. Launch, Resume, and recovery of an unstarted generation use the current
 settings and pane. A generation that already started keeps its host. Agent view's runs fold lists
 open runs under the user's session, with each nested run indented under its orchestrator.

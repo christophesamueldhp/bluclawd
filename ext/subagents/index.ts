@@ -337,8 +337,9 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 
 		const runPane = async (): Promise<string | undefined> => {
 			const ctx = parentScope.context();
-			if (ctx?.mode !== "tui") return undefined;
+			if (!ctx) return undefined;
 			const root = options.runPolicy?.()?.rootOrchestrator;
+			if (root ? root.headless : ctx.mode !== "tui") return undefined;
 			if (!root && !pane) return undefined;
 			const settings = SettingsManager.create(ctx.cwd, resolveAgentDir(), { projectTrusted: false });
 			if (!runsInPanes(settings)) return undefined;

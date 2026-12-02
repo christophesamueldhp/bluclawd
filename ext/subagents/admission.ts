@@ -571,9 +571,15 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!(await deps.ensureQueue())) return cannot(QUEUE_DOWN);
 		const parentPane = await deps.runPane();
 		const pane = parentPane ? { parentPane } : {};
-		const rootOrchestrator = deps.runPolicy
+		const rootOrchestrator: RunPolicy["rootOrchestrator"] = deps.runPolicy
 			? orchestrator?.rootOrchestrator
-			: { sessionId: scope.parentSessionId, cwd: ctx.cwd, projectTrusted, pane: deps.pane() };
+			: {
+					sessionId: scope.parentSessionId,
+					cwd: ctx.cwd,
+					projectTrusted,
+					pane: deps.pane(),
+					headless: ctx.mode === "tui" ? undefined : true,
+				};
 		const admitWithoutAwaiting = (): AdmissionResult => {
 			if (!entry.inScope()) return entry.invalidated;
 			const sandbox = readSandbox();

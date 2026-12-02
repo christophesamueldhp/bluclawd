@@ -71,7 +71,7 @@ A run whose generation runs as an interactive pi in a pane of agent view's priva
 _Avoid_: run in a pane, run in tmux (for a legacy run)
 
 **RPC run**:
-A run whose generation runs on pi's RPC without a pane. It is the fallback for print, JSON, and RPC sessions, for sessions outside agent view's tmux, and when pane runs are disabled in global settings. Its model sees exactly what a pane run's would.
+A run whose generation runs on pi's RPC without a pane. It is the fallback when the user's session is in print, JSON, or RPC mode, when it is outside agent view's tmux, and when pane runs are disabled in global settings. Its model sees exactly what a pane run's would.
 _Avoid_: run on pi's RPC, RPC run for every run since ADR-0010
 
 **Legacy run**:

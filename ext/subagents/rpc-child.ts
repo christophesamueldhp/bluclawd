@@ -53,6 +53,7 @@ const rootOrchestratorSchema = Type.Object({
 	cwd: Type.String(),
 	projectTrusted: Type.Boolean(),
 	pane: Type.Optional(Type.String()),
+	headless: Type.Optional(Type.Literal(true)),
 });
 
 export interface RunPolicy {
