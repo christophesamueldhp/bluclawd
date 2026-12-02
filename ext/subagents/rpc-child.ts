@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import {
 	type BashOperations,
@@ -14,10 +15,12 @@ import {
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
+import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { diag } from "../_shared/diag.ts";
 import { resolveToCwd } from "../_shared/path-resolve.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { evaluateToolCallDeny, filterDeniedGrepToolResult } from "../permissions/policy.ts";
+import { fileToolRule } from "../permissions/rules.ts";
 import type { AskNetwork } from "../sandbox/runtime.ts";
 import { PARENT_MESSAGE_ADDRESS, SUBAGENT_MESSAGE_TOOL } from "./messages.ts";
 import { askRunApproval, NETWORK_ACCESS } from "./run-approvals.ts";
@@ -39,6 +42,7 @@ export const RUN_DEFINITION_FLAG = "bluclawd-run-definition";
 export interface RpcDenyRules {
 	cwd: string;
 	rules: string[];
+	builtIn?: true;
 }
 
 export interface RunPolicy {
@@ -54,10 +58,27 @@ const SHELL_EXCLUSIVE_FILE_TOOLS = ["read", "grep", "find", "ls", "edit", "write
 
 export const WRITE_TOOLS = ["edit", "write"];
 
+export function worktreeDenyRules({ deny, workspace }: RunPolicy): RpcDenyRules[] {
+	if (!workspace) return deny;
+	const rules = deny.flatMap(({ cwd, rules }) =>
+		rules.flatMap((rule) => {
+			const file = fileToolRule(rule);
+			if (!file) return [];
+			const path = resolveDenyRulePath(file.path, cwd, homedir());
+			return within(workspace.source, path)
+				? [`${file.verb}(/${join(workspace.root, relative(workspace.source, path))})`]
+				: [];
+		}),
+	);
+	return [...deny, { cwd: workspace.root, rules }];
+}
+
 const runPolicySchema = Type.Object({
 	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 	tools: Type.Array(Type.String()),
-	deny: Type.Array(Type.Object({ cwd: Type.String(), rules: Type.Array(Type.String()) })),
+	deny: Type.Array(
+		Type.Object({ cwd: Type.String(), rules: Type.Array(Type.String()), builtIn: Type.Optional(Type.Literal(true)) }),
+	),
 	workspace: Type.Optional(
 		Type.Object({
 			root: Type.String(),
@@ -208,17 +229,21 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 		);
 		const inputs = admitted.sandbox ?? defaultRunSandboxInputs;
 		const state = inputs.state;
-		const policy = sandbox.delegationPolicy;
-		liveRunSandbox.set({
-			inputs: {
-				...inputs,
-				releaseCwd: policy.cwd,
-				state: state?.kind === "off" || state?.kind === "unavailable" ? state : { kind: "on", ...policy },
-			},
-			checkRead: sandbox.checkRead,
-		});
-		if (admitted.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
-			void sandbox.prepare().catch(() => {});
+		if (sandbox.kind === "off") {
+			liveRunSandbox.set({ inputs: { ...inputs, releaseCwd: sandbox.cwd } });
+		} else {
+			const policy = sandbox.delegationPolicy;
+			liveRunSandbox.set({
+				inputs: {
+					...inputs,
+					releaseCwd: policy.cwd,
+					state: state?.kind === "unavailable" ? state : { kind: "on", ...policy },
+				},
+				checkRead: sandbox.checkRead,
+			});
+			if (admitted.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
+				void sandbox.prepare().catch(() => {});
+			}
 		}
 		const tools = new Set(admitted.tools);
 		const { read, ls, find, grep, write, edit } = sandbox.fileTools;
@@ -265,7 +290,8 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 			if (refused) return { block: true, reason: refused };
 		}
 		const shellEnv = event.toolName === "bash" ? shell.commandEnv() : undefined;
-		for (const { cwd, rules } of admitted.deny) {
+		const deny = event.toolName === "bash" && state?.kind === "off" ? worktreeDenyRules(admitted) : admitted.deny;
+		for (const { cwd, rules } of deny) {
 			for (const [input, at] of spellings(
 				event.input as Record<string, unknown>,
 				ctx.cwd,
@@ -401,9 +427,9 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 			shell = createRunShell(scope, { ...options, ask });
 			return shell;
 		},
-		policyError: () => shell?.policyError() ?? Promise.resolve("the run sandbox is not ready"),
+		policyError: () => (shell ? shell.policyError() : Promise.resolve("the run sandbox is not ready")),
 		commandEnv: () => shell?.commandEnv(),
-		tmp: () => shell?.tmp,
+		tmp: () => (shell?.kind === "contained" ? shell.tmp : undefined),
 		tool: {
 			...base,
 			executionMode: "sequential" as const,
