@@ -253,6 +253,9 @@ invalid wake-up IDs. The daemon writes these warnings to `~/.pi/server/wakeups.l
 If you set `PI_SERVER_DIR`, the log is at `$PI_SERVER_DIR/wakeups.log`. Otherwise, if you set
 `PI_CONFIG_DIR`, the log is at `$PI_CONFIG_DIR/server/wakeups.log`.
 
+After three failed attempts to reopen a session, the daemon logs the session file and the reason
+in `wakeups.log`. It keeps the pending wake-ups so they can fire when the session next opens.
+
 
 ## Updating
 
