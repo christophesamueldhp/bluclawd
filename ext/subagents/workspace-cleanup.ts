@@ -44,7 +44,7 @@ export function registerWorkspaceCleanup(
 			};
 			const running = busy();
 			if (running) return tell(running, "warning");
-			const workspace = runWorkspace(runDir);
+			const workspace = runWorkspace(runDir, record.generation);
 			if (!workspace) {
 				return tell(`${label} has no worktree of its own: it worked in ${record.cwd}, which stays.`, "warning");
 			}

@@ -82,6 +82,10 @@ export function runSandboxPolicy(state: RunSandboxState | undefined) {
 	return state?.kind === "on" ? state : state?.kind === "unavailable" ? state.policy : undefined;
 }
 
+export function needsRunContainment(state: RunSandboxState | undefined): boolean {
+	return state?.kind !== "off" && state?.kind !== "unavailable";
+}
+
 export function admitRunSandboxInputs(
 	readSettings: () => SettingsManager,
 	cwd: string,

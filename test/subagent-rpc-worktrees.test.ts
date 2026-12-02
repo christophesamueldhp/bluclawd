@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	conversation,
+	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
 	hasTmux,
@@ -93,8 +94,10 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 	});
 
 	it("edits a worktree of its own, made from the checkout as it was at its Admission, and leaves the checkout alone", async () => {
-		const real = await startOrchestrator();
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
 		pi = real;
+		addSettings(real, { sandbox: { enabled: true } });
 		const repo = real.cwd;
 		dirtyRepository(repo);
 		const before = checkoutState(repo);
