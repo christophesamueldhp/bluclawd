@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 import { getDeletedPath, getInstancesPath, getWakeupsPath } from "./config.ts";
 import { ensureOwnerOnlyServerDir } from "./paths.ts";
 import type { ActiveRun } from "./run-queue.ts";
@@ -11,10 +13,25 @@ type SessionFilePath = string;
 type EpochMs = number;
 
 export interface DeletedRow {
-	paneId?: TmuxSessionName;
+	rowId?: string;
+	paneId?: string;
+	pane?: TmuxSessionName;
 	sessionFile?: SessionFilePath;
 	goneAt?: EpochMs;
+	resumed?: true;
 }
+
+const silentRow = Type.Object({
+	rowId: Type.String(),
+	paneId: Type.String(),
+	pane: Type.String(),
+	sessionFile: Type.Optional(Type.String()),
+	cwd: Type.String(),
+	createdAt: Type.String(),
+	parent: Type.Optional(Type.String()),
+});
+type SilentRow = Static<typeof silentRow>;
+const silentRowsPath = (dir: string) => join(dir, "silent.json");
 
 function writeJsonAtomically(path: string, value: unknown): void {
 	const tmpPath = `${path}.tmp`;
@@ -54,6 +71,20 @@ export function loadDeleted(dir: string): DeletedRow[] {
 export function saveDeleted(dir: string, deleted: DeletedRow[]): void {
 	ensureOwnerOnlyServerDir(dir);
 	writeJsonAtomically(getDeletedPath(dir), deleted);
+}
+
+export function loadSilent(dir: string): SilentRow[] {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(silentRowsPath(dir), "utf-8"));
+		return Array.isArray(parsed) ? parsed.filter((row) => Value.Check(silentRow, row)) : [];
+	} catch {
+		return [];
+	}
+}
+
+export function saveSilent(dir: string, silent: SilentRow[]): void {
+	ensureOwnerOnlyServerDir(dir);
+	writeJsonAtomically(silentRowsPath(dir), silent);
 }
 
 export function loadWakeups(dir: string): HeldWakeups[] {
