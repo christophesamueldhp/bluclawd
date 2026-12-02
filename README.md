@@ -203,6 +203,8 @@ bluclawd adds these names and behaviours on top of pi's own commands:
 | `exit`, `/exit`, `quit`, `:q`, `:q!`, `:wq`, `:wq!` alone at the prompt | case-insensitive in every interactive session. They quit pi outside tmux. In tmux they end a normal session or detach from a background session (see [Session switching](#session-switching)) |
 | `/help` | all of the above, grouped |
 
+Ctrl+B moves only the current session's foreground shells to the background.
+
 bluclawd draws no footer of its own. Its footer items go through pi's `setStatus`, keyed so they
 sort in this order: `⏵⏵ always (alt+m to cycle)`, then the background-task pill,
 then `← for agents`. pi's own footer shows them on one line. For the ccstatusline

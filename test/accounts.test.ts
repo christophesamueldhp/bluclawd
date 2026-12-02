@@ -55,6 +55,7 @@ function harness(choices: (string | undefined)[] = []) {
 		hasUI: true,
 		mode: "tui" as "tui" | "rpc",
 		cwd: "/test",
+		sessionManager: { getSessionId: () => "session-1" },
 		isIdle: vi.fn(() => true),
 		ui: {
 			select: vi.fn(async () => choices.shift()),
