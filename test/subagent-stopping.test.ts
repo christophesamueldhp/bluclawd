@@ -104,6 +104,15 @@ describe("Stop", () => {
 		expect(chain.signal.aborted).toBe(true);
 	});
 
+	it('reports the Chain stopped by "all" when no step is working', async () => {
+		const { calls, stop } = setup([]);
+		const chain = new AbortController();
+		calls.add("chain_1", "chain", chain);
+		const result = await stop("all");
+		expect(chain.signal.aborted).toBe(true);
+		expect(result).toEqual({ text: "Stopped chain chain_1: no further step of it starts.", isError: false });
+	});
+
 	it(`cancels every open run with "all", each for its own reason`, async () => {
 		const { scheduler, stop } = setup([
 			runRecord({ name: "a" }),
