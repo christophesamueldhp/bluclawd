@@ -362,7 +362,10 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 				"ls",
 				"read",
 				"subagent",
+				"subagent_integrate",
 				"subagent_message",
+				"subagent_resume",
+				"subagent_stop",
 				"write",
 			]);
 			expect(runRecord(real.agentDir, "gp")?.cwd).not.toBe(realpathSync(repo));
