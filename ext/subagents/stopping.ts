@@ -1,3 +1,4 @@
+import { PROCESS_CLEANUP_UNCERTAIN } from "./run-process-reaper.ts";
 import { formatRunLabel, isLegacyRun, type SubagentRunRecord, type SubagentRunScheduler } from "./runs.ts";
 import { type CallResult, type CallsUnderWay, whileCalled } from "./settling.ts";
 import { legacyRunRefusal } from "./tmux-runs.ts";
@@ -69,6 +70,12 @@ async function stopRun(
 	const label = formatRunLabel(run);
 	scheduler.cancelRun(run.runId, "model", reason);
 	const final = await whileCalled(scheduler.whenFinal(run.runId), signal);
+	if (final?.processCleanupUncertain) {
+		return {
+			text: `Could not confirm all processes for ${label} stopped. ${PROCESS_CLEANUP_UNCERTAIN}`,
+			stopped: false,
+		};
+	}
 	if (isLegacyRun(run) && final?.status === "closed") {
 		return { text: `Stopped ${label}: its pi in tmux ended. ${legacyRunRefusal(final)}`, stopped: true };
 	}

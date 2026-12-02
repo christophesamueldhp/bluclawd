@@ -29,6 +29,7 @@ import {
 	rebaseRunSandboxInputs,
 	runSandboxPolicy,
 } from "./run-sandbox-inputs.ts";
+import { runUnconfinedCommand } from "./run-unconfined-command.ts";
 import { within } from "./run-workspace.ts";
 
 export interface RunShellScope {
@@ -68,10 +69,12 @@ export function createRunShell(
 		agentDir,
 		ask,
 		sandbox = defaultRunSandboxInputs,
+		processCleanupUncertain = () => {},
 	}: {
 		agentDir: string;
 		ask: AskNetwork;
 		sandbox?: RunSandboxInputs;
+		processCleanupUncertain?: () => void;
 	},
 ) {
 	const { state, defaultSecrets, respectGitignore = true, releases } = sandbox;
@@ -95,7 +98,14 @@ export function createRunShell(
 		const localCwd = scope.cwd ?? cwd;
 		const search = { cwd: localCwd, respectGitignore };
 		const exec: Exec = (command, commandCwd, options) =>
-			enqueue(() => local.exec(command, commandCwd, { ...options, env: runEnv(options.env) }));
+			enqueue(() =>
+				runUnconfinedCommand(
+					command,
+					commandCwd,
+					{ ...options, env: runEnv(options.env) },
+					processCleanupUncertain,
+				),
+			);
 		return {
 			kind: "off" as const,
 			cwd: localCwd,

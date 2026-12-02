@@ -199,7 +199,7 @@ describe.skipIf(!hasTmux)("stopping an RPC run", () => {
 		},
 	);
 
-	it("is cancelled only once nothing of it runs: what its pi left in its process group is ended first", async () => {
+	it("ends its pi's helper before Stop returns", async () => {
 		const real = await startOrchestrator([LINGERER]);
 		pi = real;
 		real.script("main", [
@@ -213,16 +213,14 @@ describe.skipIf(!hasTmux)("stopping an RPC run", () => {
 		await real.waitForRequests("stay", 1);
 		await real.waitForRequests("main", 2);
 		const lingerer = Number(readFileSync(join(real.cwd, "lingerer.pid"), "utf8"));
+		expect(alive(lingerer)).toBe(true);
 
 		real.tmux.sendKeys(pane, ["stop stay", "Enter"]);
 		const { hostPid, childPid } = hostOf(real, "stay");
-		await waitFor(() => expect([alive(hostPid), alive(childPid)]).toEqual([false, false]));
-		expect(alive(lingerer)).toBe(true);
-		expect(recordOf(real, "stay").status).toBe("stopping");
 
 		const main = await real.waitForRequests("main", 4);
 		expect(lastToolResult(main[3])).toMatch(/^Stopped "stay" \(sub_[\w-]+\): its work was cancelled/);
-		expect(alive(lingerer)).toBe(false);
+		expect([alive(hostPid), alive(childPid), alive(lingerer)]).toEqual([false, false, false]);
 		expect(recordOf(real, "stay").status).toBe("cancelled");
 	});
 });

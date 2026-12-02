@@ -3,9 +3,10 @@ import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { runQueueKey } from "../../daemon/run-queue.ts";
 import { endRunProcesses, prepareRunContainment, type RunContainment } from "../sandbox/run-containment.ts";
-import { generationState, runProcessesLeft } from "./generation-state.ts";
+import { generationDefinition, generationState, runProcessesLeft } from "./generation-state.ts";
 import { buildSubagentResultEnvelope } from "./results.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
+import { PROCESS_CLEANUP_UNCERTAIN, processCleanupUncertain } from "./run-process-reaper.ts";
 import { endHostGroup, stopRpcHost } from "./run-processes.ts";
 import { formatRunLabel, isTerminalSubagentStatus, type SubagentRunRecord } from "./runs.ts";
 import {
@@ -86,12 +87,22 @@ async function stopNestedRun(agentDir: string, run: SubagentRunRecord, visited: 
 	if (wasActive && !left) {
 		await new OrchestratorClient().releaseRun(runQueueKey(runId, generation)).catch(() => {});
 	}
-	const stopped = left ? await endHostGroup(left.group, contained) : !contained || (await endRunProcesses(contained));
+	const off = generationDefinition(runDir, generation)?.sandbox?.state?.kind === "off";
+	const markedUncertain = () => off && processCleanupUncertain(runDir, generation);
+	const stopped = left
+		? await endHostGroup(
+				left.group,
+				contained,
+				() => markedUncertain() && generationState(runDir, generation).at === "ended",
+			)
+		: !contained || (await endRunProcesses(contained));
+	const final = generationState(runDir, generation);
+	const uncertain = off && (!stopped || markedUncertain() || (final.at === "lost" && final.childPid !== undefined));
 	const childSession = nestedSessionId(runDir, generation);
 	const descendantsStopped = childSession === undefined || (await stopNestedRuns(agentDir, childSession, visited));
-	if (!stopped || !descendantsStopped) return false;
+	if ((!stopped && !uncertain) || !descendantsStopped) return false;
 	const current = readPersistedRunRecord(agentDir, parentSessionId, runId);
-	if (!current || current.generation !== generation || isTerminalSubagentStatus(current.status)) return true;
+	if (!current || current.generation !== generation || isTerminalSubagentStatus(current.status)) return stopped;
 	const claim = readRunReports(runDir, 0)
 		.filter((report) => report.generation === generation)
 		.at(-1);
@@ -103,8 +114,9 @@ async function stopNestedRun(agentDir: string, run: SubagentRunRecord, visited: 
 		transcriptPath: newestRunSession(runDir) ?? current.transcriptPath,
 		summaryText: claim?.text ?? current.summaryText,
 		stopReason: current.stopReason ?? (completed ? undefined : STOP_REASON),
+		...(uncertain ? { processCleanupUncertain: true, errorMessage: PROCESS_CLEANUP_UNCERTAIN } : {}),
 	};
 	const report = writeFullSubagentReport(agentDir, ended, buildSubagentResultEnvelope(ended).fullReportText);
 	if (report.ok) ended.reportPath = report.reportPath;
-	return writePersistedRunRecord(agentDir, ended).ok;
+	return writePersistedRunRecord(agentDir, ended).ok && stopped;
 }
