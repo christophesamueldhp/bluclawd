@@ -155,7 +155,7 @@ async function fixture(
 						{ model: alpha.getModel() },
 						...(options.unavailableBeta ? [{ model: beta.getModel() }] : []),
 					],
-					noTools: "builtin",
+					...(options.background ? { tools: ["+grep", "+find", "+ls"] } : { noTools: "builtin" }),
 				})),
 				services,
 				diagnostics: services.diagnostics,
@@ -795,7 +795,7 @@ describe("interactive /accounts", () => {
 			await h.shown("Fixture parent is idle.");
 			await waitFor(() => {
 				expect(h.runtime.session.isStreaming).toBe(false);
-				expect(agentTasks()?.list(h.runtime.session.sessionId)).toEqual(
+				expect(agentTasks()?.list(h.runtime.session.sessionId), h.terminal.screen).toEqual(
 					expect.arrayContaining([expect.objectContaining({ state: "running" })]),
 				);
 			});
