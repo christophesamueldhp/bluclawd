@@ -797,23 +797,19 @@ async function runCheck(
 		`Validation: \`${command}\` did not run: ${why}. Nothing validated the combined result.`;
 	if (!checkMayRun) return notRun("your bash tool is not active, so you may not run commands");
 	const managed = deps.runIntegration;
-	const admitted = managed?.policy();
-	if (managed && (!admitted?.shell || !admitted.tools.includes("bash"))) {
-		return notRun("this run has no shell of its own");
-	}
 	const where = !managed && within(source, ctx.cwd) ? ctx.cwd : source;
-	const current = managed
-		? undefined
-		: rpcDenyRules(deps.agentDir(), [{ cwd: ctx.cwd, trusted: ctx.isProjectTrusted() }]);
-	if (current && !current.ok) return notRun(current.error);
-	const deny = admitted?.deny ?? current?.deny ?? [];
-	const env = managed?.commandEnv();
-	const blocked = deny.map(({ rules }) => evaluateToolCallDeny(rules, "bash", { command }, where, env)).find(Boolean);
-	if (blocked) return notRun(blocked.reason ?? "a deny rule forbids it");
 	let exec: BashOperations["exec"];
 	if (managed) {
+		const refusal = managed.commandRefusal(command, where);
+		if (refusal) return notRun(refusal);
 		exec = (cmd, cwd, options) => managed.exec(cmd, cwd, options, ctx.ui);
 	} else {
+		const deny = rpcDenyRules(deps.agentDir(), [{ cwd: ctx.cwd, trusted: ctx.isProjectTrusted() }]);
+		if (!deny.ok) return notRun(deny.error);
+		const blocked = deny.deny
+			.map(({ rules }) => evaluateToolCallDeny(rules, "bash", { command }, where))
+			.find(Boolean);
+		if (blocked) return notRun(blocked.reason ?? "a deny rule forbids it");
 		const sandboxed = sandboxStatus().kind !== "off";
 		if (sandboxed && !sandboxWraps())
 			return notRun("the sandbox is on, but bluclawd's bash, which runs inside it, is not loaded");

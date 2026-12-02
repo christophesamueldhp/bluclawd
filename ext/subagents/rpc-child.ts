@@ -115,6 +115,22 @@ function realpathOrSelf(path: string): string {
 	}
 }
 
+function denyRunToolCall(
+	policy: RunPolicy,
+	tool: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	shellEnv: NodeJS.ProcessEnv | undefined,
+): ToolCallEventResult | undefined {
+	for (const { cwd: rulesCwd, rules } of policy.deny) {
+		for (const [spelling, at] of spellings(input, cwd, rulesCwd, policy.workspace)) {
+			const denied = evaluateToolCallDeny(rules, tool, spelling, at, shellEnv);
+			if (denied) return denied;
+		}
+	}
+	return undefined;
+}
+
 function landingOf(target: string): string | undefined {
 	let existing = target;
 	for (;;) {
@@ -265,17 +281,8 @@ export function registerRunTools(pi: ExtensionAPI) {
 			if (refused) return { block: true, reason: refused };
 		}
 		const shellEnv = event.toolName === "bash" ? shell.commandEnv() : undefined;
-		for (const { cwd, rules } of admitted.deny) {
-			for (const [input, at] of spellings(
-				event.input as Record<string, unknown>,
-				ctx.cwd,
-				cwd,
-				admitted.workspace,
-			)) {
-				const denied = evaluateToolCallDeny(rules, event.toolName, input, at, shellEnv);
-				if (denied) return denied;
-			}
-		}
+		const denied = denyRunToolCall(admitted, event.toolName, event.input, ctx.cwd, shellEnv);
+		if (denied) return denied;
 		if (admitted.shell && SHELL_EXCLUSIVE_FILE_TOOLS.includes(event.toolName)) {
 			while (commandRunning) await commandRunning;
 			const lost = shell.uncontained();
@@ -338,7 +345,12 @@ export function registerRunTools(pi: ExtensionAPI) {
 		runIntegration: {
 			policy: currentPolicy,
 			exec: shell.exec,
-			commandEnv: shell.commandEnv,
+			commandRefusal: (command: string, cwd: string) => {
+				const admitted = currentPolicy();
+				if (!admitted?.shell || !admitted.tools.includes("bash")) return "this run has no shell of its own";
+				const denied = denyRunToolCall(admitted, "bash", { command }, cwd, shell.commandEnv());
+				return denied && (denied.reason ?? "a deny rule forbids it");
+			},
 			writeRefusal: (path?: string) =>
 				currentPolicy()?.sandbox?.state?.kind === "off" ? undefined : shell.integrationWriteRefusal(path),
 			readRefusal: (path: string) =>
