@@ -11,11 +11,15 @@ One delegated piece of work owned by its orchestrator, the session or run that l
 _Avoid_: job, task (for a subagent's work), teammate
 
 **Nested run**:
-A run whose orchestrator is another run. It is never wider than that run, and its changes integrate into that run's workspace, never the user's checkout.
+A run whose orchestrator is another run, no deeper below the user's session than the nesting limit allows. It is never wider than that run, and its changes integrate into that run's workspace, never the user's checkout.
 _Avoid_: sub-subagent, grandchild, child agent
 
+**Orchestrator run**:
+A run that launched runs of its own. While they work it is Waiting, not Settled, and when its generation ends, they are stopped.
+_Avoid_: parent run, parent agent
+
 **Forked run**:
-A run launched without a role, which starts with its orchestrator's whole conversation, prompt, tools and model instead of a brief. A forked run cannot fork.
+A run launched without a role, which starts with its orchestrator's conversation, prompt, tools and model instead of a brief. The conversation is whole where the provider can serve it from the orchestrator's prompt cache, and otherwise stripped to the messages the orchestrator received and its replies. A forked run cannot fork.
 _Avoid_: fork (pi's `/fork` of a session), clone, context copy
 
 **Run workspace**:
@@ -47,7 +51,7 @@ What the runtime saw of a Generation, apart from its Report's claim: its outcome
 _Avoid_: account (the Report's word), proof
 
 **Settled**:
-A Generation's work is settled when its pi is idle with nothing queued and its inbox is sealed; a Batch or Chain is settled when every member is.
+A Generation's work is settled when its pi is idle with nothing queued, its inbox is sealed and no run it launched is still working; a Batch or Chain is settled when every member is.
 _Avoid_: idle (for a pi whose inbox is still open)
 
 **Stop**:
@@ -67,7 +71,7 @@ A run whose generation runs as an interactive pi in a pane of agent view's priva
 _Avoid_: run in a pane, run in tmux (for a legacy run)
 
 **RPC run**:
-A run whose generation runs on pi's RPC with no pane, the fallback when its orchestrator is not in a pane or panes are turned off. Its model sees exactly what a pane run's would.
+A run whose generation runs on pi's RPC with no pane, the fallback when the user's session it descends from is not in a pane or panes are turned off. Its model sees exactly what a pane run's would.
 _Avoid_: run on pi's RPC, RPC run for every run since ADR-0010
 
 **Legacy run**:
@@ -75,11 +79,11 @@ A run started before ADR-0010, as an interactive pi in tmux. It is followed unti
 _Avoid_: run in tmux from before, pane run
 
 **Attribution**:
-Where a run's usage is counted. It is counted in the run's own sessions, like any session's usage, never in the orchestrator's. The orchestrator shows the total of its runs apart from its own usage. Each token is counted once, however often a run reports, resumes or starts a new session.
+Where a run's usage is counted. It is counted in the run's own sessions, like any session's usage, never in the orchestrator's. An orchestrator shows the total of every run below it, nested runs included, apart from its own usage. Each token is counted once, however often a run reports, resumes or starts a new session.
 _Avoid_: reconciling, double counting
 
 **Admission**:
-The checks that accept or reject a launch or a resume before a run starts: deny rules, the role's tools, the model and thinking level, the run's name, and whether the orchestrator's session and branch are still current.
+The checks that accept or reject a launch or a resume before a run starts: deny rules, the role's tools, the nesting depth, the orchestrator's sandbox state, the model and thinking level, the run's name, and whether the orchestrator's session and branch are still current.
 _Avoid_: validation, preflight
 
 **Parent scope**:
@@ -101,7 +105,7 @@ _Avoid_: idle, stopped, done (while runs are working)
 ### Confinement
 
 **Sandbox**:
-The boundary around the model's commands and file tools. The orchestrator's sandbox is opt-in. A run always uses its own sandbox and takes the orchestrator's default-secret setting and releases at Admission.
+The boundary around the model's commands and file tools. The user's session's sandbox is opt-in, and a run's follows its orchestrator's: confined to its workspace while that one is on, not confined while it is off. A run takes its orchestrator's default-secret setting and releases at Admission.
 _Avoid_: permissions, deny rules (they match text and hold with the sandbox off)
 
 **Deny rule**:
@@ -127,7 +131,7 @@ _Avoid_: allow rule, permission, grant
 ### Tasks
 
 **Task**:
-An entry in `/tasks` and `task_stop`: a background shell, a monitor, a wake-up, or a run as seen from there.
+An entry in `/tasks` and `task_stop`: a background shell, a monitor, a wake-up, or a run as seen from there. Only the user's session starts background shells, monitors and wake-ups; a run starts none.
 _Avoid_: task for the run itself inside `subagents`
 
 **Wake-up**:
