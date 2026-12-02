@@ -42,7 +42,7 @@ const EXPECTED: Record<string, { commands: string[]; tools: string[]; shortcuts:
 	vibes: { commands: [], tools: [], shortcuts: 0, events: 3 },
 	paste: { commands: [], tools: [], shortcuts: 0, events: 2 },
 	skills: { commands: [], tools: [], shortcuts: 0, events: 2 },
-	"prompt-assist": { commands: ["prompt-assist"], tools: [], shortcuts: 0, events: 6 },
+	"prompt-assist": { commands: ["prompt-assist"], tools: [], shortcuts: 0, events: 8 },
 	web: { commands: ["web"], tools: ["websearch", "webfetch"], shortcuts: 0, events: 0 },
 	memory: { commands: ["memory"], tools: ["memory"], shortcuts: 0, events: 2 },
 	accounts: { commands: ["accounts"], tools: [], shortcuts: 0, events: 0 },

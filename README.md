@@ -79,7 +79,8 @@ Prompt assistance defaults to **OpenCode Go / Claude Haiku 5.5**, independently 
 Use **`/prompt-assist`** to open the built-in Pi TUI picker, showing the current enabled state
 and model. Its first option turns assistance on or off; the remaining options select any available,
 authenticated Pi chat model, including custom providers. The toggle remains available without model credentials. **`/prompt-assist provider/model`** selects one directly (Tab completes IDs), and
-**`/prompt-assist default`** returns to Haiku 5.5. **`/prompt-assist off`** disables both prompt
+**`/prompt-assist default`** saves Haiku 5.5 even without OpenCode Go credentials. In that case,
+assistance is unavailable until you sign in with **`/login`**. **`/prompt-assist off`** disables both prompt
 suggestions and automatic session naming; **`/prompt-assist on`** enables them again. Disabling
 cancels pending assistance requests and clears ghost text, without changing your draft or an
 existing session name. Model selection does not implicitly enable assistance. Both the enabled
@@ -89,21 +90,22 @@ when overridden) for future sessions and package updates. Changing it leaves the
 After a response has finished, including retries and queued work, assistance
 requests a dim next-prompt suggestion in the empty editor, without requiring you to type first.
 It also refreshes the suggestion when resuming or reloading a conversation. While typing,
-continuations are requested after a 700 ms pause. Provider latency still applies; background
-requests allow up to 30 seconds. Suggestions target **2–12 words**, with no extra character cutoff
-on the draft or returned suggestion. The request still has a 64-output-token budget; these token
-budgets and the bounded conversation excerpt are bluclawd cost controls, not documented bluclawd limits.
+continuations are requested after a 700 ms pause. Background requests allow up to 30 seconds.
+Suggestions target **2–12 words** and have a 64-output-token budget.
 **Right arrow (`→`)** or **Tab** accepts without sending;
 **Enter** submits the accepted text, and **Esc** dismisses. Without a visible suggestion, Right arrow
 keeps its normal cursor movement. Command and file
-completion takes priority. Only a short text-only conversation excerpt and the draft are sent
-to the selected provider; assistance does not read repository files or include tool output.
-The selected provider must be authenticated; unavailable models produce a warning, not a silent fallback.
+completion takes priority. Prompt assistance sends up to 1,500 characters of the draft and a
+short excerpt of recorded user input to the selected provider. It records the editor text
+before skill, template, and long-paste expansion. That record stays with the session and is
+excluded from the coding model's context. The excerpt skips messages without a typed record,
+including older messages. OpenCode receives the pi session ID in its `x-opencode-session`
+routing header. Unavailable models produce a warning.
 
-An unnamed session starts generating an English **2–5 word noun-phrase title** as soon as its
-first prompt is submitted, without waiting for the main response. The background request uses
-the first 1,500 characters of that prompt and a 32-output-token budget; it does not apply a
-separate 80-character cutoff to the returned title. The title appears on the editor's upper border while idle.
+In the TUI, an unnamed session starts generating an English **2–5 word noun-phrase title**
+when you submit its first typed prompt. The background request uses the first 1,500
+characters of the recorded text and a 32-output-token budget. The title appears on the
+editor's upper border while idle.
 An empty session has no topic to name yet. Rename it at any time with pi's
 **`/name Your title`**, or **Ctrl+R** in agent view. Automatic naming never replaces a manually
 assigned name, including one assigned while generation is still running.

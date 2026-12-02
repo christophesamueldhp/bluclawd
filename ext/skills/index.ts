@@ -35,7 +35,10 @@ function skills(pi: ExtensionAPI) {
 		if (!submission) return;
 		try {
 			const text = skillPrompt(event.text, submission.commands, pi.getCommands());
-			if (text !== event.text) return { action: "transform", text };
+			if (text !== event.text) {
+				pi.events.emit("bluclawd:skill-input-expanded", { before: event.text, after: text });
+				return { action: "transform", text };
+			}
 		} catch (error) {
 			ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 			return { action: "handled" };
