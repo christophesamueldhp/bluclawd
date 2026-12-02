@@ -219,9 +219,9 @@ export interface UnregisterRequest {
 	reason?: EndReason;
 }
 
-/** Ask the daemon to exit so a client can start a fresh one (a stale build). */
 export interface ShutdownRequest {
 	type: "shutdown";
+	openerBuildId?: string;
 }
 
 /** Remove a row. The session file stays on disk. */
@@ -463,16 +463,8 @@ export interface InstanceSummary extends PaneHeartbeat {
 }
 
 interface ResponseMeta {
-	/**
-	 * Echoed on every response so a client can detect it is talking to a stale
-	 * daemon, one already running and changed since. `version` is the daemon's package.json
-	 * semver; `buildId` combines the newest mtime across its own daemon/ tree and the pi installation path,
-	 * because a local rebuild during development does not bump `version` but does change what
-	 * code is on disk. A client compares `buildId` against what a FRESH spawn would report
-	 * right now, not against its own version, since the two processes are different npm
-	 * packages that need not share a release cadence.
-	 */
 	version?: string;
+	/** The daemon tree's newest mtime and pi version when the daemon started. */
 	buildId?: string;
 	/** The answering daemon's process, so a client tells it from a daemon started since on the same socket. */
 	pid?: number;
@@ -523,6 +515,7 @@ export interface StartResponse extends ResponseBase {
 
 export interface ShutdownResponse extends ResponseBase {
 	type: "shutdown_result";
+	restarting?: false;
 }
 
 export interface RunQueueResponse extends ResponseBase {

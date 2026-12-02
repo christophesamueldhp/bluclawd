@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -10,16 +9,14 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, vi } from "vitest";
 import { type InstanceSummary, OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
 import { Tmux } from "../../daemon/tmux.ts";
 import { type FauxStep, fauxDir } from "../fixtures/real-pi/faux.ts";
-import { readinessMs } from "./heartbeats.ts";
-import { sigkillIfAlive } from "./leaderless-group.ts";
 import { installedPiHost } from "./pi-host.ts";
+import { createTestDir, endLeftovers, killAll, reapTestDirs } from "./test-processes.ts";
 import { unreportedToolErrors, waitFor, waitWhileProgressing, watchRealPi } from "./wait-for.ts";
 
 export type { FauxStep };
@@ -71,63 +68,6 @@ export interface FauxRequest {
 	model: string;
 	reasoning?: string;
 	messages: FauxMessage[];
-}
-
-function killAll(pids: number[]): void {
-	for (const pid of pids) sigkillIfAlive(pid);
-}
-
-export const isZombie = (stat: string): boolean => stat.startsWith("Z");
-
-const psEnvWithoutBase = () => ({ PATH: process.env.PATH });
-const PS_LISTING_MAX_BYTES = 256 * 1024 * 1024;
-const RELIST_PAUSE_MS = 100;
-
-type Listed = { pid: number; group: number; named: boolean };
-
-function processes(base: string): Listed[] {
-	const listed = spawnSync("ps", ["axeww", "-o", "pid=,pgid=,stat=,command="], {
-		encoding: "utf8",
-		env: psEnvWithoutBase(),
-		maxBuffer: PS_LISTING_MAX_BYTES,
-	});
-	if (listed.status !== 0) throw new Error(`ps failed: ${listed.error ?? listed.stderr}`);
-	return listed.stdout.split("\n").flatMap((line) => {
-		const [pid, group, stat] = line.trim().split(/\s+/, 3);
-		if (!stat || isZombie(stat)) return [];
-		return [{ pid: Number(pid), group: Number(group), named: line.includes(basename(base)) }];
-	});
-}
-
-function dropEmptiedGroups(ours: Set<number>, listed: Listed[]): void {
-	for (const group of ours) if (!listed.some((entry) => entry.group === group)) ours.delete(group);
-}
-
-export async function endLeftovers(base: string, groups: number[] = []): Promise<void> {
-	const ours = new Set(groups);
-	const deadline = Date.now() + readinessMs;
-	for (;;) {
-		const listed = processes(base);
-		const byPid = new Map(listed.map((entry) => [entry.pid, entry]));
-		const testRunGroup = byPid.get(process.pid)?.group;
-		if (testRunGroup === undefined)
-			throw new Error(`ps did not list this process (${process.pid}): its group is unknown`);
-		dropEmptiedGroups(ours, listed);
-		const ledByUnnamedProcess = (group: number) => byPid.get(group)?.named === false;
-		for (const { group, named } of listed) {
-			if (!named || group <= 1 || group === testRunGroup) continue;
-			if (!ledByUnnamedProcess(group)) ours.add(group);
-		}
-		const left = listed.filter(({ pid, group, named }) => pid !== process.pid && (named || ours.has(group)));
-		if (left.length === 0) return;
-		const pids = left.map(({ pid }) => pid);
-		if (Date.now() > deadline) {
-			const survivors = spawnSync("ps", ["-o", "pid=,command=", "-p", pids.join(",")], { encoding: "utf8" });
-			throw new Error(`still running ${readinessMs}ms into the teardown of ${base}:\n${survivors.stdout}`);
-		}
-		killAll(pids);
-		await new Promise((resolve) => setTimeout(resolve, RELIST_PAUSE_MS));
-	}
 }
 
 function textOf(content: FauxMessage["content"]): string {
@@ -204,7 +144,8 @@ export async function startRealPi(
 		daemonPiRoot?: (base: string) => string;
 	} = {},
 ): Promise<RealPi> {
-	const base = mkdtempSync(join(tmpdir(), "bc-real-"));
+	await reapTestDirs();
+	const base = createTestDir("real");
 	const serverDir = join(base, "s");
 	const agentDir = join(base, "agent");
 	const cwd = join(base, "work");

@@ -5,6 +5,7 @@ import type {
 	InlineExtension,
 } from "@earendil-works/pi-coding-agent";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { isNewerDaemonBuild } from "../../daemon/build.ts";
 import type { PaneMessage, PaneReport, RefusedReason } from "../../daemon/ipc/protocol.ts";
 import { currentDaemonBuildId, OrchestratorClient, type RemoteResult } from "../../daemon/orchestrator-client.ts";
 import { piCommand, Tmux } from "../../daemon/tmux.ts";
@@ -39,11 +40,12 @@ async function upToDateDaemon(): Promise<{ client: OrchestratorClient } | { erro
 	const client = new OrchestratorClient();
 	if (!(await client.ensureDaemon())) return { error: "The agent daemon is not running and could not be started" };
 	const info = await client.getDaemonInfo();
-	if (info.buildId !== currentDaemonBuildId()) {
-		const result = await client.restartDaemon();
-		if (!result.restarted) {
+	const opener = currentDaemonBuildId();
+	if (info.running && isNewerDaemonBuild({ opener, running: info.buildId })) {
+		const result = await client.restartDaemon(opener);
+		if (result.reason) {
 			return {
-				error: `The agent daemon is out of date and could not be restarted: ${result.reason ?? "unknown reason"}`,
+				error: `The agent daemon is out of date and could not be restarted: ${result.reason}`,
 			};
 		}
 	}

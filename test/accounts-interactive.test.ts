@@ -770,7 +770,7 @@ describe("interactive /accounts", () => {
 	);
 
 	it(
-		"refuses account changes while a subagent run is open after the parent becomes idle",
+		"blocks account changes in the session that owns a run and lets another session switch",
 		async () => {
 			const hosts = fakeRunHosts();
 			cleanups.push(async () => {
@@ -803,6 +803,20 @@ describe("interactive /accounts", () => {
 			await h.shown("Wait for the agent and background subagents to finish");
 			expect(await h.store.list()).toEqual(accountsBefore);
 			expect(h.runtime.session.model?.id).toBe("alpha-main");
+
+			const other = await fixture();
+			const office = await other.store.add("fixture-alpha", "Office", { type: "api_key", key: "fixture-office" });
+			other.command("/accounts fixture-alpha");
+			const warning = "Wait for the agent and background subagents to finish";
+			await waitFor(() => ["Office · API key", warning].some((text) => other.terminal.screen.includes(text)));
+			expect(other.terminal.screen).toContain("Office · API key");
+			other.terminal.send("\x1b[B");
+			other.terminal.send("\r");
+			await other.shown("Active account for Fixture Alpha: Office.");
+			expect(await other.store.list("fixture-alpha")).toContainEqual(
+				expect.objectContaining({ id: office.id, active: true }),
+			);
+
 			agentTasks()?.closeAll({ owner: h.runtime.session.sessionId });
 			await waitFor(() =>
 				expect(

@@ -13,7 +13,7 @@ function requireIdle(ctx: ExtensionCommandContext): boolean {
 	if (
 		!ctx.isIdle() ||
 		agentTasks()
-			?.list()
+			?.list(ctx.sessionManager.getSessionId())
 			.some((task) => isStillRunning(task.state))
 	) {
 		ctx.ui.notify("Wait for the agent and background subagents to finish before changing accounts.", "warning");

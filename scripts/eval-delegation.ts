@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import { piPackageRoot } from "../daemon/orchestrator-client.ts";
 import { isTerminalSubagentStatus, type SubagentLifecycleStatus } from "../ext/subagents/runs.ts";
+import { createTestDir, keepTestDir, reapTestDirs } from "../test/helpers/test-processes.ts";
 import { createFixture, EvaluationBudget, type FixtureGrade, gradeFixture, passPowerK } from "./eval-subagents.ts";
 import { ORCHESTRATOR_EXTENSIONS } from "./prompt-footprint.ts";
 
@@ -417,7 +418,7 @@ export async function runTrial(options: TrialOptions): Promise<TrialResult> {
 	if (!live && arm === "example")
 		throw new Error("The example's children have no session name, so a scripted model cannot tell them apart");
 	if (options.auth && options.agentDir) throw new Error("`auth` links into a fresh agent dir, not a given one");
-	const base = mkdtempSync(join(tmpdir(), "bc-eval-"));
+	const base = createTestDir("eval");
 	const agentDir = options.agentDir ?? join(base, "agent");
 	const cwd = join(base, "work");
 	let removeRoles: (() => void) | undefined;
@@ -450,10 +451,12 @@ function removeBaseUnlessAuthUnlinked(base: string, agentDir: string, auth: stri
 	const unlinked =
 		auth !== undefined &&
 		!(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(path) === auth);
-	if (unlinked)
+	if (unlinked) {
+		keepTestDir(base);
 		throw new Error(
 			`${path} is no longer a link to ${auth}: pi did not write through it. ${base} is kept. Stop, and ask before using any agent dir.`,
 		);
+	}
 	rmSync(base, { recursive: true, force: true, maxRetries: 10 });
 }
 
@@ -557,6 +560,7 @@ const SETTLE_MS = 1500;
 async function trialIn(base: string, agentDir: string, cwd: string, options: TrialOptions): Promise<TrialResult> {
 	const { arm, scenario, live = false } = options;
 	options.prepare?.({ agentDir, cwd });
+	await reapTestDirs();
 	const earlier = new Set(sessionFiles(agentDir));
 	const ours = (dir: string) => sessionFiles(dir).filter((path) => !earlier.has(path));
 
