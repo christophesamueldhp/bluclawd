@@ -8,14 +8,17 @@ import { currentDaemonBuildId } from "../daemon/orchestrator-client.ts";
 
 const HELPER = join(import.meta.dirname, "..", "ext", "agent-view", "hand-off.ts");
 
-async function fakeDaemon(dir: string): Promise<{ server: Server; requests: Array<Record<string, unknown>> }> {
+async function fakeDaemon(
+	dir: string,
+	buildId: string,
+): Promise<{ server: Server; requests: Array<Record<string, unknown>> }> {
 	const requests: Array<Record<string, unknown>> = [];
 	const server = createServer((socket) => {
 		socket.on("data", (chunk) => {
 			const request = JSON.parse(chunk.toString().trim()) as Record<string, unknown>;
 			requests.push(request);
 			const reply = { type: request.type === "save" ? "ack" : `${request.type}_result`, ok: true, instances: [] };
-			socket.end(`${JSON.stringify({ ...reply, buildId: currentDaemonBuildId() })}\n`);
+			socket.end(`${JSON.stringify({ ...reply, buildId })}\n`);
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(join(dir, "server.sock"), resolve));
@@ -31,9 +34,12 @@ describe("hand-off.ts run as the exit helper", () => {
 		if (dir) await rm(dir, { recursive: true, force: true });
 	});
 
-	async function runHelper(working: boolean): Promise<Array<Record<string, unknown>>> {
+	async function runHelper(
+		working: boolean,
+		buildId = currentDaemonBuildId(),
+	): Promise<Array<Record<string, unknown>>> {
 		dir = await mkdtemp(join(tmpdir(), "handoff-"));
-		const daemon = await fakeDaemon(dir);
+		const daemon = await fakeDaemon(dir, buildId);
 		server = daemon.server;
 		const gone = spawn(process.execPath, ["-e", ""]);
 		await new Promise((resolve) => gone.once("exit", resolve));
@@ -52,5 +58,11 @@ describe("hand-off.ts run as the exit helper", () => {
 			expect(requests).toContainEqual({ type: "save", cwd: "/p", sessionFile: "/p/s.jsonl" });
 			server?.close();
 		}
+	});
+
+	it("saves the row to a newer daemon without asking it to shut down", async () => {
+		const requests = await runHelper(false, `${Date.UTC(2099, 0, 1)}|1.5.2`);
+		expect(requests).toContainEqual({ type: "save", cwd: "/p", sessionFile: "/p/s.jsonl" });
+		expect(requests).not.toContainEqual(expect.objectContaining({ type: "shutdown" }));
 	});
 });

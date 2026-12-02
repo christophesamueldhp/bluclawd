@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentActivity } from "./activity.ts";
+import { daemonBuildId } from "./build.ts";
 import type { Collaboration, CollaborationMember } from "./collaborations.ts";
 import {
 	type CollaborationRequest,
@@ -22,7 +23,7 @@ import {
 	type ServerRequest,
 	type StartSpec,
 } from "./ipc/protocol.ts";
-import { daemonBuildId, getSocketPath } from "./paths.ts";
+import { getSocketPath } from "./paths.ts";
 import type { RunHostLaunch, SlotClaim } from "./run-queue.ts";
 import type { HeldWakeups } from "./wakeups.ts";
 
@@ -313,9 +314,15 @@ export class OrchestratorClient {
 	}
 
 	async shutdownDaemon(): Promise<{ ok: true } | { ok: false; reason: string }> {
+		return this.requestShutdown();
+	}
+
+	private async requestShutdown(
+		openerBuildId?: string,
+	): Promise<{ ok: true; skipped?: true } | { ok: false; reason: string }> {
 		let pid: number | undefined;
 		try {
-			const res = await this.askIfKnown({ type: "shutdown" }, 3000);
+			const res = await this.askIfKnown({ type: "shutdown", openerBuildId }, 3000);
 			if (!res) {
 				return {
 					ok: false,
@@ -323,6 +330,7 @@ export class OrchestratorClient {
 						"this daemon predates the shutdown request — kill the `daemon/cli.ts serve` process once, then reopen",
 				};
 			}
+			if (res.restarting === false) return { ok: true, skipped: true };
 			pid = res.pid;
 		} catch (error) {
 			return { ok: false, reason: error instanceof Error ? error.message : String(error) };
@@ -335,9 +343,10 @@ export class OrchestratorClient {
 		return { ok: false, reason: "the old daemon did not exit" };
 	}
 
-	async restartDaemon(): Promise<{ restarted: boolean; reason?: string }> {
-		const down = await this.shutdownDaemon();
+	async restartDaemon(openerBuildId: string): Promise<{ restarted: boolean; reason?: string }> {
+		const down = await this.requestShutdown(openerBuildId);
 		if (!down.ok) return { restarted: false, reason: down.reason };
+		if (down.skipped) return { restarted: false };
 		if (await this.ensureDaemon()) return { restarted: true };
 		return { restarted: false, reason: "the new daemon did not start" };
 	}

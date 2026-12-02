@@ -12,6 +12,7 @@ Decided 2026-11-10; the spec is GitHub issue #268, settled by comparing bluclawd
 
 ## Consequences
 
+- Agent view, its exit hand-off, and wake-up hand-off share the daemon restart rule. A client restarts the daemon if the newest file modification time under its `daemon/` directory is later. If the times match, a higher pi version triggers a restart. Older clients that use this rule keep the running daemon without a notice. Switching to an older Git branch can update file times, so the checkout can count as a newer build.
 - A Silent pane keeps its row across daemon restarts while tmux still has the pane. The daemon leaves its wake-ups for that pi to fire when it beats again. The daemon also leaves wake-ups to a held-up pi outside tmux.
 - The daemon counts a session's pi as gone when its process no longer runs (decided in #280), not by its heartbeat. A pi outside tmux never registers one. The pi hands over its pid with its start time, which `ps` gives both sides, so a later process with the same pid, as after a restart of the Mac, is not taken for it. A Silent pane's pi, or a held-up pi outside tmux, still runs, so the daemon leaves its wake-ups to it.
 - A failed or timed-out process check leaves the wake-ups with their pi and uses none of the reopen attempts. The daemon refuses a start while the wake-ups' holder is alive, even after its heartbeat lapses.

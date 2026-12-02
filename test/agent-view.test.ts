@@ -1,4 +1,16 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+	copyFileSync,
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,13 +23,8 @@ import {
 	styleText,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-	currentDaemonBuildId,
-	type InstanceSummary,
-	type OrchestratorClient,
-	piPackageRoot,
-} from "../daemon/orchestrator-client.ts";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { type InstanceSummary, OrchestratorClient, piPackageRoot } from "../daemon/orchestrator-client.ts";
 import {
 	buildBands,
 	collectRows,
@@ -37,6 +44,7 @@ import { claimGeneration, storeLaunch } from "../ext/subagents/generation-state.
 import { subagentRunDir, writePersistedRunRecord } from "../ext/subagents/storage.ts";
 import { focusedLine } from "./helpers/agent-view-focus.ts";
 import { runRecord } from "./helpers/fake-runs.ts";
+import { fixturePiCli } from "./helpers/real-pi.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 // Also drops the fake-cursor markers pi-tui's TUI turns into reverse video when it renders.
@@ -171,6 +179,7 @@ function makeView(
 		self?: InstanceSummary;
 		rows?: number;
 		list?: () => InstanceSummary[];
+		client?: OrchestratorClient;
 		readClipboard?: () => Promise<{ image?: { type: "image"; data: string; mimeType: string }; text?: string }>;
 		mode?: string;
 		listModels?: () => Array<{ provider: string; id: string }>;
@@ -193,7 +202,7 @@ function makeView(
 	} as unknown as TUI;
 	const view = new AgentView({
 		ui,
-		client: fakeClient(calls, opts.list ?? (() => instances)),
+		client: opts.client ?? fakeClient(calls, opts.list ?? (() => instances)),
 		panes: fakePanes(calls),
 		appName: "bluclawd",
 		agentDir: opts.agentDir,
@@ -1531,11 +1540,107 @@ describe("withoutAgentViewCommand", () => {
 });
 
 describe("daemon runtime identity", () => {
-	it("detects a different Pi installation even when bluclawd source is unchanged", () => {
-		vi.stubEnv("PI_PACKAGE_ROOT", "/old/pi");
-		const old = currentDaemonBuildId();
-		vi.stubEnv("PI_PACKAGE_ROOT", "/new/pi");
-		expect(currentDaemonBuildId()).not.toBe(old);
+	function runtime() {
+		const dir = mkdtempSync(join(tmpdir(), "bc-daemon-build-"));
+		vi.stubEnv("PI_SERVER_DIR", dir);
+		const client = new OrchestratorClient();
+		onTestFinished(async () => {
+			try {
+				if (await client.isRunning()) expect(await client.shutdownDaemon()).toEqual({ ok: true });
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+		const openView = async () => {
+			const { view, text } = makeView({ client, instances: [] });
+			try {
+				await view.onShow();
+				return text().join("\n");
+			} finally {
+				view.close();
+			}
+		};
+		const usePi = (name: string, version: string) => {
+			const root = dirname(fixturePiCli(join(dir, name), version));
+			vi.stubEnv("PI_PACKAGE_ROOT", root);
+			return root;
+		};
+		return { dir, client, openView, usePi };
+	}
+
+	it("keeps the daemon when agent view opens with the same pi version at another path", async () => {
+		const { client, openView, usePi } = runtime();
+		usePi("first", "1.5.2");
+		expect(await client.ensureDaemon()).toBe(true);
+		const original = await client.getDaemonInfo();
+		usePi("second", "1.5.2");
+		await openView();
+
+		expect(original.pid).toEqual(expect.any(Number));
+		expect((await client.getDaemonInfo()).pid).toBe(original.pid);
+	});
+
+	it("restarts once after an in-place pi upgrade and keeps the daemon for an older pi", async () => {
+		const { client, openView, usePi } = runtime();
+		const root = usePi("first", "1.9.0");
+		expect(await client.ensureDaemon()).toBe(true);
+		const original = await client.getDaemonInfo();
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.10.0", bin: { pi: "cli.mjs" } }),
+		);
+
+		await openView();
+		const upgraded = await client.getDaemonInfo();
+		expect(upgraded.pid).toEqual(expect.any(Number));
+		expect(upgraded.pid).not.toBe(original.pid);
+		await openView();
+		expect((await client.getDaemonInfo()).pid).toBe(upgraded.pid);
+		usePi("older", "1.9.0");
+		expect(await openView()).not.toContain("older build");
+		expect((await client.getDaemonInfo()).pid).toBe(upgraded.pid);
+	});
+
+	it.each([
+		{ age: "older", date: new Date("2020-01-01"), replaced: true },
+		{ age: "newer", date: new Date("2099-01-01"), replaced: false },
+	])("handles a daemon started from a $age checkout", async ({ date, replaced }) => {
+		const { dir, client, openView, usePi } = runtime();
+		const alternate = join(dir, "alternate");
+		const daemonDir = join(alternate, "daemon");
+		mkdirSync(alternate);
+		const repo = resolve(import.meta.dirname, "..");
+		cpSync(join(repo, "daemon"), daemonDir, { recursive: true });
+		copyFileSync(join(repo, "package.json"), join(alternate, "package.json"));
+		symlinkSync(join(repo, "node_modules"), join(alternate, "node_modules"));
+		for (const entry of readdirSync(daemonDir, { recursive: true, withFileTypes: true })) {
+			if (entry.isFile()) utimesSync(join(entry.parentPath, entry.name), date, date);
+		}
+		usePi("first", "1.5.2");
+		const daemon = spawn(process.execPath, [join(daemonDir, "cli.ts"), "serve"], { stdio: "ignore" });
+		const exited = new Promise<void>((resolve) => daemon.once("close", () => resolve()));
+		onTestFinished(async () => {
+			daemon.kill();
+			await exited;
+		});
+		expect(daemon.pid).toEqual(expect.any(Number));
+		await waitFor(async () => expect((await client.getDaemonInfo()).pid).toBe(daemon.pid));
+
+		expect(await openView()).not.toContain("older build");
+		const after = await client.getDaemonInfo();
+		expect(after.pid).toEqual(expect.any(Number));
+		expect(after.pid !== daemon.pid).toBe(replaced);
+	});
+
+	it("keeps a daemon that already has the build requested by a concurrent opener", async () => {
+		const { client, usePi } = runtime();
+		usePi("current", "1.5.2");
+		expect(await client.ensureDaemon()).toBe(true);
+		const { buildId, pid } = await client.getDaemonInfo();
+		expect(buildId).toEqual(expect.any(String));
+
+		expect(await client.request({ type: "shutdown", openerBuildId: buildId })).toMatchObject({ restarting: false });
+		expect((await client.getDaemonInfo()).pid).toBe(pid);
 	});
 });
 
@@ -1681,7 +1786,7 @@ describe("AgentView look", () => {
 			let listed: InstanceSummary[] = [];
 			const client = {
 				...fakeClient([], () => listed),
-				getDaemonInfo: async () => ({ running: true, buildId: "an older build" }),
+				getDaemonInfo: async () => ({ running: true, buildId: "2020-01-01T00:00:00.000Z|/old/pi" }),
 				restartDaemon: async () => ({ restarted: true }),
 			} as unknown as OrchestratorClient;
 			const view = new AgentView({
