@@ -36,6 +36,7 @@ import { type RunPolicy, worktreeDenyRules } from "./rpc-child.ts";
 import {
 	DELEGATE_TOOL,
 	narrowRunDefinition,
+	ORCHESTRATOR_RUN_TOOLS,
 	type RpcLaunch,
 	type RunDefinition,
 	rpcDenyRules,
@@ -471,7 +472,8 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!role.ok) return refuse(role.error);
 		const { definition } = role;
 		const grantable = rpcGrantableTools(deps.tools(), deps.registeredTools()).filter(
-			(tool) => (canDelegate || tool !== DELEGATE_TOOL) && (!orchestrator || orchestrator.tools.includes(tool)),
+			(tool) =>
+				(canDelegate || !ORCHESTRATOR_RUN_TOOLS.has(tool)) && (!orchestrator || orchestrator.tools.includes(tool)),
 		);
 		const needsContainment = needsRunContainment(checkedState);
 		let tools: string[];
@@ -565,6 +567,15 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 			const target = readOnly ? realpathSync(ctx.cwd) : cwd;
 			const needsWorktree = !readOnly && (writer || shared === "isolated");
+			if (
+				orchestrator &&
+				entry.kind === "launch" &&
+				!readOnly &&
+				(needsWorktree || typeof shared === "object") &&
+				workspace.root !== orchestrator.workspace?.root
+			) {
+				return cannotIsolate(`${cwd} is outside its orchestrator's Git worktree`);
+			}
 			if (profile === "custom") {
 				const checkRead = liveRunSandbox.get()?.checkRead;
 				const source =

@@ -92,8 +92,10 @@ const PANE_CHILD_EXTENSION = fileURLToPath(new URL("./pane-child.ts", import.met
 const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", import.meta.url));
 const WEB_EXTENSION = fileURLToPath(new URL("../web/index.ts", import.meta.url));
 
-export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
 export { DELEGATE_TOOL };
+export const INTEGRATE_TOOL = "subagent_integrate";
+export const ORCHESTRATOR_RUN_TOOLS = new Set([DELEGATE_TOOL, INTEGRATE_TOOL]);
+export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash", INTEGRATE_TOOL];
 const SESSION_TOOLS = new Set(["schedule_wakeup", "monitor", "memory"]);
 const OPTIONAL_TOOL = "?";
 
@@ -191,7 +193,7 @@ export function rpcRunTools(
 			!SESSION_TOOLS.has(tool) &&
 			!NESTED_RUN_CONTROLS.includes(tool) &&
 			!definition.disallowedTools?.includes(tool) &&
-			(canDelegate || tool !== DELEGATE_TOOL)
+			(canDelegate || !ORCHESTRATOR_RUN_TOOLS.has(tool))
 		);
 	});
 	const givable = (tool: string) => available.includes(tool) && (tool !== "bash" || shell?.ok === true);
@@ -290,7 +292,7 @@ function paneExtensions(agentDir: string, cwd: string): string[] {
 
 function rpcArgs(launch: RpcLaunch, instructionsFile: string, definitionFile: string): string[] {
 	const providers = (process.env[RPC_PROVIDER_EXTENSIONS_ENV] ?? "").split(":").filter(Boolean);
-	const child = launch.tools.includes(DELEGATE_TOOL) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
+	const child = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool)) ? NESTED_ORCHESTRATOR : CHILD_EXTENSION;
 	const inherited = [
 		...(launch.tools.includes("websearch") || launch.tools.includes("webfetch") ? [WEB_EXTENSION] : []),
 		...(launch.tools.includes("tool_search") ? ["builtin:tool-search"] : []),
@@ -445,7 +447,7 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 	}
 	const instructions = join(launch.runDir, "instructions.md");
 	const owner = currentRunOwner();
-	const orchestrates = launch.tools.includes(DELEGATE_TOOL);
+	const orchestrates = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool));
 	const sessionId =
 		launch.tools.includes("subagent_resume") &&
 		record.generation > 0 &&

@@ -147,6 +147,23 @@ function realpathOrSelf(path: string): string {
 	}
 }
 
+function denyRunToolCall(
+	policy: RunPolicy,
+	tool: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	shellEnv: NodeJS.ProcessEnv | undefined,
+): ToolCallEventResult | undefined {
+	const deny = tool === "bash" && policy.sandbox?.state?.kind === "off" ? worktreeDenyRules(policy) : policy.deny;
+	for (const { cwd: rulesCwd, rules } of deny) {
+		for (const [spelling, at] of spellings(input, cwd, rulesCwd, policy.workspace)) {
+			const denied = evaluateToolCallDeny(rules, tool, spelling, at, shellEnv);
+			if (denied) return denied;
+		}
+	}
+	return undefined;
+}
+
 function landingOf(target: string): string | undefined {
 	let existing = target;
 	for (;;) {
@@ -182,7 +199,7 @@ function unwritable(root: string | undefined, path: unknown, cwd: string, readOn
 	return undefined;
 }
 
-export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined {
+export function registerRunTools(pi: ExtensionAPI) {
 	diag(getAgentDir(), "child.load");
 	const slot = generationSlot();
 	if (slot) {
@@ -312,18 +329,8 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 			if (refused) return { block: true, reason: refused };
 		}
 		const shellEnv = event.toolName === "bash" ? shell.commandEnv() : undefined;
-		const deny = event.toolName === "bash" && state?.kind === "off" ? worktreeDenyRules(admitted) : admitted.deny;
-		for (const { cwd, rules } of deny) {
-			for (const [input, at] of spellings(
-				event.input as Record<string, unknown>,
-				ctx.cwd,
-				cwd,
-				admitted.workspace,
-			)) {
-				const denied = evaluateToolCallDeny(rules, event.toolName, input, at, shellEnv);
-				if (denied) return denied;
-			}
-		}
+		const denied = denyRunToolCall(admitted, event.toolName, event.input, ctx.cwd, shellEnv);
+		if (denied) return denied;
 		if (admitted.shell && SHELL_EXCLUSIVE_FILE_TOOLS.includes(event.toolName)) {
 			while (commandRunning) await commandRunning;
 			const lost = shell.uncontained();
@@ -381,7 +388,21 @@ export function registerRunTools(pi: ExtensionAPI): () => RunPolicy | undefined 
 	pi.on("user_bash", () => ({
 		result: { output: "Refused: a subagent run has no shell.", exitCode: 1, cancelled: false, truncated: false },
 	}));
-	return currentPolicy;
+	return {
+		runPolicy: currentPolicy,
+		runIntegration: {
+			policy: currentPolicy,
+			exec: shell.exec,
+			commandRefusal: (command: string, cwd: string) => {
+				const admitted = currentPolicy();
+				if (!admitted?.shell || !admitted.tools.includes("bash")) return "this run has no shell of its own";
+				const denied = denyRunToolCall(admitted, "bash", { command }, cwd, shell.commandEnv());
+				return denied && (denied.reason ?? "a deny rule forbids it");
+			},
+			writeRefusal: shell.integrationWriteRefusal,
+			readRefusal: shell.integrationReadRefusal,
+		},
+	};
 }
 
 export default function rpcChild(pi: ExtensionAPI): void {
@@ -442,6 +463,10 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 	};
 	const base = createBashToolDefinition(process.cwd(), { operations: { exec } });
 	return {
+		exec: (command: string, cwd: string, options: Parameters<BashOperations["exec"]>[2], ctx: ExtensionUIContext) => {
+			ui = ctx;
+			return exec(command, cwd, options);
+		},
 		configure: (
 			scope: Parameters<typeof createRunShell>[0],
 			options: Omit<Parameters<typeof createRunShell>[1], "ask">,
@@ -451,6 +476,14 @@ function runShell(commandPrefix: () => string | undefined, exclusive: <T>(run: (
 		},
 		policyError: () => (shell ? shell.policyError() : Promise.resolve("the run sandbox is not ready")),
 		commandEnv: () => shell?.commandEnv(),
+		integrationWriteRefusal: (path?: string) => {
+			if (!shell) return "the run sandbox is not ready";
+			return shell.kind === "contained" ? shell.integrationWriteRefusal(path) : undefined;
+		},
+		integrationReadRefusal: (path: string) => {
+			if (!shell) return "the run sandbox is not ready";
+			return shell.kind === "contained" ? shell.checkRead(path) : undefined;
+		},
 		tmp: () => (shell?.kind === "contained" ? shell.tmp : undefined),
 		tool: {
 			...base,
