@@ -160,7 +160,7 @@ const RECHECK_MS = 30_000;
 const REOPEN_WAIT_MS = 90_000;
 const MAX_REOPENS = 3;
 
-type ReopenRetry = { kind: "retry"; at: number; attempts: number };
+type ReopenRetry = { kind: "retry"; at: number; attempts: number; pane?: string };
 type ReopenState = ReopenRetry | { kind: "stopped" };
 export type StoredWakeups = HeldWakeups & { reopen?: ReopenState };
 
@@ -169,7 +169,8 @@ export interface WakeupKeeperDeps {
 	now: () => number;
 	alive: (holder: ProcessId) => boolean;
 	pending: typeof readPendingWakeups;
-	reopen: (held: HeldWakeups) => "busy" | "started";
+	reopen: (held: HeldWakeups) => "busy" | "started" | { pane: string };
+	paneMayBeAlive?: (pane: string) => boolean;
 	log: (line: string) => void;
 }
 
@@ -208,7 +209,12 @@ export class WakeupKeeper {
 
 	hasLiveHolder(sessionFile: string): boolean {
 		const held = this.held.get(sessionFile);
-		return held !== undefined && this.deps.alive(held.holder);
+		return held !== undefined && this.holderMayBeAlive(held);
+	}
+
+	private holderMayBeAlive(held: StoredWakeups): boolean {
+		const pane = held.reopen?.kind === "retry" ? held.reopen.pane : undefined;
+		return this.deps.alive(held.holder) || (pane !== undefined && this.deps.paneMayBeAlive?.(pane) === true);
 	}
 
 	check(): void {
@@ -217,7 +223,7 @@ export class WakeupKeeper {
 		for (const held of [...this.held.values()]) {
 			const last = held.reopen;
 			if (last?.kind === "stopped" || (last && now - last.at < REOPEN_WAIT_MS)) continue;
-			if (!held.wakeups.some((wakeup) => wakeup.dueAt <= now) || this.deps.alive(held.holder)) continue;
+			if (!held.wakeups.some((wakeup) => wakeup.dueAt <= now) || this.holderMayBeAlive(held)) continue;
 			const pending = this.pending(held.sessionFile).filter(
 				(wakeup) => !cancelledByDelete(wakeup.id, this.deps.dir),
 			);
@@ -259,7 +265,9 @@ export class WakeupKeeper {
 		const attempts = (last?.attempts ?? 0) + 1;
 		if (attempts > MAX_REOPENS) return this.stopReopening(held.sessionFile, "pi did not take the wake-ups");
 		try {
-			if (this.deps.reopen(held) === "busy") return last;
+			const result = this.deps.reopen(held);
+			if (result === "busy") return last;
+			if (typeof result === "object") return { kind: "retry", at: now, attempts, pane: result.pane };
 		} catch (error) {
 			if (attempts === MAX_REOPENS) {
 				return this.stopReopening(held.sessionFile, error instanceof Error ? error.message : String(error));

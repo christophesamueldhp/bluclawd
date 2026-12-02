@@ -1,10 +1,9 @@
 import { spawn } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentActivity } from "./activity.ts";
-import { daemonBuildId } from "./build.ts";
+import { daemonBuildId, isNewerDaemonBuild } from "./build.ts";
 import type { Collaboration, CollaborationMember } from "./collaborations.ts";
 import {
 	type CollaborationRequest,
@@ -21,9 +20,11 @@ import {
 	type ResponseTo,
 	type SaveRequest,
 	type ServerRequest,
+	type ShutdownRequest,
 	type StartSpec,
 } from "./ipc/protocol.ts";
 import { getSocketPath } from "./paths.ts";
+import { piPackageRoot } from "./pi-install.ts";
 import type { RunHostLaunch, SlotClaim } from "./run-queue.ts";
 import type { HeldWakeups } from "./wakeups.ts";
 
@@ -44,30 +45,7 @@ function daemonCliPath(): string {
 	return join(dirname(fileURLToPath(import.meta.url)), "cli.ts");
 }
 
-export function piPackageRoot(entry: string | undefined = process.argv[1]): string | undefined {
-	if (!entry) return undefined;
-	let dir: string;
-	try {
-		dir = dirname(realpathSync(entry));
-	} catch {
-		return undefined;
-	}
-	for (let i = 0; i < 8; i++) {
-		if (readPackageName(dir) === "@earendil-works/pi-coding-agent") return dir;
-		const parent = dirname(dir);
-		if (parent === dir) break;
-		dir = parent;
-	}
-	return undefined;
-}
-
-function readPackageName(dir: string): string | undefined {
-	try {
-		return (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: string }).name;
-	} catch {
-		return undefined;
-	}
-}
+export { piPackageRoot } from "./pi-install.ts";
 
 const REGISTER_TIMEOUT_MS = 3000;
 
@@ -314,15 +292,17 @@ export class OrchestratorClient {
 	}
 
 	async shutdownDaemon(): Promise<{ ok: true } | { ok: false; reason: string }> {
-		return this.requestShutdown();
+		const down = await this.requestShutdown({ openerBuildId: currentDaemonBuildId(), mode: "stop" });
+		if (down.ok && down.skipped) return { ok: false, reason: "the running daemon has a newer build" };
+		return down;
 	}
 
 	private async requestShutdown(
-		openerBuildId?: string,
+		request: Omit<ShutdownRequest, "type">,
 	): Promise<{ ok: true; skipped?: true } | { ok: false; reason: string }> {
 		let pid: number | undefined;
 		try {
-			const res = await this.askIfKnown({ type: "shutdown", openerBuildId }, 3000);
+			const res = await this.askIfKnown({ type: "shutdown", ...request }, 3000);
 			if (!res) {
 				return {
 					ok: false,
@@ -344,11 +324,21 @@ export class OrchestratorClient {
 	}
 
 	async restartDaemon(openerBuildId: string): Promise<{ restarted: boolean; reason?: string }> {
-		const down = await this.requestShutdown(openerBuildId);
+		const down = await this.requestShutdown({ openerBuildId });
 		if (!down.ok) return { restarted: false, reason: down.reason };
 		if (down.skipped) return { restarted: false };
 		if (await this.ensureDaemon()) return { restarted: true };
 		return { restarted: false, reason: "the new daemon did not start" };
+	}
+
+	static async restartIfOlder(
+		client: Pick<OrchestratorClient, "getDaemonInfo" | "restartDaemon">,
+		{ info, openerBuildId }: { info?: { running: boolean; buildId?: string }; openerBuildId?: string } = {},
+	): Promise<{ restarted: boolean; reason?: string }> {
+		const running = info ?? (await client.getDaemonInfo());
+		const opener = openerBuildId ?? currentDaemonBuildId();
+		if (!running.running || !isNewerDaemonBuild({ opener, running: running.buildId })) return { restarted: false };
+		return client.restartDaemon(opener);
 	}
 
 	async ensureDaemon(): Promise<boolean> {

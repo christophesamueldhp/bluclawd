@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { type FauxResponseStep, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
@@ -267,6 +267,26 @@ describe("memory", () => {
 		expect(existsSync(legacy)).toBe(false);
 		expect(existsSync(join(hashedMemoryDir(agentDir, repo), "tabs.md"))).toBe(true);
 	});
+
+	it.each(["absolute", "relative"])(
+		"moves a legacy Memory link with a %s target and loads its index",
+		async (kind) => {
+			const repo = gitRepo();
+			const agentDir = makeTempDir("agent");
+			const target = makeTempDir("memory-target");
+			const legacy = legacyMemoryDir(agentDir, repo);
+			saveMemory(target, { name: "tabs", description: "The user prefers tabs", type: "feedback", body: "Tabs." });
+			mkdirSync(dirname(legacy), { recursive: true });
+			symlinkSync(kind === "absolute" ? target : relative(dirname(legacy), target), legacy);
+
+			const s = await startSession(repo, agentDir);
+			await s.prompt([fauxAssistantMessage("Hi.")]);
+			s.session.dispose();
+			expect(s.seen[0]).toContain("[tabs](tabs.md)");
+			expect(existsSync(legacy)).toBe(false);
+			expect(realpathSync(hashedMemoryDir(agentDir, repo))).toBe(target);
+		},
+	);
 
 	it("uses an existing hashed Memory directory even when it is empty", async () => {
 		const repo = gitRepo();

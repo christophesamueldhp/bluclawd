@@ -1,18 +1,8 @@
-import {
-	appendFileSync,
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SessionUsage } from "../../daemon/ipc/protocol.ts";
+import { ensurePrivateDir, writeAtomicPrivateFile } from "../../daemon/private-file.ts";
 import type { ChainResultDetails } from "./chains.ts";
 import { sanitizeDiagnosticText } from "./diagnostics.ts";
 import type { ChainStep } from "./invocation.ts";
@@ -28,9 +18,9 @@ import { addSubagentUsage, createEmptySubagentUsage } from "./usage.ts";
 
 export const SUBAGENT_RUN_CUSTOM_ENTRY = "bluclawd.subagent-run";
 export const MAX_AUTHORIZED_REPORT_VIEW_BYTES = 16 * 1024;
+export { writeAtomicPrivateFile } from "../../daemon/private-file.ts";
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/;
-let atomicWriteSeq = 1;
 
 export interface SubagentRunReferenceEntryData {
 	runId: string;
@@ -74,25 +64,6 @@ export function getSubagentsRootDir(agentDir: string): string {
 
 export function subagentReportPath(agentDir: string, parentSessionId: string, runId: string): string {
 	return join(getSubagentsRootDir(agentDir), parentSessionId, runId, "report.md");
-}
-
-function ensurePrivateDir(dirPath: string): void {
-	mkdirSync(dirPath, { recursive: true, mode: 0o700 });
-	if (process.platform !== "win32") bestEffort(() => chmodSync(dirPath, 0o700));
-}
-
-export function writeAtomicPrivateFile(filePath: string, content: string): void {
-	const parentDir = dirname(filePath);
-	ensurePrivateDir(parentDir);
-	const tmpPath = `${filePath}.tmp.${process.pid}.${atomicWriteSeq++}`;
-	try {
-		writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
-		if (process.platform !== "win32") bestEffort(() => chmodSync(tmpPath, 0o600));
-		renameSync(tmpPath, filePath);
-	} catch (err) {
-		bestEffort(() => rmSync(tmpPath, { force: true }));
-		throw err;
-	}
 }
 
 export function ensureSessionStorageDir(

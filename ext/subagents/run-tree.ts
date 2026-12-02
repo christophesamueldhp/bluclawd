@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { runQueueKey } from "../../daemon/run-queue.ts";
+import { readSessionId } from "../../daemon/session-state.ts";
 import { endRunProcesses, prepareRunContainment, type RunContainment } from "../sandbox/run-containment.ts";
 import { generationDefinition, generationState, runProcessesLeft } from "./generation-state.ts";
 import { buildSubagentResultEnvelope } from "./results.ts";
@@ -27,12 +27,7 @@ export function nestedSessionId(runDir: string, generation: number): string | un
 	const state = generationState(runDir, generation);
 	if ("sessionId" in state && state.sessionId) return state.sessionId;
 	const transcript = newestRunSession(runDir);
-	if (!transcript) return undefined;
-	try {
-		const header: unknown = JSON.parse(readFileSync(transcript, "utf8").split("\n", 1)[0]);
-		if (header && typeof header === "object" && "id" in header && typeof header.id === "string") return header.id;
-	} catch {}
-	return undefined;
+	return transcript ? readSessionId(transcript) : undefined;
 }
 
 export async function stopNestedRuns(

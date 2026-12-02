@@ -314,8 +314,12 @@ const handlers: {
 		return { type: "ack", ok: true };
 	},
 
-	shutdown: ({ openerBuildId }, { shutdown }) => {
-		if (openerBuildId !== undefined && !isNewerDaemonBuild({ opener: openerBuildId, running: BUILD_ID })) {
+	shutdown: ({ openerBuildId, mode }, { shutdown }) => {
+		if (
+			!openerBuildId ||
+			(!(mode === "stop" && openerBuildId === BUILD_ID) &&
+				!isNewerDaemonBuild({ opener: openerBuildId, running: BUILD_ID }))
+		) {
 			return { type: "shutdown_result", ok: true, restarting: false };
 		}
 		if (!shutdown) return { type: "error", ok: false, error: "shutdown is not available in this process" };

@@ -67,7 +67,7 @@ One launch or one Resume of a run. It records the pi installation of the user's 
 _Avoid_: generation for the orchestrator's session being reloaded or replaced
 
 **Pane run**:
-A run whose generation runs as an interactive pi in a pane of agent view's private tmux server, which the user can open and type in. The kind is chosen at launch, Resume, and recovery of a queued generation that never started. A run is named after the kind of its latest generation.
+A run whose generation runs as an interactive pi in a pane of agent view's private tmux server, which the user can open and type in. The kind is chosen at launch, Resume, and recovery of a queued generation that never started. One run can be a pane run and later an RPC run. A run is named after the kind of its latest generation.
 _Avoid_: run in a pane, run in tmux (for a legacy run)
 
 **RPC run**:
@@ -95,7 +95,7 @@ Independent orchestrator sessions the user linked, with `/collaborate` in one of
 _Avoid_: group chat, broadcast, peer discovery
 
 **Resume**:
-Continuing a saved run with an explicit instruction from the orchestrator or the user, using the root session's current pi for the next generation. It keeps any saved conversation. If the earlier generation could not recover because its pi was removed before it started, the instruction begins the conversation.
+Continuing a saved run with an explicit instruction from the orchestrator or the user, using the root session's current pi for the next generation. It keeps any saved conversation. If recovery failed before the earlier generation reached pi, the instruction begins the conversation. Starting another run with the same role creates a separate run.
 _Avoid_: restart, rerun
 
 **Waiting**:
@@ -183,7 +183,7 @@ A prompt is lost if its pane goes away while it is still in the inbox or queued 
 _Avoid_: PhoneOutcome (phone control's decision), delivered (the pane's heartbeat took it, nothing more)
 
 **Delete**:
-Removing a session's row from agent view and the phone's list. The daemon stops its run tree before ending its pi. After five seconds it kills any run hosts that still run. The session file stays on the Mac. The daemon keeps a delete mark across restarts and ignores late saves while the mark is active. If the deleted pane still runs and sends a heartbeat, the daemon ends it. A `/resume` from another window lists the session as a new row.
+Removing a session's row from agent view and the phone's list. The daemon stops its run tree before ending its pi. After five seconds it kills any run hosts that still run. For a row without a session ID, the daemon can stop runs attached to its known pane. It reports a refusal if it has neither the session ID nor the pane. The session file stays on the Mac. The daemon keeps a delete mark across restarts and ignores late saves while the mark is active. If the deleted pane still runs and sends a heartbeat, the daemon ends it. A `/resume` from another window lists the session as a new row.
 _Avoid_: close, stop, forget
 
 **Silent pane**:

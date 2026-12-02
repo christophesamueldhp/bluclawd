@@ -25,6 +25,7 @@ import backgroundBash from "../ext/background-bash/index.ts";
 import { heldNotifications, holdNotifications } from "../ext/background-bash/notification-hold.ts";
 import { wakeupDue, wakeups } from "../ext/background-bash/wakeups.ts";
 import checkpoints, { checkpointsNewestFirst } from "../ext/checkpoints/index.ts";
+import { readinessMs } from "./helpers/heartbeats.ts";
 import { nothingWithin } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -188,7 +189,7 @@ describe("checkpoints in pi", () => {
 		git(
 			"config",
 			"filter.checkpoint.clean",
-			"touch .git/capturing; remaining=100; while [ ! -f .git/release ]; do " +
+			`touch .git/capturing; remaining=${Math.ceil((2 * readinessMs) / 50)}; while [ ! -f .git/release ]; do ` +
 				'[ "$remaining" -gt 0 ] || exit 1; remaining=$((remaining - 1)); sleep .05; done; exec cat',
 		);
 		replies([fauxAssistantMessage("First."), fauxAssistantMessage("Second.")]);

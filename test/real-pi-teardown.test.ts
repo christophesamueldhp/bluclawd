@@ -190,7 +190,7 @@ if (crashReady) {
 			await waitFor(() => expect(real.shown()).toBe(pane));
 			await waitFor(async () => expect((await real.rows()).some((row) => row.pane === pane)).toBe(true));
 			writeFileSync(crashReady, String(process.pid));
-			await new Promise((resolve) => setTimeout(resolve, readinessMs));
+			await new Promise((resolve) => setTimeout(resolve, LIFETIME_MS));
 		} finally {
 			await real.stop();
 		}
@@ -198,6 +198,7 @@ if (crashReady) {
 } else {
 	it.skipIf(!hasTmux).each(["real-pi", "eval"])(
 		"reaps a killed real-pi test when the next %s starts",
+		{ timeout: 4 * readinessMs },
 		async (kind) => {
 			const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "bc-sweep-"));
 			dirs.push(root);

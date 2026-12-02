@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { HELD_REQUEST_TIMEOUT_MS } from "./ipc/protocol.ts";
-import { isPiInstall, type PiInstall, piGone, readPiInstall } from "./pi-install.ts";
+import { checkPiInstall, isPiInstall, type PiInstall } from "./pi-install.ts";
+import { signalUnlessExited } from "./processes.ts";
 import { runMachMarker } from "./run-members.ts";
 
 /**
@@ -63,7 +64,8 @@ export function userMaxActiveRuns(agentDir: string, warn?: (message: string) => 
 
 export interface RunQueueDeps {
 	now: () => number;
-	spawn: (launch: RunHostLaunch, pi?: PiInstall) => number;
+	wait?: (ms: number) => Promise<void>;
+	spawn: (launch: RunHostLaunch) => number;
 	running: (pid: number) => boolean;
 	groupPresent?: (pid: number) => boolean;
 	signal?: (pid: number, signal: "SIGTERM" | "SIGKILL") => void;
@@ -97,11 +99,8 @@ interface Entry {
 const RUN_KEY = /^(sub_[\w-]+)\/\d+$/;
 
 function signalHost(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
-	try {
-		process.kill(signal === "SIGKILL" ? -pid : pid, signal);
-	} catch (error) {
-		if (!(error && typeof error === "object" && "code" in error && error.code === "ESRCH")) throw error;
-	}
+	// SIGTERM lets the host settle its run before SIGKILL ends whatever remains in its group.
+	signalUnlessExited(signal === "SIGKILL" ? -pid : pid, signal);
 }
 
 const markerOf = (run: string, contained: boolean | undefined) => {
@@ -113,6 +112,7 @@ function invalidLaunch(run: string, host: RunHostLaunch): string | undefined {
 	if (host?.contained && !RUN_KEY.test(run))
 		return "its key, which names its processes, is not a run's and a generation's";
 	if (typeof host?.runDir !== "string" || !isAbsolute(host.runDir)) return "its directory is not an absolute path";
+	if (host.pi !== undefined && !isPiInstall(host.pi)) return "its pi installation is invalid";
 	if (host.pane !== undefined && !(typeof host.pane === "string" && RUN_PANE.test(host.pane))) {
 		return "its pane is not named as a run's";
 	}
@@ -254,15 +254,18 @@ export class RunQueue {
 		}
 		const requested = entry.parentRun === undefined ? host.pi : this.entriesInClaimOrder.get(entry.parentRun)?.pi;
 		if (requested !== undefined) {
-			if (!isPiInstall(requested)) throw new Error("the launch does not name a pi coding-agent package");
-			const pi = readPiInstall(requested.root);
-			if (!pi) throw new Error(`not a pi coding-agent package at ${requested.root}`);
-			if (pi.version !== requested.version) throw new Error(piGone(requested.version));
+			const checked = checkPiInstall(requested);
+			if (!checked.ok) {
+				throw new Error(
+					checked.kind === "missing" ? `not a pi coding-agent package at ${requested.root}` : checked.reason,
+				);
+			}
+			const pi = checked.install;
 			entry.pi = { root: pi.root, version: pi.version };
 		}
 		if (host.pane) entry.pane = { name: host.pane, env: hostSafeEnv(host.env) };
 		try {
-			entry.pid = this.deps.spawn(host, entry.pi);
+			entry.pid = this.deps.spawn({ ...host, pi: entry.pi });
 		} catch (error) {
 			this.entriesInClaimOrder.delete(run);
 			this.schedule();
@@ -315,13 +318,13 @@ export class RunQueue {
 		return this.waitForSlot(entry);
 	}
 
-	async stopSession<T>(sessionId: string, finish: () => T): Promise<T> {
+	async stopSession(sessionId: string, finish: () => void): Promise<void> {
 		if (this.deleting.has(sessionId)) throw new Error("The session is already being deleted.");
 		this.deleting.add(sessionId);
 		try {
 			const signal = this.deps.signal ?? signalHost;
 			const present = this.deps.groupPresent ?? this.deps.running;
-			const deadline = performance.now() + DELETE_GRACE_MS;
+			const deadline = this.deps.now() + DELETE_GRACE_MS;
 			const hosts: number[] = [];
 			for (const [run, entry] of this.entriesInClaimOrder) {
 				if (entry.parent !== sessionId) continue;
@@ -333,16 +336,13 @@ export class RunQueue {
 			for (const pid of remaining) signal(pid, "SIGTERM");
 			this.schedule();
 			remaining = remaining.filter(present);
-			for (
-				let left = deadline - performance.now();
-				remaining.length && left > 0;
-				left = deadline - performance.now()
-			) {
-				await delay(Math.min(left, CHECK_MS));
+			const wait = this.deps.wait ?? delay;
+			for (let left = deadline - this.deps.now(); remaining.length && left > 0; left = deadline - this.deps.now()) {
+				await wait(Math.min(left, CHECK_MS));
 				remaining = remaining.filter(present);
 			}
 			for (const pid of remaining) signal(pid, "SIGKILL");
-			return finish();
+			finish();
 		} finally {
 			this.deleting.delete(sessionId);
 		}

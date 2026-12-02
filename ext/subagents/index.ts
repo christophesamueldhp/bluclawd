@@ -335,8 +335,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				});
 		};
 
-		const runPane = async (): Promise<string | undefined> => {
-			const ctx = parentScope.context();
+		const runPane = async (ctx = parentScope.context()): Promise<string | undefined> => {
 			if (!ctx) return undefined;
 			const root = options.runPolicy?.()?.rootOrchestrator;
 			if (root ? root.headless : ctx.mode !== "tui") return undefined;
@@ -504,6 +503,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				ctx.ui.notify("Subagents could not resolve the orchestrator's extensions.", "warning");
 				return [];
 			});
+			const eligiblePane = await runPane(ctx);
 			parentScope.enter(ctx, `Session replaced (${event.reason})`);
 			activeTurnIndex = 0;
 			extensions = discoveredExtensions;
@@ -555,7 +555,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 					retellReport,
 				},
 				ctx,
-				await runPane(),
+				eligiblePane,
 			);
 
 			unpublish?.();

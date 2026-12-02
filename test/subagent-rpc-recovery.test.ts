@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { piPackageRoot } from "../daemon/orchestrator-client.ts";
 import { runPaneSession } from "../daemon/run-queue.ts";
 import { PANE_ENV } from "../daemon/tmux.ts";
+import { runDefinitionPath } from "../ext/subagents/generation-state.ts";
 import { relayedRunOutbox } from "../ext/subagents/run-mailbox.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
 import {
@@ -135,6 +136,44 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 	});
 
 	it(
+		"starts new generations with an in-place pi upgrade without restarting the orchestrator",
+		{ timeout: 4 * readinessMs },
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			const root = join(dirname(real.cwd), "upgradeable-pi");
+			const cli = fixturePiCli(root, "1.5.2");
+			const installedRoot = realpathSync(root);
+			const manifest = join(root, "package.json");
+			const foreground = (name: string) => ({ tool: "subagent", args: { ...launch(name).args, background: false } });
+			const initial = [foreground("worker"), { text: "First turn done." }];
+			real.script("main", initial);
+			real.script("worker", [{ text: "Before upgrade." }, { text: "After upgrade." }]);
+			const pane = real.start(["--", "Delegate before the upgrade."], cli);
+			await real.waitForRequests("worker", 1);
+			await real.waitForRequests("main", 2);
+			await waitFor(() => expect(recordOf(real, "worker").status).toBe("closed"));
+			const worker = runDirOf(real.agentDir, "worker");
+			expect(definitionOf(worker).pi).toEqual({ root: installedRoot, version: "1.5.2" });
+
+			writeFileSync(manifest, JSON.stringify({ ...readJson(manifest), version: "1.7.0" }));
+			real.script("fresh", [{ text: "A new run." }]);
+			real.script("main", [
+				...initial,
+				foreground("fresh"),
+				{ tool: "subagent_resume", args: { agent: "worker", task: "Continue after the upgrade." } },
+				{ text: "Second turn done." },
+			]);
+			real.tmux.sendKeys(pane, ["Delegate and resume after the upgrade.", "Enter"]);
+			await real.waitForRequests("main", 5);
+			expect(definitionOf(runDirOf(real.agentDir, "fresh")).pi).toEqual({ root: installedRoot, version: "1.7.0" });
+			await real.waitForRequests("fresh", 1);
+			await real.waitForRequests("worker", 2);
+			expect(definitionOf(worker, 1).pi).toEqual({ root: installedRoot, version: "1.7.0" });
+		},
+	);
+
+	it(
 		"lets a working run finish after its orchestrator crashed, and tells the reopened orchestrator its Report once",
 		async () => {
 			const real = await startOrchestrator();
@@ -242,7 +281,10 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		4 * readinessMs,
 	);
 
-	async function crashWithQueuedMember(real: RealPi, cli?: string, agent?: typeof writer, panes = false) {
+	async function crashWithQueuedMember(
+		real: RealPi,
+		{ cli, agent, panes = false }: { cli?: string; agent?: typeof writer; panes?: boolean } = {},
+	) {
 		addSettings(real, { subagents: { panes, maxActive: 1 } });
 		const names = ["first", "second"];
 		const gate = (name: string) => join(real.cwd, `${name}.go`);
@@ -279,7 +321,7 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		async ({ wasPane, nowInPane, panesEnabled, kind }) => {
 			const real = await startOrchestrator();
 			pi = real;
-			const { sessionFile, working, queued } = await crashWithQueuedMember(real, undefined, undefined, wasPane);
+			const { sessionFile, working, queued } = await crashWithQueuedMember(real, { panes: wasPane });
 			expect(recordOf(real, queued).kind).toBe(wasPane ? "pane" : "rpc");
 			const workingPid = hostOf(real, working).hostPid;
 			addSettings(real, { subagents: { panes: panesEnabled, maxActive: 1 } });
@@ -305,28 +347,35 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 		},
 	);
 
-	it(
-		"fails a queued generation whose pi is gone and resumes it with the current pi",
-		async () => {
+	it.each(["gone", "unrecorded"])(
+		"fails a queued generation whose pi is %s and resumes it with the current pi",
+		async (failure) => {
 			const real = await startOrchestrator();
 			pi = real;
 			repository(real.cwd);
 			const oldRoot = join(dirname(real.cwd), "old-pi");
 			const cli = fixturePiCli(oldRoot, "1.5.2");
 			const recordedRoot = piPackageRoot(cli);
-			const { sessionFile, queued, launchBatch } = await crashWithQueuedMember(real, cli, writer);
+			const { sessionFile, queued, launchBatch } = await crashWithQueuedMember(real, { cli, agent: writer });
 			const runDir = runDirOf(real.agentDir, queued);
 			const originalCwd = recordOf(real, queued).cwd;
-			renameSync(oldRoot, `${oldRoot}-removed`);
+			expect(definitionOf(runDir).pi).toEqual({ root: recordedRoot, version: "1.5.2" });
+			if (failure === "gone") renameSync(oldRoot, `${oldRoot}-removed`);
+			else {
+				const definition = runDefinitionPath(runDir, 0);
+				writeFileSync(definition, JSON.stringify({ ...readJson(definition), pi: undefined }));
+			}
 			const pane = real.start(["--session", sessionFile]);
 			await waitFor(() =>
 				expect(recordOf(real, queued)).toMatchObject({
 					status: "failed",
-					errorMessage: expect.stringContaining("pi 1.5.2 is gone"),
+					startFailure: "pi-gone",
+					errorMessage: expect.stringContaining(
+						failure === "gone" ? "pi 1.5.2 is gone" : "its pi installation was not recorded",
+					),
 				}),
 			);
 			expect(real.requests(queued)).toHaveLength(0);
-			expect(definitionOf(runDir).pi).toEqual({ root: recordedRoot, version: "1.5.2" });
 
 			await real.waitForRequests("main", 3);
 			real.script("main", [

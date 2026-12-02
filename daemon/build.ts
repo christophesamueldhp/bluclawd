@@ -1,18 +1,7 @@
-import { findPackageJSON } from "node:module";
-import { dirname } from "node:path";
 import { newestMtimeMs } from "./paths.ts";
-import { readPiInstall } from "./pi-install.ts";
+import { bundledPiRoot, readPiInstall } from "./pi-install.ts";
 
-function localPiRoot(): string | undefined {
-	try {
-		const manifest = findPackageJSON("@earendil-works/pi-coding-agent", import.meta.url);
-		return manifest && dirname(manifest);
-	} catch {
-		return undefined;
-	}
-}
-
-export function daemonBuildId(dir: string, piRoot = localPiRoot()): string {
+export function daemonBuildId(dir: string, piRoot = bundledPiRoot()): string {
 	const source = newestMtimeMs(dir);
 	const version = piRoot && readPiInstall(piRoot)?.version;
 	return version ? `${source}|${version}` : String(source);

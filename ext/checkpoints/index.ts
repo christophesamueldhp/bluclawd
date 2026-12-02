@@ -259,6 +259,79 @@ async function userAddedFiles(
 	return ((await addedFiles(cwd, exec, sha, currentSha)) ?? []).filter((path) => !agentCreated.has(path));
 }
 
+function parentPaths(path: string): string[] {
+	const parents: string[] = [];
+	for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+		parents.push(path.slice(0, end));
+	}
+	return parents;
+}
+
+function restoreConflicts(incoming: string[]) {
+	const files = new Set(incoming.map((path) => path.toLowerCase()));
+	const directories = new Set([...files].flatMap(parentPaths));
+	return (path: string, { includeExact = false } = {}) => {
+		const key = path.replace(/\/$/, "").toLowerCase();
+		return (
+			(includeExact && files.has(key)) ||
+			directories.has(key) ||
+			parentPaths(key).some((parent) => files.has(parent))
+		);
+	};
+}
+
+async function untrackedBlocksRestore(
+	git: (args: string[]) => Promise<Awaited<ReturnType<ExtensionAPI["exec"]>> | undefined>,
+	incoming: string[],
+): Promise<boolean> {
+	if (incoming.length === 0) return false;
+	const roots = new Set(incoming.map((path) => path.split("/", 1)[0]));
+	const untracked = await git([
+		"ls-files",
+		"--others",
+		"--full-name",
+		"-z",
+		"--",
+		...Array.from(roots, (root) => topPathspec(root, ",icase")),
+	]);
+	if (untracked?.code !== 0) return true;
+	const conflicts = restoreConflicts(incoming);
+	return untracked.stdout
+		.split("\0")
+		.filter(Boolean)
+		.some((entry) => conflicts(entry, { includeExact: true }));
+}
+
+async function restoreWithoutSafetyNet(cwd: string, exec: ExtensionAPI["exec"], sha: string): Promise<boolean> {
+	const git = (args: string[]) => exec("git", args, { cwd, timeout: RESTORE_TIMEOUT_MS }).catch(() => undefined);
+	const target = await git(["ls-tree", "--full-tree", "-r", "--name-only", "-z", sha]);
+	if (target?.code !== 0) return false;
+	const incoming = target.stdout.split("\0").filter(Boolean);
+	if (incoming.length === 0) return true;
+	if (await untrackedBlocksRestore(git, incoming)) return false;
+	const tracked = await git(["ls-files", "--cached", "--full-name", "-z", "--", ":/"]);
+	if (tracked?.code !== 0) return false;
+	const conflicts = restoreConflicts(incoming);
+	if (
+		tracked.stdout
+			.split("\0")
+			.filter(Boolean)
+			.some((path) => conflicts(path))
+	)
+		return false;
+	const restored = await git([
+		"restore",
+		"--worktree",
+		"--overlay",
+		"--no-recurse-submodules",
+		"--source",
+		sha,
+		"--",
+		":/",
+	]);
+	return restored?.code === 0;
+}
+
 export async function restoreCheckpoint(
 	cwd: string,
 	exec: ExtensionAPI["exec"],
@@ -291,26 +364,7 @@ export async function restoreCheckpoint(
 			baseline = tree.stdout.trim();
 		}
 
-		if (incoming.length > 0) {
-			// Git can overwrite ignored files that make way for a restored path.
-			const roots = new Set(incoming.map((path) => path.split("/", 1)[0]));
-			const untracked = await gitInIndex([
-				"ls-files",
-				"--others",
-				"--full-name",
-				"-z",
-				"--",
-				...Array.from(roots, (root) => topPathspec(root, ",icase")),
-			]);
-			if (untracked?.code !== 0) return false;
-			const destinations = incoming.map((path) => path.toLowerCase());
-			for (const entry of untracked.stdout.split("\0").filter(Boolean)) {
-				const path = entry.replace(/\/$/, "").toLowerCase();
-				if (destinations.some((to) => path === to || path.startsWith(`${to}/`) || to.startsWith(`${path}/`))) {
-					return false;
-				}
-			}
-		}
+		if (await untrackedBlocksRestore(gitInIndex, incoming)) return false;
 
 		const refresh = await gitInIndex(["update-index", "--refresh"]);
 		if (refresh?.code !== 0) return false;
@@ -511,24 +565,42 @@ async function restoreWithSafetyNet(
 		}
 		preview = stat === undefined ? "(preview unavailable)" : clipLines(stat, PREVIEW_MAX_LINES);
 	}
-	return restoreOverSafetyNet(pi, ctx, targetSha, safetySha, safetySubject, intro, preview);
+	return restoreOverSafetyNet({ pi, ctx, targetSha, safetySha, safetySubject, intro, preview });
 }
 
-async function restoreOverSafetyNet(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	targetSha: string,
-	safetySha: string | undefined,
-	safetySubject: string,
-	intro: string,
-	preview?: string,
-): Promise<{ restored: boolean; safety?: CheckpointData }> {
+async function restoreOverSafetyNet({
+	pi,
+	ctx,
+	targetSha,
+	safetySha,
+	safetySubject,
+	intro,
+	preview,
+}: {
+	pi: ExtensionAPI;
+	ctx: ExtensionContext;
+	targetSha: string;
+	safetySha: string | undefined;
+	safetySubject: string;
+	intro: string;
+	preview?: string;
+}): Promise<{ restored: boolean; safety?: CheckpointData }> {
 	if (!safetySha) {
-		ctx.ui.notify(
-			"Rewind aborted: could not checkpoint the current working tree. Files were left untouched.",
-			"error",
+		const proceed = await ctx.ui.confirm(
+			"Safety checkpoint failed",
+			`${intro}\n\nCould not checkpoint the current working tree. This can overwrite working-tree changes in checkpointed files. Files added since the checkpoint will be kept. Restore anyway, without an undo checkpoint?`,
 		);
-		return { restored: false };
+		if (!proceed) {
+			ctx.ui.notify(
+				"Rewind aborted: could not checkpoint the current working tree. Files were left untouched.",
+				"error",
+			);
+			return { restored: false };
+		}
+		const restored = await restoreWithoutSafetyNet(ctx.cwd, pi.exec, targetSha);
+		if (restored) ctx.ui.notify("Working tree restored without an undo checkpoint.", "info");
+		else ctx.ui.notify("Could not restore checkpoint without a safety checkpoint.", "error");
+		return { restored };
 	}
 
 	const agentCreated = agentCreatedFiles(ctx.sessionManager.getEntries());
@@ -820,14 +892,14 @@ export function factory(pi: ExtensionAPI): void {
 				ctx.ui.notify("Working tree already matches this checkpoint.", "info");
 				if (scope === CODE) return;
 			} else {
-				const result = await restoreOverSafetyNet(
+				const result = await restoreOverSafetyNet({
 					pi,
 					ctx,
-					target.sha,
-					currentSha,
-					"(before rewind)",
-					`Restore the working tree to the checkpoint "${target.subject}"?`,
-				);
+					targetSha: target.sha,
+					safetySha: currentSha,
+					safetySubject: "(before rewind)",
+					intro: `Restore the working tree to the checkpoint "${target.subject}"?`,
+				});
 				if (!result.restored) return;
 				safety = result.safety;
 			}

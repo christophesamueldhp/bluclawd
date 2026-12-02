@@ -2,21 +2,15 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ImageContent } from "@earendil-works/pi-ai";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
-import { type PiInstall, piGone, readPiInstall } from "../../daemon/pi-install.ts";
+import { checkPiInstall, type PiInstall, piGone, readPiInstall } from "../../daemon/pi-install.ts";
+import type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 import { hostSafeEnv, type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
-import {
-	NESTED_WORK_STATUS,
-	RPC_PROVIDER_EXTENSIONS_ENV,
-	RUN_OWNER_ENV,
-	RUN_SLOT_ENV,
-	type RunOwner,
-} from "./nested-runtime.ts";
+import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import {
 	APPROVAL_CHECK_MS,
 	dialogAnswer,
@@ -37,21 +31,7 @@ import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
 
-export interface RpcHostSpec {
-	args: string[];
-	cwd: string;
-	agentDir: string;
-	prompt: string;
-	promptImages?: ImageContent[];
-	model: { provider: string; id: string; thinkingLevel: string };
-	generation: number;
-	sessionFile?: string;
-	fork?: { systemPrompt: string; full?: { source: string; version: string; task: string } };
-	orchestrates?: true;
-	owner?: RunOwner;
-	contained?: true;
-	pane?: { session: string; parent: string };
-}
+export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
 export interface RpcHostState {
 	hostPid: number;
@@ -83,7 +63,15 @@ export { ORCHESTRATOR_ABSENT_AFTER_MS } from "./run-approvals.ts";
 const DIALOGS = ["select", "confirm", "input", "editor"];
 const HOST_FILE = fileURLToPath(import.meta.url);
 
-export function prepareRpcHost(runDir: string, spec: RpcHostSpec, pi?: PiInstall): RunHostLaunch {
+export function prepareRpcHost({
+	runDir,
+	spec,
+	pi,
+}: {
+	runDir: string;
+	spec: RpcHostSpec;
+	pi?: PiInstall;
+}): RunHostLaunch {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(
 			(entry): entry is [string, string] =>
@@ -119,11 +107,9 @@ function paneChildEnv(
 	pane: NonNullable<RpcHostSpec["pane"]>,
 	spec: RpcHostSpec,
 ): NodeJS.ProcessEnv {
-	const kept = Object.entries(own).filter(
+	const kept = Object.entries(hostSafeEnv(own)).filter(
 		(entry): entry is [string, string] =>
-			entry[1] !== undefined &&
-			entry[0] !== "PI_PACKAGE_ROOT" &&
-			(ENDPOINT_ENV.includes(entry[0]) || /^PI_\w*(DIR|ROOT)$/.test(entry[0])),
+			entry[1] !== undefined && (ENDPOINT_ENV.includes(entry[0]) || /^PI_\w*(DIR|ROOT)$/.test(entry[0])),
 	);
 	return {
 		...childEnv(launched, runDir, spec),
@@ -233,8 +219,14 @@ async function host(runDir: string, expectedVersion: string | undefined): Promis
 		}, 500);
 	try {
 		const root = process.env.PI_PACKAGE_ROOT;
-		const pi = root && readPiInstall(root);
-		if (!pi || (expectedVersion !== undefined && pi.version !== expectedVersion)) {
+		const checked =
+			root && expectedVersion !== undefined ? checkPiInstall({ root, version: expectedVersion }) : undefined;
+		if (checked && !checked.ok) {
+			seat.save({ notStarted: checked.reason });
+			return;
+		}
+		const pi = checked?.install ?? (root && readPiInstall(root));
+		if (!pi) {
 			seat.save({ notStarted: expectedVersion ? piGone(expectedVersion) : "its pi installation was not found" });
 			return;
 		}

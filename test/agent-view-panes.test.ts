@@ -169,6 +169,7 @@ describe("agent view rows over daemon IPC", () => {
 	const signals: string[] = [];
 	let queue: RunQueue;
 	let nextPid: number;
+	let wakeStop: (() => void) | undefined;
 
 	async function stopDaemon() {
 		queue?.stop();
@@ -179,6 +180,10 @@ describe("agent view rows over daemon IPC", () => {
 	async function startDaemon() {
 		queue = new RunQueue({
 			now: () => now,
+			wait: () =>
+				new Promise((resolve) => {
+					wakeStop = resolve;
+				}),
 			capacity: () => 10,
 			spawn: ({ runDir }) => {
 				hosts.set(++nextPid, runDir);
@@ -210,7 +215,7 @@ describe("agent view rows over daemon IPC", () => {
 	beforeEach(async () => {
 		dir = await mkdtemp(join(tmpdir(), "bluclawd-daemon-row-"));
 		sessionFile = join(dir, "session.jsonl");
-		await writeFile(sessionFile, "");
+		await writeFile(sessionFile, '{"type":"session","id":"session-a"}\n');
 		vi.stubEnv("PI_SERVER_DIR", dir);
 		client = new OrchestratorClient();
 		now = Date.now();
@@ -220,8 +225,16 @@ describe("agent view rows over daemon IPC", () => {
 		ignoresStop.clear();
 		signals.length = 0;
 		nextPid = 100;
+		wakeStop = undefined;
 		await startDaemon();
 	});
+
+	function advanceStop(ms: number) {
+		now += ms;
+		const wake = wakeStop;
+		wakeStop = undefined;
+		wake?.();
+	}
 
 	afterEach(async () => {
 		await stopDaemon();
@@ -261,6 +274,26 @@ describe("agent view rows over daemon IPC", () => {
 		expect(await client.list()).toEqual([]);
 	});
 
+	it("deletes a row whose pane unregisters while its run hosts stop", async () => {
+		up.add("pane-a");
+		await client.register({ cwd: dir, id: "pi-a", pane: "pane-a", sessionId: "session-a" });
+		await launch("stuck", "session-a");
+		ignoresStop.add("/stuck");
+		const deleting = client.delete("pi-a");
+		await waitFor(() => expect(signals).toEqual(["SIGTERM:/stuck"]));
+		await client.unregister("pi-a", "quit");
+		advanceStop(5000);
+		await expect(deleting).resolves.toBeUndefined();
+	});
+
+	it("explains why it cannot stop runs when a stored row has no session id", async () => {
+		await writeFile(sessionFile, "");
+		await client.save(session());
+		const [row] = await client.list();
+		await expect(client.delete(row.id)).rejects.toThrow("no session ID");
+		expect(await client.list()).toEqual([row]);
+	});
+
 	it("hands off agent view before deleting its own session and gives a stuck host five seconds", async () => {
 		up.add("pane-a");
 		await client.register({ ...session(), id: "pi-a", pane: "pane-a", sessionId: "session-a" });
@@ -270,21 +303,22 @@ describe("agent view rows over daemon IPC", () => {
 		const [row] = collectRows(listed, listed[0]);
 		const { calls, panes } = recorder();
 		const rowActions = new RowActions({ client, panes, cwd: dir });
-		const start = performance.now();
 		const deleting = rowActions.delete(row, handOff(calls));
 		try {
 			await waitFor(() => expect(signals).toEqual(["SIGTERM:/stuck"]));
 			expect(calls).toContainEqual(["switchTo", "pi-new1"]);
 			await expect(client.claimRunNow("sub_late/0", "session-a")).rejects.toThrow("being deleted");
+			advanceStop(4999);
+			await waitFor(() => expect(wakeStop).toBeDefined());
+			expect(signals).toEqual(["SIGTERM:/stuck"]);
 		} finally {
+			advanceStop(1);
 			expect(await deleting).toEqual({ kind: "left" });
 		}
-		expect(performance.now() - start).toBeGreaterThanOrEqual(5000);
-		expect(performance.now() - start).toBeLessThan(6500);
 		expect(signals).toEqual(["SIGTERM:/stuck", "SIGKILL:/stuck", "end:pane-a"]);
 		expect(hosts.size).toBe(0);
 		expect(await client.list()).toEqual([]);
-	}, 15_000);
+	});
 
 	it("deletes a band's sessions and their runs while keeping the viewing session", async () => {
 		for (const id of ["a", "b", "self"]) {

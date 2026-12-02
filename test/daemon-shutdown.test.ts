@@ -3,9 +3,11 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BUILD_ID } from "../daemon/config.ts";
 import { handleIpcRequest } from "../daemon/handler.ts";
 import { OrchestratorClient } from "../daemon/orchestrator-client.ts";
 import { testRegistry } from "./helpers/registry.ts";
+import { waitFor } from "./helpers/wait-for.ts";
 
 describe("daemon `shutdown` request", () => {
 	it("answers ok and then hands off to the process's shutdown hook", async () => {
@@ -13,15 +15,27 @@ describe("daemon `shutdown` request", () => {
 		const shutdown = () => {
 			called++;
 		};
-		const response = await handleIpcRequest(testRegistry(), { type: "shutdown" }, { shutdown });
+		const response = await handleIpcRequest(
+			testRegistry(),
+			{ type: "shutdown", openerBuildId: BUILD_ID, mode: "stop" },
+			{ shutdown },
+		);
 		expect(response).toMatchObject({ type: "shutdown_result", ok: true });
 		expect(called).toBe(0);
-		await new Promise((r) => setTimeout(r, 150));
-		expect(called).toBe(1);
+		await waitFor(() => expect(called).toBe(1));
+	});
+
+	it("refuses a restart from an opener without a build stamp", async () => {
+		const response = await handleIpcRequest(testRegistry(), { type: "shutdown" }, { shutdown: () => {} });
+		expect(response).toEqual({ type: "shutdown_result", ok: true, restarting: false });
 	});
 
 	it("is an error when no shutdown is given", async () => {
-		const response = await handleIpcRequest(testRegistry(), { type: "shutdown" });
+		const response = await handleIpcRequest(testRegistry(), {
+			type: "shutdown",
+			openerBuildId: BUILD_ID,
+			mode: "stop",
+		});
 		expect(response.ok).toBe(false);
 	});
 });

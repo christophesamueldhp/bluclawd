@@ -5,9 +5,8 @@ import {
 	parseSessionEntries,
 	SettingsManager,
 	type ToolLoadout,
-	VERSION,
 } from "@earendil-works/pi-coding-agent";
-import { piPackageRoot } from "../../daemon/orchestrator-client.ts";
+import { type PiInstall, piPackageRoot, readPiInstall } from "../../daemon/pi-install.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
@@ -279,7 +278,10 @@ export function invalidModelChoice({ model, thinkingLevel }: ResumeChanges): str
 
 export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 	const piRoot = piPackageRoot();
-	const piInstall = piRoot ? { root: piRoot, version: VERSION } : undefined;
+	const currentPi = (): PiInstall | undefined => {
+		const install = piRoot && readPiInstall(piRoot);
+		return install ? { root: install.root, version: install.version } : undefined;
+	};
 	const autoNameCounters = new Map<string, number>();
 	const reject = (error: string): Refusal => ({ ok: false, error });
 	const admits = new WeakMap<Checked, () => AdmissionResult>();
@@ -714,7 +716,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					...(isolated && { workspace: isolated }),
 					projectTrusted: admitted.projectTrusted && workspace.trusted(target),
 					admitted: model,
-					pi: piInstall,
+					pi: currentPi(),
 				};
 				const generation = current.generation + 1;
 				try {
@@ -826,7 +828,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				cwd: runCwd,
 				projectTrusted: childTrusted,
 				admitted,
-				...(piInstall && { pi: piInstall }),
+				pi: currentPi(),
 				sandbox: rebaseRunSandboxInputs(
 					sandbox.inputs,
 					sandbox.inputs.releaseCwd ?? ctx.cwd,

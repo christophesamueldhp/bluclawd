@@ -53,6 +53,7 @@ function fixture(
 		restartDaemon: async () => {
 			calls.push("restart");
 			Object.assign(daemon, { running: true, buildId: BUILD });
+			return { restarted: true };
 		},
 		ensureDaemon: async () => {
 			calls.push("ensure");
