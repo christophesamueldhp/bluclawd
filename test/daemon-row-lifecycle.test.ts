@@ -273,12 +273,12 @@ describe("a row's state by event, as every reader lists it", () => {
 		expect(f.supervisor.drainExternal("pi-b")).toEqual([{ type: "abort" }]);
 	});
 
-	it("a start claimed past a live pane's TTL, before any list, leaves that pane its row and its inbox", async () => {
+	it("a refused start past a running pane's TTL leaves the pane its row and its inbox", async () => {
 		const f = fixture();
 		await states.live(f);
 		await f.supervisor.sendExternal(ROW, { type: "abort" });
 		f.pass(20_000);
-		expect(f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file })).toMatchObject({ ok: true });
+		expect(f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file })).toEqual({ ok: false, refused: "running" });
 		expect(f.supervisor.drainExternal("pi-a")).toEqual([
 			{ type: "prompt", text: "inbox", id: "p-inbox" },
 			{ type: "abort" },
@@ -288,11 +288,11 @@ describe("a row's state by event, as every reader lists it", () => {
 		expect(f.outcomes()).toEqual(held("sent", "sent"));
 	});
 
-	it("a pane a start claimed the row for, past its live pane's TTL, takes that row's inbox", async () => {
+	it("a pane resuming a row whose lapsed pane is gone takes the row's inbox", async () => {
 		const f = fixture();
 		await states.live(f);
-		f.pass(20_000);
-		f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file });
+		f.pass(20_000, "gone");
+		expect(f.supervisor.claimStart({ cwd: f.dir, sessionFile: f.file })).toMatchObject({ ok: true });
 		f.supervisor.registerExternal(
 			{ id: "pi-b", status: "online", cwd: f.dir, createdAt, sessionFile: f.file, pane: "pi-b" },
 			"idle",
