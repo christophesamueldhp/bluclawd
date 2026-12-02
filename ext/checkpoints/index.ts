@@ -221,10 +221,21 @@ async function addedFiles(
 	sha: string,
 	currentSha: string,
 ): Promise<string[] | undefined> {
-	const result = await exec("git", ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", sha, currentSha], {
-		cwd,
-		timeout: GIT_TIMEOUT_MS,
-	}).catch(() => undefined);
+	const result = await exec(
+		"git",
+		[
+			"diff",
+			"--name-only",
+			"-z",
+			"--no-relative",
+			"--no-renames",
+			"--ignore-submodules=none",
+			"--diff-filter=A",
+			sha,
+			currentSha,
+		],
+		{ cwd, timeout: GIT_TIMEOUT_MS },
+	).catch(() => undefined);
 	return result?.code === 0 ? result.stdout.split("\0").filter(Boolean) : undefined;
 }
 
@@ -369,10 +380,20 @@ async function diffStat(
 	toSha: string,
 	exclude: string[] = [],
 ): Promise<string | undefined> {
-	const result = await exec("git", ["diff", "--stat", "--stat-width=80", fromSha, toSha, ...excludeArgs(exclude)], {
-		cwd,
-		timeout: GIT_TIMEOUT_MS,
-	}).catch(() => undefined);
+	const result = await exec(
+		"git",
+		[
+			"diff",
+			"--stat",
+			"--stat-width=80",
+			"--no-relative",
+			"--ignore-submodules=none",
+			fromSha,
+			toSha,
+			...excludeArgs(exclude),
+		],
+		{ cwd, timeout: GIT_TIMEOUT_MS },
+	).catch(() => undefined);
 	return result?.code === 0 ? result.stdout : undefined;
 }
 
@@ -400,7 +421,9 @@ async function diffNumstat(
 		"diff.autoRefreshIndex=false",
 		"diff",
 		"--numstat",
+		"--no-relative",
 		"--no-renames",
+		"--ignore-submodules=none",
 		fromSha,
 		...(toSha ? [toSha] : []),
 		...excludeArgs(exclude),

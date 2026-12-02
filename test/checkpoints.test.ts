@@ -554,14 +554,16 @@ describe("/rewind", () => {
 		const sha = await capture(dir, exec);
 		const entries = [userEntry("u1", "add files"), checkpointEntry(sha, "u1", "add files")];
 		const { commands, handlers } = loadFactory(exec, entries);
-		const { ctx, confirmMessages, navigated } = makeCtx(dir, entries, {
+		await git("config", "diff.relative", "true");
+		const subdir = join(dir, "sub");
+		await mkdir(subdir);
+		const { ctx, confirmMessages, navigated } = makeCtx(subdir, entries, {
 			select: [0, RESTORE_BOTH],
 			confirm: [false],
 		});
 		await write("mine.txt", "mine\n");
 		const call = { toolCallId: "t1", toolName: "bash", input: { command: "create files" } };
 		await handlers.get("tool_call")?.({ type: "tool_call", ...call }, ctx);
-		await mkdir(join(dir, "sub"));
 		await write("sub/[draft].txt", "draft\n");
 		await write("new.txt", "new\n");
 		await handlers.get("tool_result")?.({ type: "tool_result", ...call, content: [], isError: false }, ctx);
