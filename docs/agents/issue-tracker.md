@@ -51,4 +51,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 
 ## When filing a flaky test
 
-Quote the failing assertion from `.vitest/last-run.json`, which local runs keep after the output is gone. Quote the command that reproduced it too, for example `scripts/stress-test.sh <file> -t <name>`, with its failure count and the load it ran under, such as burners or a concurrent stress run.
+Quote the failing assertion from `.vitest/last-run.json`, which local runs keep after the output is gone. A failed pre-push run keeps its report in `.vitest/pre-push-last-run.json`. Quote the command that reproduced it too, for example `scripts/stress-test.sh <file> -t <name>`, with its failure count and the load it ran under, such as burners or a concurrent stress run.

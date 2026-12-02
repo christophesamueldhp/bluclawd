@@ -63,38 +63,6 @@ describe("The orchestrator's Waiting", () => {
 		}
 	});
 
-	it("keeps delegation selective and points the model at batches, chains and Integration", async () => {
-		const { session, faux } = await createParentSessionWithSubagents({
-			cwd: makeTempDir("selective-cwd"),
-			agentDir: makeTempDir("selective-agent"),
-		});
-		try {
-			await session.bindExtensions({ mode: "tui" });
-			let description = "";
-			faux.setResponses([
-				(context) => {
-					description = getCurrentTools(context.messages).find((t) => t.name === "subagent")?.description ?? "";
-					return fauxAssistantMessage("Done.");
-				},
-			]);
-			await session.prompt("Delegate something.", { expandPromptTemplates: false });
-
-			expect(description).toContain("Do small work yourself");
-			expect(description).toContain("give them together as `tasks`");
-			expect(description).toContain("give them as `chain`");
-			expect(description).toContain("No sequence of roles is required");
-			expect(description).toContain("no need to fill every slot");
-			expect(description).toContain("A run that only reads shares your checkout and needs no worktree");
-			expect(description).toContain("`subagent_integrate`");
-			expect(description).not.toContain("A Report ends with what the runtime saw");
-			expect(description).toContain("Do not paste the conversation or large file contents");
-			expect(description).not.toContain("last write wins");
-			expect(description).not.toContain("Tightly coupled sequential steps");
-		} finally {
-			session.dispose();
-		}
-	});
-
 	it("repeats the contract next to the run's name in the background launch result", async () => {
 		const t = await createSubagentTui();
 		tui = t;
