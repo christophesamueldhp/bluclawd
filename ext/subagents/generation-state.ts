@@ -72,6 +72,19 @@ export function runOwnerAlive({ runDir, generation }: RunOwner): boolean {
 	);
 }
 
+const withPaneChild = (runDir: string, state: RpcHostState): RpcHostState & PaneChildState =>
+	state.exit ? state : { ...state, ...readChild(runDir) };
+
+export function readRunHost(
+	runDir: string,
+	generation: number,
+	pane: boolean,
+): (RpcHostState & PaneChildState) | undefined {
+	const state = readState(runDir);
+	if (state?.generation !== generation) return undefined;
+	return pane ? withPaneChild(runDir, state) : state;
+}
+
 function claimedHost(runDir: string, generation: number): number | undefined {
 	try {
 		const pid = Number(readFileSync(claimPath(runDir, generation), "utf8"));
@@ -130,11 +143,8 @@ export function generationState(runDir: string, generation: number, launched?: n
 	}
 	const stored = readState(runDir);
 	const thisHostsState = stored?.hostPid === hostPid ? stored : undefined;
-	const paneChild = launch.launch?.pane && thisHostsState && !thisHostsState.exit ? readChild(runDir) : undefined;
-	const { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted } = {
-		...thisHostsState,
-		...paneChild,
-	};
+	const current = launch.launch?.pane && thisHostsState ? withPaneChild(runDir, thisHostsState) : thisHostsState;
+	const { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted } = current ?? {};
 	const record: HostRecord = { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted };
 	const followedHostPid = launched !== undefined;
 	if (thisHostsState?.exit) {

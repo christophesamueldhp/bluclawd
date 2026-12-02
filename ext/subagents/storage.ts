@@ -480,16 +480,26 @@ function getRunUsageLedgerPath(agentDir: string, parentSessionId: string): strin
 }
 
 export function readRunUsageLedger(agentDir: string, parentSessionId: string): RunUsageLedger {
-	const ledger = readLedgerFile(agentDir, parentSessionId);
-	const usage = structuredClone(ledger.usage);
-	const runs = new Set(ledger.recordedRunIds.map(runIdOfInProcessGeneration));
-	for (const [runId, sessions] of Object.entries(ledger.sessions ?? {})) {
-		runs.add(runId);
-		for (const [sessionId, total] of Object.entries(sessions)) {
-			addSubagentUsage(usage, beyond(total, ledger.counted?.[sessionId]));
+	const usage = createEmptySubagentUsage();
+	let runCount = 0;
+	const visited = new Set([parentSessionId]);
+	const pending = [parentSessionId];
+	for (const owner of pending) {
+		const ledger = readLedgerFile(agentDir, owner);
+		addSubagentUsage(usage, ledger.usage);
+		const runs = new Set(ledger.recordedRunIds.map(runIdOfInProcessGeneration));
+		for (const [runId, sessions] of Object.entries(ledger.sessions ?? {})) {
+			runs.add(runId);
+			for (const [sessionId, total] of Object.entries(sessions)) {
+				if (visited.has(sessionId)) continue;
+				visited.add(sessionId);
+				pending.push(sessionId);
+				addSubagentUsage(usage, beyond(total, ledger.counted?.[sessionId]));
+			}
 		}
+		runCount += runs.size;
 	}
-	return { parentSessionId, runCount: runs.size, usage };
+	return { parentSessionId, runCount, usage };
 }
 
 function beyond(total: SessionUsage, counted: SessionUsage | undefined): SessionUsage {
