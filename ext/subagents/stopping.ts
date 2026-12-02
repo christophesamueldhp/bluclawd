@@ -21,12 +21,16 @@ export async function stopTarget(
 	const chain = !run && calls.kind(target) === "chain";
 	if (target === "all" || members.length > 0 || chain) {
 		const kind = target === "all" ? undefined : chain ? "chain" : "batch";
-		const stopped = await stopMembersThenChain(deps, members, { target, kind, chain }, signal);
+		const stopping = members.map(({ record }) =>
+			stopRun(deps, record, signal, kind ? `Its ${kind} ${target} was stopped` : undefined),
+		);
+		const stoppedChains = target === "all" ? calls.stopAll().stoppedChains : chain ? [target] : [];
+		if (chain) calls.stop(target);
+		const stopped = await Promise.all(stopping);
 		const text = stopped.length
 			? stopped.map((result) => result.text).join("\n")
-			: chain
-				? `Stopped chain ${target}: no further step of it starts.`
-				: "No subagents are running.";
+			: stoppedChains.map((id) => `Stopped chain ${id}: no further step of it starts.`).join("\n") ||
+				"No subagents are running.";
 		return {
 			content: [{ type: "text", text }],
 			details: undefined,
@@ -46,20 +50,6 @@ export async function stopTarget(
 
 const openGroupMembers = (runs: StopDeps["runs"], target: string) =>
 	runs.open().filter(({ record }) => record.batch === target || record.chain === target);
-
-function stopMembersThenChain(
-	deps: StopDeps,
-	members: ReturnType<StopDeps["runs"]["open"]>,
-	{ target, kind, chain }: { target: string; kind: "chain" | "batch" | undefined; chain: boolean },
-	signal: AbortSignal | undefined,
-) {
-	const stopping = members.map(({ record }) =>
-		stopRun(deps, record, signal, kind ? `Its ${kind} ${target} was stopped` : undefined),
-	);
-	if (target === "all") deps.calls.stopAll();
-	else if (chain) deps.calls.stop(target);
-	return Promise.all(stopping);
-}
 
 async function stopRun(
 	{ scheduler }: StopDeps,
