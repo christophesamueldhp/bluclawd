@@ -5,6 +5,7 @@ import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	conversation,
+	DEFAULT_EXTENSIONS,
 	FAUX,
 	type FauxRequest,
 	hasTmux,
@@ -174,7 +175,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 		"keeps a run %s from the credentials in the user's home and pi's own, by path or through a link, though no deny rule names them",
 		async (_, runsInPanes) => {
 			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
-			const real = await startRealPi({ runsInPanes });
+			const real = await startRealPi({ runsInPanes, extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
 			pi = real;
 			const home = join(dirname(real.cwd), "home");
 			const files: Record<string, string> = {
@@ -194,7 +195,7 @@ describe.skipIf(!hasTmux)("an RPC run's capabilities", () => {
 			symlinkSync(join(home, ".ssh"), join(real.cwd, "linked-ssh"));
 			writeFileSync(join(real.agentDir, "models.json"), '{"providers":{}}\n');
 			writeFileSync(join(dirname(real.cwd), "s", "remote.json"), '{"secret":"SECRET-REMOTE"}\n');
-			addSettings(real, { defaultTools: ["+grep"] });
+			addSettings(real, { defaultTools: ["+grep"], sandbox: { enabled: true } });
 			real.script("main", [
 				{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Read the home directory." } },
 				{ text: "done" },

@@ -19,7 +19,7 @@ import { runMachMarker } from "../daemon/run-members.ts";
 import { parseSandbox } from "../ext/sandbox/config.ts";
 import { endRunProcesses, prepareRunContainment, runProcesses } from "../ext/sandbox/run-containment.ts";
 import { rpcDenyRules } from "../ext/subagents/rpc-runs.ts";
-import type { RunSandboxState } from "../ext/subagents/run-sandbox-inputs.ts";
+import { defaultRunSandboxInputs, type RunSandboxState } from "../ext/subagents/run-sandbox-inputs.ts";
 import { createRunShell, type RunShellScope, runShellTmp } from "../ext/subagents/run-shell.ts";
 import { captureRunBaseline, materializeWorktree, worktreePath } from "../ext/subagents/run-worktree.ts";
 import { descendantCommand, leavingBehind, readHeartbeats, readinessMs } from "./helpers/heartbeats.ts";
@@ -67,6 +67,44 @@ describe("a run's shell where it cannot be contained", () => {
 			reason: expect.stringMatching(/only on macOS and Linux, not on win32/),
 		});
 	});
+});
+
+it("runs unconfined with the orchestrator's environment except run and pane plumbing", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bluclawd-shell-off-")));
+	try {
+		const cwd = join(dir, "worktree");
+		mkdirSync(cwd);
+		const outside = join(dir, "outside.txt");
+		writeFileSync(outside, "outside\n");
+		const shell = createRunShell(
+			{ runId: "off", runDir: dir, workspace: { root: cwd, source: cwd, gitDir: join(cwd, ".git") }, deny: [] },
+			{ agentDir: dir, ask: async () => false, sandbox: { ...defaultRunSandboxInputs, state: { kind: "off" } } },
+		);
+		let output = "";
+		const result = await shell.exec(
+			`cat ${quote(outside)} && printf changed > ${quote(outside)} && printf '[%s|%s|%s|%s|%s|%s]' "$EXA_API_KEY" "$TMPDIR" "$BLUCLAWD_FIXTURE" "$PI_SERVER_DIR" "$TMUX" "$TMUX_PANE"`,
+			cwd,
+			{
+				env: {
+					PATH: "/usr/bin:/bin",
+					TMPDIR: dir,
+					EXA_API_KEY: "fixture-token",
+					BLUCLAWD_FIXTURE: "fixture",
+					PI_SERVER_DIR: "fixture",
+					TMUX: "fixture",
+					TMUX_PANE: "fixture",
+				},
+				onData: (data) => {
+					output += data.toString();
+				},
+			},
+		);
+		expect(result.exitCode).toBe(0);
+		expect(output).toBe(`outside\n[fixture-token|${dir}||||]`);
+		expect(readFileSync(outside, "utf8")).toBe("changed");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 describe.skipIf(!supported)("a run's shell, on the operating system", () => {
