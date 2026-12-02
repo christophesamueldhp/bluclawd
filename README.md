@@ -248,6 +248,11 @@ cache holds.
   without `memory` (and `/memory` on), tells you once, with the setting that turns the tool on; the
   model is not told.
 
+Each Project's Memory directory uses its path slug followed by the first eight hex digits of the
+path's SHA-256 hash. On first access after an upgrade, bluclawd moves the old directory to the new
+name if the new directory is absent. If two Projects shared the old directory, the first Project to
+move it keeps those Memories.
+
 When pi or the daemon reads wake-ups from a session log, bluclawd skips and logs entries with
 invalid wake-up IDs. The daemon writes these warnings to `~/.pi/server/wakeups.log` by default.
 If you set `PI_SERVER_DIR`, the log is at `$PI_SERVER_DIR/wakeups.log`. Otherwise, if you set

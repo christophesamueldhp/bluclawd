@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
@@ -23,7 +24,18 @@ const INDEX_MAX_LINES = 200;
 const INDEX_MAX_BYTES = 25 * 1024;
 
 export function memoryDir(agentDir: string, project: string): string {
-	return join(agentDir, "bluclawd", "memory", project.replaceAll("/", "-"));
+	const slug = project.replaceAll("/", "-");
+	const hash = createHash("sha256").update(project).digest("hex").slice(0, 8);
+	const legacyDir = join(agentDir, "bluclawd", "memory", slug);
+	const dir = `${legacyDir}-${hash}`;
+	if (!existsSync(dir) && existsSync(legacyDir)) {
+		try {
+			renameSync(legacyDir, dir);
+		} catch (error) {
+			if (!existsSync(dir) && existsSync(legacyDir)) throw error;
+		}
+	}
+	return dir;
 }
 
 export function invalidMemory(memory: Memory): string | undefined {
