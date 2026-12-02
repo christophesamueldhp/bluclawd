@@ -84,7 +84,6 @@ function view(
 		waitForView: async () => {},
 		end() {},
 		kill() {},
-		unlist: async () => {},
 		detach() {},
 		startShell: () => "x",
 		stopShell() {},

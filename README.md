@@ -330,6 +330,10 @@ the session's next prompt. tmux runs with no prefix key and no status line, pass
 `/new` keeps the previous saved session as a stopped row and gives the new session its own row.
 Open the old row with enter or → to resume it.
 
+Press ctrl+x twice on a band header to delete its sessions. This skips the viewing session and
+sessions still starting. For each session you delete, the daemon asks its pane, RPC, and nested
+runs to stop. After five seconds it kills any remaining run hosts, then ends the session's pi.
+
 If a pane stops sending heartbeats, agent view keeps its row while the pane still exists.
 Opening that row switches to the pane, even after the daemon restarts. A deleted row stays
 hidden after a restart, including when its old pane sends a late heartbeat.

@@ -67,7 +67,7 @@ describe("listing with async probes", () => {
 	const file = join(mkdtempSync(join(tmpdir(), "bluclawd-probes-")), "gone.jsonl");
 	writeFileSync(file, "");
 
-	function fixture(withAsync: boolean) {
+	async function fixture(withAsync: boolean) {
 		const dir = mkdtempSync(join(tmpdir(), "bluclawd-probes-"));
 		const up = new Set(["pi-up", "pi-gone", "pi-was", "pi-live", "pi-del"]);
 		const blocking: string[] = [];
@@ -95,7 +95,7 @@ describe("listing with async probes", () => {
 		up.delete("pi-was");
 		for (const id of ["pi-up", "pi-unk", "pi-live", "pi-del"]) beat(id);
 		beat("pi-gone", { sessionFile: file });
-		supervisor.deleteInstance("pi-del");
+		await supervisor.deleteInstance("pi-del");
 		up.delete("pi-del");
 		up.delete("pi-gone");
 		supervisor.paneStarting({ pane: "pi-new", cwd: "/p" });
@@ -110,8 +110,7 @@ describe("listing with async probes", () => {
 	}
 
 	it("lists, reaps and expires the same rows as blocking probes do", async () => {
-		const blocking = fixture(false);
-		const probed = fixture(true);
+		const [blocking, probed] = await Promise.all([fixture(false), fixture(true)]);
 		const before = listSummaries(blocking.supervisor);
 		const after = instancesOf(await handleIpcRequest(probed.supervisor, { type: "list" }));
 		expect(after).toEqual(before);
