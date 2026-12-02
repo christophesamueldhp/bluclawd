@@ -304,13 +304,16 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				const ctx = parentScope.context();
 				if (!ctx) return;
 				const entryType = "subagent-role-inheritance-notice";
+				const noticeKey = `${ctx.sessionManager.getSessionId()}:${role}`;
 				if (
 					ctx.sessionManager
 						.getEntries()
-						.some((entry) => entry.type === "custom" && entry.customType === entryType && entry.data === role)
+						.some(
+							(entry) => entry.type === "custom" && entry.customType === entryType && entry.data === noticeKey,
+						)
 				)
 					return;
-				pi.appendEntry(entryType, role);
+				pi.appendEntry(entryType, noticeKey);
 				ctx.ui.notify(
 					`${role} names no tools, so it now has every tool its orchestrator has; add tools: to narrow it`,
 					"warning",
