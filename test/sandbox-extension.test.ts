@@ -180,6 +180,7 @@ describe("the extension", () => {
 			hasUI: true,
 			mode,
 			isProjectTrusted: () => true,
+			sessionManager: { getSessionId: () => "test-session" },
 			waitForIdle: vi.fn(async () => {}),
 			ui: {
 				notify: (text: string) => notes.push(text),

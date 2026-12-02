@@ -8,13 +8,18 @@ import { namesCredential } from "../_shared/credential-env.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { diag } from "../_shared/diag.ts";
 import { pathRule } from "../permissions/rules.ts";
-import { agentCredentialPaths, checkRuntimeConfig, linuxGlobRefusal, type SandboxSetting } from "../sandbox/config.ts";
+import { agentCredentialPaths, checkRuntimeConfig, linuxGlobRefusal, type SandboxSettings } from "../sandbox/config.ts";
 import { createConfinement } from "../sandbox/confinement.ts";
-import { releasedProjectPaths } from "../sandbox/confinement-config.ts";
-import type { SandboxRelease } from "../sandbox/releases.ts";
+import { sandboxPath } from "../sandbox/confinement-config.ts";
 import { endRunProcesses, prepareRunContainment } from "../sandbox/run-containment.ts";
 import { type AskNetwork, type runSandboxCommand, spawnSandboxCommand } from "../sandbox/runtime.ts";
 import type { RpcDenyRules } from "./rpc-child.ts";
+import {
+	defaultRunSandboxInputs,
+	type RunSandboxInputs,
+	rebaseRunSandboxInputs,
+	runSandboxPolicy,
+} from "./run-sandbox-inputs.ts";
 import { within } from "./run-workspace.ts";
 
 export interface RunShellScope {
@@ -51,27 +56,32 @@ type Exec = BashOperations["exec"];
 export function createRunShell(
 	scope: Scope,
 	{
-		user,
 		agentDir,
 		ask,
-		defaultSecrets = true,
-		respectGitignore = true,
-		releases,
+		sandbox = defaultRunSandboxInputs,
 	}: {
-		user: () => SandboxSetting;
 		agentDir: string;
 		ask: AskNetwork;
-		defaultSecrets?: boolean;
-		respectGitignore?: boolean;
-		releases?: readonly SandboxRelease[];
+		sandbox?: RunSandboxInputs;
 	},
 ) {
+	const { state, defaultSecrets, respectGitignore, releases } = sandbox;
 	const { workspace } = scope;
 	const cwd = workspace?.root ?? scope.cwd ?? process.cwd();
 	const tmp = runShellTmp(agentDir, scope.runId);
 	const home = homedir();
-	const setting = user();
-	const on = setting.kind === "on" ? setting.settings : undefined;
+	const policy = runSandboxPolicy(state);
+	const on = policy?.settings;
+	const parentCwd = policy?.cwd ?? cwd;
+	const absolute = (path: string) => sandboxPath(path, parentCwd, home);
+	const mappedPaths = (paths: readonly string[]) =>
+		paths
+			.map(absolute)
+			.flatMap((path) =>
+				workspace && within(workspace.source, path)
+					? [path, join(workspace.root, relative(workspace.source, path))]
+					: [path],
+			);
 	const network = on?.written.network;
 	const networkLimits = network && typeof network === "object" ? network : {};
 	const credentials = on?.written.credentials;
@@ -89,54 +99,67 @@ export function createRunShell(
 				)
 			: [],
 	);
+	const parentProfile = on?.profile;
+	const profile =
+		parentProfile?.kind === "read-only"
+			? { kind: "read-only" as const }
+			: parentProfile?.kind === "custom"
+				? {
+						kind: "custom" as const,
+						read: [parentCwd, ...parentProfile.read.map(absolute), ...parentProfile.write.map(absolute)],
+						write: workspace ? [workspace.root] : [],
+					}
+				: { kind: workspace ? ("workspace" as const) : ("read-only" as const) };
 	const marker = runMachMarker(scope.runId);
+	const settings: SandboxSettings = {
+		profile,
+		allowWrite: [],
+		defaultSecrets,
+		allowedDomains: on?.allowedDomains ?? [],
+		denyUnixSockets: on?.denyUnixSockets ?? [],
+		denyRead: [realpathSync(agentDir), ...mappedPaths([...(on?.denyRead ?? []), ...deniedFiles])],
+		denyWrite: [
+			scope.runDir,
+			...SHARED_WRITABLE,
+			...(workspace ? [join(workspace.root, ".git"), workspace.gitDir] : [join(cwd, ".git")]),
+			...mappedPaths(on?.denyWrite ?? []),
+		],
+		credentialFiles: agentCredentialPaths(agentDir).map((path) => ({ path, mode: "deny" })),
+		written: {
+			filesystem: { allowRead: [cwd, tmp] },
+			network: {
+				deniedDomains: "deniedDomains" in networkLimits ? networkLimits.deniedDomains : [],
+				...("strictAllowlist" in networkLimits && { strictAllowlist: networkLimits.strictAllowlist }),
+				allowMachLookup: [marker],
+			},
+			credentials: { envVars: [...hiddenEnv].map((name) => ({ name, mode: "deny" })) },
+		},
+	};
 	const confinement = createConfinement({
 		workspace: { cwd, tmp },
 		respectGitignore,
 		home,
 		ownAgentDirs: [],
-		releases:
-			releases ??
-			Array.from(releasedProjectPaths({ cwd, home, globalAllowWrite: on?.allowWrite ?? [] }), (name) => ({
-				kind: "protected",
-				name,
-			})),
-		denyRules: pathRules(scope.deny, workspace, home),
-		settings: {
-			profile: { kind: workspace ? "workspace" : "read-only" },
-			allowWrite: [],
-			defaultSecrets,
-			allowedDomains: on?.allowedDomains ?? [],
-			denyUnixSockets: [],
-			denyRead: [realpathSync(agentDir), ...(on?.denyRead ?? []), ...deniedFiles],
-			denyWrite: [
-				scope.runDir,
-				...SHARED_WRITABLE,
-				...(workspace ? [join(workspace.root, ".git"), workspace.gitDir] : []),
-				...(on?.denyWrite ?? []),
-			],
-			credentialFiles: agentCredentialPaths(agentDir).map((path) => ({ path, mode: "deny" })),
-			written: {
-				filesystem: { allowRead: [cwd, tmp] },
-				network: {
-					deniedDomains: "deniedDomains" in networkLimits ? networkLimits.deniedDomains : [],
-					...("strictAllowlist" in networkLimits && { strictAllowlist: networkLimits.strictAllowlist }),
-					allowMachLookup: [marker],
+		releases,
+		...(policy &&
+			parentCwd !== cwd && {
+				sourceSecrets: {
+					cwd: parentCwd,
+					releases: rebaseRunSandboxInputs(sandbox, sandbox.releaseCwd ?? parentCwd, parentCwd).releases,
 				},
-			},
-		},
+			}),
+		denyRules: pathRules(scope.deny, workspace, home),
+		settings,
 		runCommand: runHelper,
 	});
 
 	let checked: ReturnType<typeof checkRuntimeConfig> | undefined;
 	const check = () => {
-		checked ??=
-			setting.kind === "invalid"
-				? Promise.resolve(`the user's sandbox setting is malformed: ${setting.reason}`)
-				: checkRuntimeConfig(confinement.config).catch((error: unknown) => String(error));
+		checked ??= checkRuntimeConfig(confinement.config).catch((error: unknown) => String(error));
 		return checked;
 	};
 	const prepare = async () => {
+		if (state?.kind === "unavailable") return `its orchestrator's sandbox cannot run: ${state.reason}`;
 		const config = await check();
 		if (typeof config === "string") return `its sandbox cannot be set up: ${config}`;
 		const containment = await prepareRunContainment();
@@ -258,6 +281,9 @@ export function createRunShell(
 		});
 	return {
 		exec,
+		tmp,
+		checkRead: (path: string) => confinement.checkPath("read", path),
+		delegationPolicy: { cwd, settings },
 		fileTools: confinement.fileTools,
 		prepare: ensureReady,
 		policyError: async () => {

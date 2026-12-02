@@ -87,7 +87,7 @@ const MCP_TOOLS = ["mcp__*", "list_mcp_resources", "list_mcp_resource_templates"
 
 export interface RpcLaunch {
 	name: string;
-	definition: AgentDefinition;
+	definition: RunDefinition;
 	provider: string;
 	modelId: string;
 	thinkingLevel: string;
@@ -466,7 +466,10 @@ export async function executeRpcRun(
 	};
 	let contained: RunContainment | undefined;
 	const host = prepareRpcHost(launch.runDir, spec);
-	if (launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))) {
+	if (
+		launch.definition.sandbox?.state?.kind !== "unavailable" &&
+		launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))
+	) {
 		const testStarted = Date.now();
 		diag(launch.agentDir, "orchestrator.containment.start", { run: record.runId });
 		const ready = await prepareRunContainment();

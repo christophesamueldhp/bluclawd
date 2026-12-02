@@ -485,16 +485,16 @@ What a run may do is its role's, held by the run's own pi at every call, nested 
 included, never by its instructions:
 - A role that names no `tools` only reads: `read`, `grep`, `find`, `ls` and `codemode`, those you
   have. A run that only reads works in your checkout.
-- A run given `edit`, `write` or `bash` works in an isolated Git worktree of its own, outside the
+- A run given `edit`, `write` or `bash` normally works in an isolated Git worktree of its own, outside the
   repository (`<getAgentDir()>/bluclawd/worktrees/<run>`), made from your checkout as it was at the call:
   its staged, unstaged and untracked changes, not its ignored files (`.env` stays where it is). Nothing
   is committed. Outside a Git repository with a commit such a run is refused, never let loose in your
-  checkout.
-- Runs use their own sandbox even when the orchestrator turns its sandbox off. Run file tools
-  use the shared confinement code with the run's own policy. `bash` is given only where commands
-  can be contained, on macOS and Linux.
-  When the runtime is unavailable, `write`, `edit`, `grep` and `bash` are refused. `read`, `ls` and `find`
-  still apply the run's path policy. See [Sandbox](#sandbox).
+  checkout. With the read-only sandbox profile, a run works in the orchestrator's checkout
+  and can write to its own temp directory.
+- A run captures its orchestrator's active sandbox policy when admitted and again at each Resume.
+  The workspace profile limits writes to the worktree and private temp. Custom also inherits
+  the orchestrator's custom read roots. When the orchestrator's sandbox is unavailable, the run
+  refuses `write`, `edit`, `grep` and `bash` with the reason. See [Sandbox](#sandbox).
 - MCP tools, tool search and `subagent` are refused.
 - A tool named with a trailing `?` is given only where it can be; any other the run cannot be given
   refuses it. The bundled `general-purpose` names `read, grep?, find?, ls?, codemode?, edit, write, bash?`.
