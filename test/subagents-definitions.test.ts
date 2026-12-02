@@ -424,6 +424,18 @@ describe("Project roles for a run's directory", () => {
 	});
 });
 
+it("grants nested run controls only when the orchestrator and role allow them", () => {
+	const role = { name: "relay", tools: ["read", "subagent"], disallowedTools: ["subagent_stop"] };
+	const available = ["read", "subagent", "subagent_resume", "subagent_stop"];
+	expect(rpcRunTools(role, available, undefined)).toEqual({
+		ok: true,
+		tools: ["read", "subagent", "subagent_resume"],
+	});
+	expect(rpcRunTools(role, available, undefined, false)).toEqual({ ok: true, tools: ["read"] });
+	const withoutResume = available.filter((tool) => tool !== "subagent_resume");
+	expect(rpcRunTools(role, withoutResume, undefined)).toEqual({ ok: true, tools: ["read", "subagent"] });
+});
+
 describe("A run's tools where its commands cannot be contained, as on Linux and WSL", () => {
 	const noShell = { ok: false as const, reason: "only on macOS and Linux, not on win32" };
 	const orchestrators = ["read", "grep", "find", "ls", "edit", "write", "bash"];

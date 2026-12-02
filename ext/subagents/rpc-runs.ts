@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
-import { processGroupAlive } from "../../daemon/processes.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { type RunHostLaunch, runPaneSession, runQueueKey, type SlotClaim } from "../../daemon/run-queue.ts";
 import { diag } from "../_shared/diag.ts";
@@ -19,7 +18,14 @@ import {
 } from "../sandbox/run-containment.ts";
 import type { AgentDefinition } from "./definitions.ts";
 import { TASK_TYPED_IN_PANE } from "./generation-protocol.ts";
-import { type GenerationState, generationState, movePane, runDefinitionPath, storeLaunch } from "./generation-state.ts";
+import {
+	type GenerationState,
+	generationState,
+	movePane,
+	runDefinitionPath,
+	runOwnerAlive,
+	storeLaunch,
+} from "./generation-state.ts";
 import {
 	haltedIntegration,
 	NOTHING_TO_CLOSE,
@@ -28,10 +34,16 @@ import {
 	runTaskText,
 	SUBAGENT_MESSAGE_TOOL,
 } from "./messages.ts";
-import { RPC_PROVIDER_EXTENSIONS_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
+import {
+	currentRunOwner,
+	DELEGATE_TOOL,
+	NESTED_RUN_CONTROLS,
+	RPC_PROVIDER_EXTENSIONS_ENV,
+	RUN_SLOT_ENV,
+} from "./nested-runtime.ts";
 import { truncateUtf8Safe } from "./results.ts";
 import { type RpcDenyRules, RUN_DEFINITION_FLAG, type RunPolicy, WRITE_TOOLS } from "./rpc-child.ts";
-import { prepareRpcHost, type RpcHostSpec, STOP_GRACE_MS, stopRpcHost } from "./rpc-host.ts";
+import { prepareRpcHost, type RpcHostSpec } from "./rpc-host.ts";
 import {
 	answerRunApproval,
 	markRunApprovalSeen,
@@ -50,8 +62,10 @@ import {
 	sealedRunInbox,
 	sealRunInbox,
 } from "./run-mailbox.ts";
+import { endHostGroup, stopRpcHost, until } from "./run-processes.ts";
 import { needsRunContainment, type RunSandboxInputs, type RunSandboxState } from "./run-sandbox-inputs.ts";
 import { RUN_SANDBOX_RUNTIME_TOOLS, runShellTmp } from "./run-shell.ts";
+import { nestedSessionId, stopNestedRuns, stoppedNestedRunLabels } from "./run-tree.ts";
 import {
 	discardWorktree,
 	type IsolatedWorkspace,
@@ -79,7 +93,7 @@ const NESTED_ORCHESTRATOR = fileURLToPath(new URL("./nested-orchestrator.ts", im
 const WEB_EXTENSION = fileURLToPath(new URL("../web/index.ts", import.meta.url));
 
 export const WORKTREE_TOOLS = [...WRITE_TOOLS, "bash"];
-export const DELEGATE_TOOL = "subagent";
+export { DELEGATE_TOOL };
 const SESSION_TOOLS = new Set(["schedule_wakeup", "monitor", "memory"]);
 const OPTIONAL_TOOL = "?";
 
@@ -136,9 +150,10 @@ export function narrowRunDefinition(
 	deny: readonly RpcDenyRules[],
 ): RunDefinition {
 	const stored = new Set(definition.deny.map((rules) => JSON.stringify(rules)));
+	const tools = definition.tools.filter((tool) => grantable.includes(tool));
 	return {
 		...definition,
-		tools: definition.tools.filter((tool) => grantable.includes(tool)),
+		tools: tools.includes(DELEGATE_TOOL) ? tools : tools.filter((tool) => !NESTED_RUN_CONTROLS.includes(tool)),
 		deny: [...definition.deny, ...deny.filter((rules) => !stored.has(JSON.stringify(rules)))],
 	};
 }
@@ -174,6 +189,7 @@ export function rpcRunTools(
 		const tool = toolName(entry);
 		return (
 			!SESSION_TOOLS.has(tool) &&
+			!NESTED_RUN_CONTROLS.includes(tool) &&
 			!definition.disallowedTools?.includes(tool) &&
 			(canDelegate || tool !== DELEGATE_TOOL)
 		);
@@ -193,7 +209,10 @@ export function rpcRunTools(
 			error: `Subagent role "${definition.name}" names bash, and a run gets no shell here: ${shell?.ok === false ? shell.reason : "it was not checked"}. Give it a role that does not run commands.`,
 		};
 	}
-	return { ok: true, tools: [...new Set(named)] };
+	const controls = named.includes(DELEGATE_TOOL)
+		? NESTED_RUN_CONTROLS.filter((tool) => available.includes(tool) && !definition.disallowedTools?.includes(tool))
+		: [];
+	return { ok: true, tools: [...new Set([...named, ...controls])] };
 }
 
 const ADDITIONAL_HOME_CREDENTIALS = [
@@ -336,8 +355,6 @@ export function runInstructions(
 }
 
 const MAX_REASON_BYTES = 1024;
-const HOST_CHECK_MS = 100;
-const KILL_WAIT_MS = 5000;
 
 export interface RunSlots {
 	ensure(): Promise<boolean>;
@@ -427,11 +444,22 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 		return recovered;
 	}
 	const instructions = join(launch.runDir, "instructions.md");
-	writeFileSync(instructions, runInstructions(launch.definition, launch.tools, launch.workspace));
+	const owner = currentRunOwner();
+	const orchestrates = launch.tools.includes(DELEGATE_TOOL);
+	const sessionId =
+		launch.tools.includes("subagent_resume") &&
+		record.generation > 0 &&
+		nestedSessionId(launch.runDir, record.generation - 1);
+	const stopped = sessionId ? stoppedNestedRunLabels(launch.agentDir, sessionId) : [];
+	const resumable = stopped.length
+		? `\n\nStopped nested runs you can resume with subagent_resume: ${stopped.join(", ")}.`
+		: "";
+	writeFileSync(instructions, runInstructions(launch.definition, launch.tools, launch.workspace) + resumable);
 	openRunInbox(launch.runDir, record.generation);
 	const spec: RpcHostSpec = {
 		args: rpcArgs(launch, instructions, runDefinitionPath(launch.runDir, record.generation)),
-		...(launch.tools.includes(DELEGATE_TOOL) ? { orchestrates: true } : {}),
+		...(orchestrates ? { orchestrates: true } : {}),
+		...(owner ? { owner } : {}),
 		cwd: launch.cwd,
 		agentDir: launch.agentDir,
 		prompt: launch.typed
@@ -512,6 +540,7 @@ export async function executeRpcRun(
 		});
 		if (ready.ok) {
 			contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
+			if (!recovered) storeLaunch(launch.runDir, { ...spec, contained: true });
 		} else if (launch.tools.includes("bash")) {
 			return didNotStart(`its shell cannot be contained (${ready.reason})`);
 		}
@@ -543,7 +572,8 @@ export async function executeRpcRun(
 				runQueueKey(record.runId, record.generation),
 				record.parentSessionId,
 				contained ? { ...host, contained: true } : host,
-				launch.recheck,
+				() =>
+					spec.owner && !runOwnerAlive(spec.owner) ? "its orchestrator run's generation ended" : launch.recheck(),
 				deps.slots,
 				AbortSignal.any([signal, deps.handOff]),
 			);
@@ -614,10 +644,19 @@ export async function executeRpcRun(
 	if (!ended(last)) stopRpcHost(hostPid);
 	const terminated = gone ? !contained || (await endRunProcesses(contained)) : await endHostGroup(hostPid, contained);
 	if (deps.handOff.aborted) return handedOff();
+	const childSession = spec.orchestrates ? nestedSessionId(launch.runDir, record.generation) : undefined;
+	if (childSession && !(await stopNestedRuns(launch.agentDir, childSession))) {
+		return {
+			status: "failed",
+			summaryText: "",
+			errorMessage: "Could not confirm that all nested runs stopped.",
+			transcriptPath: stored(now())?.sessionFile,
+		};
+	}
 	if (terminated && contained) rmSync(runShellTmp(launch.agentDir, record.runId), { recursive: true, force: true });
 	const notStarted = terminated ? stored(now())?.notStarted : undefined;
 	if (notStarted) return didNotStart(notStarted);
-	if (workspace && terminated && !launch.keepWorktree) {
+	if (workspace && terminated && !launch.keepWorktree && !(signal.aborted && spec.owner)) {
 		await releaseUnchangedWorktree(workspace, worktreeOwner(workspace, launch.agentDir, record.parentSessionId));
 	}
 	relay();
@@ -751,32 +790,4 @@ function boundedClaim(text: string, room: number, fullReport: string): string {
 function cutReason(error: string): string {
 	const { text, truncated } = truncateUtf8Safe(error, MAX_REASON_BYTES);
 	return truncated ? `${text} […]` : text;
-}
-
-function until(done: () => boolean, signal: AbortSignal): Promise<boolean> {
-	return new Promise((resolve) => {
-		const check = () => {
-			if (done()) return finish(true);
-			if (signal.aborted) return finish(false);
-		};
-		const finish = (result: boolean) => {
-			clearInterval(timer);
-			signal.removeEventListener("abort", check);
-			resolve(result);
-		};
-		const timer = setInterval(check, HOST_CHECK_MS);
-		signal.addEventListener("abort", check);
-		check();
-	});
-}
-
-async function endHostGroup(hostPid: number, contained: RunContainment | undefined): Promise<boolean> {
-	const gone = () => !processGroupAlive(hostPid);
-	if (!(await until(gone, AbortSignal.timeout(STOP_GRACE_MS))) && processGroupAlive(hostPid, { fresh: true })) {
-		try {
-			process.kill(-hostPid, "SIGKILL");
-		} catch {}
-		if (!(await until(gone, AbortSignal.timeout(KILL_WAIT_MS)))) return false;
-	}
-	return contained ? endRunProcesses(contained) : true;
 }
