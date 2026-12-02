@@ -183,11 +183,11 @@ A prompt is lost if its pane goes away while it is still in the inbox or queued 
 _Avoid_: PhoneOutcome (phone control's decision), delivered (the pane's heartbeat took it, nothing more)
 
 **Delete**:
-Removing a session's row from agent view and the phone's list. Its pi ends if it still runs, its session file stays on the Mac, resumable with `/resume`, and the row does not come back by itself: not with a late heartbeat, a quit's save or a daemon restart. A `/resume` from another window lists it again, as a new row.
+Removing a session's row from agent view and the phone's list. Deleting a live row ends its pi. The session file stays on the Mac. The daemon keeps a delete mark across restarts and ignores late saves while the mark is active. If the deleted pane still runs and sends a heartbeat, the daemon ends it. A `/resume` from another window lists the session as a new row.
 _Avoid_: close, stop, forget
 
 **Silent pane**:
-A pane the daemon reaped for missing its heartbeat while tmux still has its session. Its pi may only be held up, as when the Mac slept. It stays listed as its row, alive, and its session is not started again elsewhere; it goes on as that row when it beats again, and ends as any pane does once tmux no longer has it, it unregisters, or it beats on another session.
+A pane that missed its heartbeat while tmux still has its session. Its pi may be held up, as when the Mac slept. The daemon keeps the row across restarts while the pane exists. Opening the row switches to that pane. The pane goes on as that row when it beats again. The Silent mark ends once tmux no longer has the pane, the pane unregisters, or it beats on another session.
 _Avoid_: dead pane, stale pane
 
 **Session changed**:
