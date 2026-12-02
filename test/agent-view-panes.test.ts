@@ -1,10 +1,16 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { listSummaries } from "../daemon/handler.ts";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { handleIpcRequest, listSummaries } from "../daemon/handler.ts";
 import type { ResumeSpec, StartSpec } from "../daemon/ipc/protocol.ts";
-import type { InstanceSummary, OrchestratorClient } from "../daemon/orchestrator-client.ts";
+import { startIpcServer } from "../daemon/ipc/server.ts";
+import { type InstanceSummary, OrchestratorClient } from "../daemon/orchestrator-client.ts";
 import { type AgentRow, collectRows, otherRows, rowFromShell } from "../daemon/rows.ts";
+import { EXTERNAL_TTL_MS, START_MS } from "../daemon/supervisor.ts";
 import { HIDDEN_ROW_ENV, OPEN_VIEW_ENV, OUTER_TMUX_ENV, outerTmuxEnv, PANE_ENV, Tmux } from "../daemon/tmux.ts";
 import { setSharedTheme } from "../ext/_shared/theme.ts";
 import { AgentView, type PaneOps } from "../ext/agent-view/agent-view.ts";
@@ -150,6 +156,149 @@ const notCancelled = () => false;
 const handOff = (calls?: Calls) => ({
 	leaving: () => calls?.push(["leaving"]),
 	left: () => calls?.push(["left"]),
+});
+
+describe("agent view across a daemon restart", () => {
+	let dir: string;
+	let sessionFile: string;
+	let client: OrchestratorClient;
+	let server: Server | undefined;
+	let now: number;
+	const up = new Set<string>();
+	const ended: string[] = [];
+
+	async function stopDaemon() {
+		const stopping = server;
+		if (stopping) await new Promise<void>((resolve) => stopping.close(() => resolve()));
+	}
+
+	async function startDaemon() {
+		const supervisor = testRegistry(dir, () => now, {
+			hasSession: (name) => up.has(name),
+			hangUpAsQuit: (name) => {
+				ended.push(name);
+			},
+		});
+		supervisor.recoverAfterRestart();
+		server = await startIpcServer((request) => handleIpcRequest(supervisor, request));
+	}
+
+	beforeEach(async () => {
+		dir = await mkdtemp(join(tmpdir(), "bluclawd-daemon-row-"));
+		sessionFile = join(dir, "session.jsonl");
+		await writeFile(sessionFile, "");
+		vi.stubEnv("PI_SERVER_DIR", dir);
+		client = new OrchestratorClient();
+		now = Date.now();
+		up.clear();
+		ended.length = 0;
+		await startDaemon();
+	});
+
+	afterEach(async () => {
+		await stopDaemon();
+		server = undefined;
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	async function restartDaemon() {
+		await stopDaemon();
+		await startDaemon();
+	}
+
+	const session = () => ({ cwd: dir, sessionFile });
+	const beat = () => client.register({ ...session(), id: "pi-a", pane: "pane-a" });
+
+	it("opens a Silent row in its existing pane after a restart", async () => {
+		up.add("pane-a");
+		await client.save(session());
+		const [stored] = await client.list();
+		await beat();
+		await client.setMeta(stored.id, { pinned: true });
+		now += EXTERNAL_TTL_MS + 1;
+		expect(await client.list()).toMatchObject([{ id: stored.id, pane: "pane-a", silent: true }]);
+
+		await restartDaemon();
+
+		const [row] = collectRows(await client.list(), undefined);
+		const { calls, panes } = recorder();
+		const rowActions = new RowActions({ client, panes, cwd: dir });
+		expect(await rowActions.open(row, notCancelled)).toEqual({ kind: "left" });
+		expect(calls).toEqual([["switchTo", "pane-a"]]);
+		expect(row).toMatchObject({ id: stored.id, silent: true, pinned: true });
+		await expect(client.start(session())).rejects.toThrow("already open in a pane");
+
+		await beat();
+		await restartDaemon();
+		expect(await client.list()).toMatchObject([{ id: stored.id, status: "stopped", pinned: true }]);
+	});
+
+	it("clears a Silent mark at startup if the pane is gone", async () => {
+		up.add("pane-a");
+		await beat();
+		now += EXTERNAL_TTL_MS + 1;
+		expect(await client.list()).toMatchObject([{ id: "pi-a", silent: true }]);
+		up.delete("pane-a");
+
+		await restartDaemon();
+		up.add("pane-a");
+
+		expect(await client.list()).toMatchObject([{ id: "pi-a", status: "stopped" }]);
+		await expect(client.start(session())).resolves.toBe("pi-a");
+	});
+
+	it("keeps a deleted row hidden after repeated hand-off saves and a restart", async () => {
+		up.add("pane-a");
+		await beat();
+		now += EXTERNAL_TTL_MS + 1;
+		expect(await client.list()).toMatchObject([{ id: "pi-a", silent: true }]);
+		await client.delete("pi-a");
+		await client.save(session());
+
+		await restartDaemon();
+
+		await client.save(session());
+		await beat();
+		expect(await client.list()).toEqual([]);
+		expect(ended).toEqual(["pane-a"]);
+
+		up.add("pane-b");
+		await client.register({ ...session(), id: "pi-b", pane: "pane-b" });
+		await beat();
+		await client.unregister("pi-b", "quit");
+		await client.save(session());
+		await restartDaemon();
+		expect(await client.list()).toMatchObject([{ id: "pi-b", status: "stopped", sessionFile }]);
+	});
+
+	it("keeps a deleted pane blocked while its tmux session still exists", async () => {
+		up.add("pane-a");
+		await beat();
+		await client.delete("pi-a");
+
+		await restartDaemon();
+		expect(await client.list()).toEqual([]);
+		now += START_MS + 1;
+		expect(await client.list()).toEqual([]);
+		await beat();
+
+		expect(await client.list()).toEqual([]);
+		expect(ended).toEqual(["pane-a"]);
+	});
+
+	it("keeps a different session that used a deleted row's old id", async () => {
+		up.add("pane-a");
+		await beat();
+		await client.unregister("pi-a", "quit");
+		await client.delete("pi-a");
+
+		const nextFile = join(dir, "next.jsonl");
+		await writeFile(nextFile, "");
+		await client.register({ cwd: dir, sessionFile: nextFile, id: "pi-a", pane: "pane-a" });
+		await restartDaemon();
+
+		expect(await client.list()).toMatchObject([{ id: "pi-a", status: "stopped", sessionFile: nextFile }]);
+	});
 });
 
 describe("row actions: open", () => {
