@@ -127,6 +127,7 @@ describe("a row's state by event, as every reader lists it", () => {
 		["live", "TTL lapse, tmux could not answer", (f) => f.lapse("unknown"), [stored], held("lost", "lost")],
 		["live", "a quit", (f) => f.supervisor.unregisterExternal("pi-a", "quit"), [stored], held("lost", "lost")],
 		["live", "a /new", (f) => f.supervisor.unregisterExternal("pi-a", "new"), [stored], held("refused", "refused")],
+		["live", "a beat on another session", (f) => f.beat(f.other), [stored], held("refused", "refused")],
 		[
 			"live",
 			"an unregister with no reason (an older pane)",
@@ -209,7 +210,7 @@ describe("a row's state by event, as every reader lists it", () => {
 		expect(meta()).toEqual([{ ...kept[0], sortOrder: 4 }]);
 	});
 
-	it("a pane gone on to a new session (/new) carries on as its row, which lists the old session no more", () => {
+	it("a pane gone on to a new session (/new) keeps the old row's name, pin and order on that row", () => {
 		const f = fixture();
 		f.supervisor.registerExternal(
 			{ id: "pi-a", status: "online", cwd: f.dir, createdAt, sessionFile: f.file, pane: "pi-a", label: "old task" },
@@ -217,6 +218,7 @@ describe("a row's state by event, as every reader lists it", () => {
 		);
 		f.supervisor.setInstanceMeta(ROW, { pinned: true, sortOrder: 3 });
 		const fresh = join(f.dir, "new.jsonl");
+		writeFileSync(fresh, "");
 		const now = "2026-11-04T10:00:00.000Z";
 		f.supervisor.registerExternal(
 			{ id: "pi-a", status: "online", cwd: f.dir, createdAt: now, sessionFile: fresh, pane: "pi-a" },
@@ -232,19 +234,27 @@ describe("a row's state by event, as every reader lists it", () => {
 				sortOrder,
 				createdAt,
 			}));
-		expect(rows()).toEqual([
-			{
-				id: ROW,
-				status: "online",
-				sessionFile: fresh,
-				label: undefined,
-				pinned: true,
-				sortOrder: 3,
-				createdAt: now,
-			},
-		]);
+		const old = {
+			id: ROW,
+			status: "stopped",
+			sessionFile: f.file,
+			label: "old task",
+			pinned: true,
+			sortOrder: 3,
+			createdAt,
+		};
+		const next = {
+			id: "pi-a",
+			status: "online",
+			sessionFile: fresh,
+			label: undefined,
+			pinned: undefined,
+			sortOrder: undefined,
+			createdAt: now,
+		};
+		expect(rows()).toEqual([old, next]);
 		f.supervisor.unregisterExternal("pi-a", "quit");
-		expect(rows().filter((r) => r.sessionFile === f.file)).toEqual([]);
+		expect(rows()).toEqual([old, { ...next, status: "stopped" }]);
 	});
 
 	it("a Silent pane another pane went on as its row is listed no more, and ends without stopping that row", async () => {
