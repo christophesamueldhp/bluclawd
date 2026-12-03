@@ -969,20 +969,18 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 			{ text: "done" },
 		]);
 		real.script("w", [{ tool: "write", args: { path: "n.txt", content: "new\n" } }, { text: "Wrote." }]);
-		const pane = real.start();
-		const warnings = () =>
-			real.tmux
-				.capture(pane, 200)
-				.join(" ")
-				.replace(/\s+/g, " ")
-				.match(/Global subagents\.integrationCheck must be a non-empty shell command\./g);
-		await waitFor(() => expect(warnings()).toHaveLength(1));
-		real.tmux.sendKeys(pane, ["Delegate.", "Enter"]);
+		const run = spawnSync(process.execPath, [PI_CLI, "--model", "faux/faux-1", "-p", "--", "Delegate."], {
+			cwd: real.cwd,
+			encoding: "utf8",
+			timeout: piStartsTimeout(2),
+		});
 
-		const main = await real.waitForRequests("main", 3);
-		expect(toolResults(main[2])[1]).toContain("Validation: none ran");
+		expect(run.status, run.stderr).toBe(0);
+		const warnings = run.stderr.match(/Global subagents\.integrationCheck must be a non-empty shell command\./g);
+		expect(warnings).toHaveLength(1);
+		const [, , integrated] = real.requests("main");
+		expect(toolResults(integrated)[1]).toContain("Validation: none ran");
 		expect(read(real.cwd, "n.txt")).toBe("new\n");
-		expect(warnings()).toHaveLength(1);
 	});
 
 	it("reports that Git could not merge when its merge step gives no tree, and applies nothing", async () => {
