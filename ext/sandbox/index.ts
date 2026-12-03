@@ -18,6 +18,7 @@ import {
 	type ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { sharedRef } from "../_shared/global-state.ts";
+import { atExitAfterQuit } from "../_shared/quit-at-exit.ts";
 import { denyRules, invalidDenyScopes } from "../_shared/settings.ts";
 import { readSettings, startupSettings } from "../_shared/startup-settings.ts";
 import { timed } from "../_shared/timing.ts";
@@ -68,11 +69,18 @@ const sandboxUsage =
 type Confinement = ReturnType<typeof createConfinement>;
 const sessionTemp = sharedRef<string | undefined>("sandbox-session-temp", undefined);
 
+function removeSessionTemp(): void {
+	const temp = sessionTemp.get();
+	if (temp) rmSync(temp, { recursive: true, force: true });
+	sessionTemp.set(undefined);
+}
+
 function restrictedTemp(): string {
 	const existing = sessionTemp.get();
 	if (existing) return existing;
 	const created = realPathOfExistingPrefix(mkdtempSync(join(tmpdir(), "bluclawd-sandbox-")));
 	sessionTemp.set(created);
+	atExitAfterQuit(removeSessionTemp);
 	return created;
 }
 
@@ -440,9 +448,7 @@ function factory(pi: ExtensionAPI): void {
 		sessionReleases.set([]);
 		await stopSandbox();
 		liveRunSandbox.set(undefined);
-		const temp = sessionTemp.get();
-		if (temp) rmSync(temp, { recursive: true, force: true });
-		sessionTemp.set(undefined);
+		removeSessionTemp();
 	});
 
 	pi.on("tool_call", async (event): Promise<ToolCallEventResult | undefined> => {
