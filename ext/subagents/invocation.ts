@@ -28,8 +28,7 @@ const RUN_PARAMETERS = Type.Object({
 	disallowedTools: Type.Optional(Type.Array(Type.String(), { description: "Tools to remove from a forked run." })),
 	name: Type.Optional(
 		Type.String({
-			description:
-				'Unique name for this child among running agents, used to address it (lowercase letters, digits, "-", "_"). Defaults to "<role>-<n>".',
+			description: 'Unique among open runs (lowercase letters, digits, "-", "_"). Default "<role>-<n>".',
 		}),
 	),
 	task: Type.String({
@@ -59,7 +58,7 @@ const RUN_PARAMETERS = Type.Object({
 		}),
 	),
 	// Pi coerces typed arguments before Admission, including numeric strings and booleans.
-	tokenBudget: Type.Optional(Type.Unknown({ description: "Positive integer token budget for this generation." })),
+	tokenBudget: Type.Optional(Type.Unknown({ description: "Positive integer limit per generation." })),
 	background: Type.Optional(
 		Type.Boolean({
 			description:
