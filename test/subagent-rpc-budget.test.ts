@@ -65,7 +65,7 @@ describe.skipIf(!hasTmux)("an RPC run's token budget", () => {
 		const { record, runDir } = runNamed(pi.agentDir, "look");
 		expect(record).toMatchObject({
 			status: "failed",
-			errorMessage: expect.stringContaining("The run's host ended before its pi did"),
+			errorMessage: "Its work ended, but no Report was stored.",
 		});
 		expect(record.budgetReached).toBeUndefined();
 		expect(reportOf(runDir, 1)).toBeUndefined();
