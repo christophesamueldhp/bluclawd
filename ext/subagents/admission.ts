@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import {
 	type ExtensionContext,
 	parseSessionEntries,
@@ -9,6 +9,7 @@ import {
 import { type PiInstall, piPackageRoot, readPiInstall } from "../../daemon/pi-install.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
+import { realPathOfExistingPrefix } from "../sandbox/config.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
 import {
 	createForkDefinition,
@@ -32,7 +33,7 @@ import {
 	runProcessesLeft,
 	workspaceDefinition,
 } from "./generation-state.ts";
-import type { LaunchParams } from "./invocation.ts";
+import type { BatchLaunchParams } from "./invocation.ts";
 import { PARENT_MESSAGE_ADDRESS } from "./messages.ts";
 import { resolveChildModelAndRuntime } from "./models.ts";
 import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";
@@ -103,7 +104,7 @@ export const nameTaken = (name: string, holder: Pick<SubagentRunRecord, "runId">
 export interface LaunchRequest {
 	toolCallId: string;
 	parentTurnId: string;
-	params: LaunchParams;
+	params: BatchLaunchParams;
 	signal?: AbortSignal;
 	group?: { batch: string } | { chain: string };
 	runId?: string;
@@ -116,6 +117,7 @@ export interface Checked {
 	readonly cwd: string;
 	readonly root: string;
 	readonly writes: boolean;
+	readonly declaredPaths?: readonly string[];
 }
 
 export type Refusal = Extract<AdmissionResult, { ok: false }>;
@@ -523,6 +525,9 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				`Subagent role "${definition.name}" may edit files or run commands, so it works in an isolated Git worktree, and none can be made: ${why}. Such a run never works in a shared checkout: give it a cwd in a Git repository with a commit, or a role that only reads.`,
 			);
 		const shared = entry.kind === "launch" ? entry.launch.workspace : undefined;
+		const group = entry.kind === "launch" ? entry.launch.group : undefined;
+		const isBatch = group !== undefined && "batch" in group;
+		let declaredPaths: string[] | undefined;
 		if (entry.kind === "launch") {
 			const unisolated =
 				!readOnlyAtCheck && (writer || shared === "isolated") ? worktreeUnavailable(cwd) : undefined;
@@ -531,6 +536,25 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				return refuse(
 					`Subagent cwd ${cwd} is outside ${shared.baseline.source}, the repository the worktree of its chain was made from: the steps of a chain work in that one worktree.`,
 				);
+			}
+			const { paths } = entry.launch.params;
+			if (isBatch && paths !== undefined) {
+				declaredPaths = [];
+				for (const path of paths) {
+					const absolute = resolve(workspace.root, path);
+					if (
+						path.length === 0 ||
+						isAbsolute(path) ||
+						/[?*[\]{}\0]/.test(path) ||
+						!within(workspace.root, absolute) ||
+						!within(workspace.root, realPathOfExistingPrefix(absolute))
+					) {
+						return refuse(
+							`Invalid declared path ${JSON.stringify(path)}. Use a non-empty path inside the repository, relative to its root and without globs.`,
+						);
+					}
+					declaredPaths.push(relative(workspace.root, absolute) || ".");
+				}
 			}
 		}
 
@@ -591,8 +615,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				return cannot("the sandbox state changed during Admission. Try again.");
 			const profile = runSandboxPolicy(state)?.settings.profile?.kind;
 			const readOnly = profile === "read-only";
-			if (entry.kind === "resume" && readOnly !== readOnlyAtCheck) {
-				return cannot("the sandbox's profile changed during its Resume. Try again.");
+			if (readOnly !== readOnlyAtCheck && (isBatch || entry.kind === "resume")) {
+				return cannot(
+					`the sandbox's profile changed during ${isBatch ? "Batch Admission" : "its Resume"}. Try again.`,
+				);
 			}
 			const target = readOnly ? realpathSync(ctx.cwd) : cwd;
 			const needsWorktree = !readOnly && (writer || shared === "isolated");
@@ -872,6 +898,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				startSnapshot,
 				deliveryMode: isBackground ? "background" : "foreground",
 				...group,
+				...(writes && declaredPaths?.length ? { declaredPaths } : {}),
 				...(!isBackground && signal ? { signal } : {}),
 				context: {
 					rpc: rpcLaunch(
@@ -896,7 +923,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				deps.roleInherited?.(definition.name);
 			return { ok: true, handle: admitRes.handle };
 		};
-		return { checked: { cwd, root: workspace.root, writes }, admit: admitWithoutAwaiting };
+		return { checked: { cwd, root: workspace.root, writes, declaredPaths }, admit: admitWithoutAwaiting };
 	};
 
 	const admission: RunAdmission = {
