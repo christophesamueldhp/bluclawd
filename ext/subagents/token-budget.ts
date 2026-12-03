@@ -7,6 +7,8 @@ import { sessionFileEntries } from "./run-evidence.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
 import { sessionUsage } from "./usage.ts";
 
+export const RUN_BUDGET_DIR_ENV = "BLUCLAWD_RUN_BUDGET_DIR";
+
 const REPORT_REQUEST = "subagent-token-budget-report";
 const reportRequestDetails = Type.Object({ generation: Type.Integer(), afterEntry: Type.Optional(Type.String()) });
 

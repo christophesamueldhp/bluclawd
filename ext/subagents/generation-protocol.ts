@@ -45,7 +45,7 @@ export interface GenerationWork {
 	messageEnded(message: { role?: string; content?: unknown; stopReason?: string; errorMessage?: string }): void;
 	toolEnded(event: { toolName?: unknown; isError?: unknown; result?: unknown }): void;
 	send(entry: Omit<RunOutboxMessage, "seq"> | Omit<RunTypedNote, "seq">): void;
-	settled(): Promise<void>;
+	settled(aborted?: boolean): Promise<void>;
 	nestedWorkChanged(working: boolean): void;
 	stop(): void;
 	end(outcome?: PiSettlement): void;
@@ -211,8 +211,12 @@ export function startGeneration(options: {
 		send(entry) {
 			writeRunOutbox(runDir, generation, { ...entry, seq: ++sent } as RunOutboxMessage | RunTypedNote);
 		},
-		settled() {
+		settled(aborted = false) {
 			const budget = finalBudgetReport();
+			if (aborted && !budget) {
+				end({ status: "stopped", error: "its work was stopped" });
+				return Promise.resolve();
+			}
 			return oneInboxStepAtATime(async () => (budget ? end(outcome(), budget) : settle())).catch(fail);
 		},
 		nestedWorkChanged(working) {
