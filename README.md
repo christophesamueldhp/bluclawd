@@ -668,10 +668,10 @@ The orchestrator uses these tools for its own runs.
   or a trusted project's `.pi/settings.json`. The trusted project value takes priority over the
   global value. An invalid value produces a warning and is ignored. Integration runs the configured
   check from the checkout root after applying changes, even when the orchestrator has no `bash` tool.
-  An explicit `check` overrides the setting and requires an active `bash` tool. Checks use the
-  orchestrator's Sandbox when enabled and time out after 10 minutes. The result names the command
-  and its source (`call`, `project`, or `global`) and reports its exit status and output. Applied
-  changes stay if the check fails.
+  An explicit `check` must be a non-empty shell command. It overrides the setting and requires an
+  active `bash` tool. Checks use the orchestrator's Sandbox when enabled and time out after 10 minutes.
+  The result names the command and its source (`call`, `project`, or `global`) and reports its exit
+  status and output. Applied changes stay if the check fails.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.

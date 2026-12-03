@@ -235,6 +235,10 @@ export function workingDirectoryFoldsCase(cwd: string): boolean {
 	}
 }
 
+export function foldPathCase(path: string, foldsCase: boolean): string {
+	return foldsCase ? path.toLowerCase() : path;
+}
+
 export function pathRulePatterns(ruleSubject: string, cwd: string, home = homedir()): RegExp[] {
 	const path = resolveDenyRulePath(ruleSubject, cwd, home);
 	const flags = workingDirectoryFoldsCase(cwd) ? "iu" : "";

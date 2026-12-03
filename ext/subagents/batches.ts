@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
+import { foldPathCase, workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import {
 	type AdmissionContext,
 	type AdmissionResult,
@@ -196,10 +196,7 @@ export async function admitBatch(
 				return [];
 			}
 			const foldsCase = workingDirectoryFoldsCase(root);
-			return declaredPaths.map((path) => {
-				const absolute = join(root, path);
-				return { i, path, absolute: foldsCase ? absolute.toLowerCase() : absolute };
-			});
+			return declaredPaths.map((path) => ({ i, path, absolute: foldPathCase(join(root, path), foldsCase) }));
 		});
 		for (const { i, path, absolute } of declarations) {
 			const conflict = declarations.find(

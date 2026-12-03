@@ -83,11 +83,16 @@ export function subagentMaxDepth(sm: SettingsManager, warn: (message: string) =>
 	return DEFAULT_SUBAGENT_MAX_DEPTH;
 }
 
+export interface IntegrationCheck {
+	command: string;
+	origin: "global" | "project" | "call";
+}
+
 export function subagentIntegrationCheck(
 	sm: SettingsManager,
 	warn: (message: string) => void,
-): { command: string; origin: "global" | "project" } | undefined {
-	const read = (settings: unknown, origin: "global" | "project") => {
+): IntegrationCheck | undefined {
+	const read = (settings: unknown, origin: Exclude<IntegrationCheck["origin"], "call">) => {
 		const subagents = isPlainObject(settings) ? settings.subagents : undefined;
 		const command = isPlainObject(subagents) ? subagents.integrationCheck : undefined;
 		if (typeof command === "string" && command.trim()) return { command, origin };
