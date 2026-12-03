@@ -38,7 +38,7 @@ import {
 } from "./run-sandbox-inputs.ts";
 import { createRunShell, RUN_SANDBOX_RUNTIME_TOOLS } from "./run-shell.ts";
 import { within } from "./run-workspace.ts";
-import { registerTokenBudget, RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
+import { RUN_BUDGET_DIR_ENV, registerTokenBudget } from "./token-budget.ts";
 
 const MAX_MESSAGE_BYTES = 8192;
 

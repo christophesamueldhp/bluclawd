@@ -30,7 +30,7 @@ import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-re
 import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
-import { readBudgetReport, RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
+import { RUN_BUDGET_DIR_ENV, readBudgetReport } from "./token-budget.ts";
 
 export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
