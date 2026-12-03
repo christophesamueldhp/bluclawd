@@ -63,7 +63,11 @@ describe.skipIf(!hasTmux)("an RPC run's token budget", () => {
 		const [, reply] = await pi.waitForRequests("main", 2);
 		expect(conversation(reply).at(-1)?.text).toContain("no Report was stored");
 		const { record, runDir } = runNamed(pi.agentDir, "look");
-		expect(record).toMatchObject({ status: "failed", budgetReached: true });
+		expect(record).toMatchObject({
+			status: "failed",
+			errorMessage: expect.stringContaining("The run's host ended before its pi did"),
+		});
+		expect(record.budgetReached).toBeUndefined();
 		expect(reportOf(runDir, 1)).toBeUndefined();
 		expect(readFileSync(record.transcriptPath ?? "", "utf8")).toContain("The final Report turn cannot call tools.");
 		expect(pi.requests("look")).toHaveLength(2);

@@ -119,7 +119,11 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 		const [, reply] = await real.waitForRequests("main", 2);
 		expect(conversation(reply).at(-1)?.text).toContain("no Report was stored");
 		const { record, runDir } = runNamed(real.agentDir, "look");
-		expect(record).toMatchObject({ status: "failed", budgetReached: true });
+		expect(record).toMatchObject({
+			status: "failed",
+			errorMessage: expect.stringContaining("The run's host ended before its pi did"),
+		});
+		expect(record.budgetReached).toBeUndefined();
 		expect(reportOf(runDir, 1)).toBeUndefined();
 		expect(readFileSync(record.transcriptPath ?? "", "utf8")).toContain("The final Report turn cannot call tools.");
 		expect(real.requests("look")).toHaveLength(2);

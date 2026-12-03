@@ -98,7 +98,6 @@ export function startGeneration(options: {
 		done = true;
 		clearInterval(watching);
 		const untaken = sealRunInbox(runDir, generation).filter(({ id }) => !taken.has(id)).length;
-		if (budget) record.budgetReached = true;
 		record.outcome = outcome;
 		const text = budget ? (budget.kind === "report" ? budget.text : undefined) : last.text;
 		if (outcome && text !== undefined) {
@@ -109,6 +108,7 @@ export function startGeneration(options: {
 				generation,
 				...(untaken ? { untaken } : {}),
 			});
+			if (budget?.kind === "report") record.budgetReached = true;
 		} else if (!outcome) record.idle = true;
 		save(record);
 		ended(outcome);

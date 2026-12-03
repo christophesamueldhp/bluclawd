@@ -537,7 +537,8 @@ the run is unlimited.
 The budget counts reported tokens, including cache reads and writes and turns you type into the
 pane. A Forked run's copied transcript is outside the count. The run finishes the turn that reaches
 the limit, then gets one more turn to write its Report without tools. Both turns can spend tokens
-beyond the limit. The Report's first line shows the final count and the limit.
+beyond the limit. If the run stores a Report, its first line shows the final count and the limit,
+and the run carries the `budget` tag.
 
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
 conversation of the session or run that launched it. On Anthropic, a full fork lets the first

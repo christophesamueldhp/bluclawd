@@ -800,24 +800,15 @@ export async function executeRpcRun(
 				summaryText: "",
 				errorMessage: `Its work was stopped, and nothing of it runs any more; no Report was stored.${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
-				budgetReached: state?.budgetReached,
-			};
-		}
-		if (exited?.budgetReached) {
-			return {
-				status: "failed",
-				summaryText: "",
-				errorMessage: `The run reached its token budget, but no Report was stored.${workspaceNote}`,
-				transcriptPath: exited.sessionFile,
-				budgetReached: true,
 			};
 		}
 		if (!recovered) {
+			const reportNote = confirmedReport ? "" : " and no Report was stored";
 			return {
 				status: "failed",
 				summaryText: confirmedReport?.text ?? "",
 				...cleanup,
-				errorMessage: `The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
+				errorMessage: `The run's host ended before its pi did${reportNote}; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
 			};
 		}
