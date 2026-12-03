@@ -42,7 +42,15 @@ function addSettings(real: RealPi, added: Record<string, unknown>): void {
 
 const batch = (names: string[], agent: string | typeof writer = "explorer") => ({
 	tool: "subagent",
-	args: { tasks: names.map((name) => ({ agent, name, task: `Look, ${name}.` })), background: true },
+	args: {
+		tasks: names.map((name) => ({
+			agent,
+			name,
+			task: `Look, ${name}.`,
+			...(typeof agent === "string" ? {} : { paths: [`${name}.txt`] }),
+		})),
+		background: true,
+	},
 });
 
 const countHolding = (request: FauxRequest, text: string) =>
