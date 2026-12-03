@@ -21,7 +21,7 @@ import {
 	withHold,
 } from "../ext/_shared/mascot.ts";
 
-const POSES: Pose[] = ["default", "look-left", "look-right", "arms-up"];
+const POSES: Pose[] = ["default", "arms-up"];
 const GLYPHS: Glyphs[] = ["octant", "halfblock"];
 const ALL_FRAMES: MascotFrame[] = [REST, ...Object.values(SEQUENCES).flat()];
 
@@ -80,7 +80,30 @@ function shapes(canvas: string[][]): number {
 }
 
 function legs(grid: readonly string[]): number[][] {
-	return grid.slice(-3).map((row) => (row.match(/#+/g) ?? []).map((run: string) => run.length));
+	return grid.slice(-3).map((row) => (row.match(/[#s]+/g) ?? []).map((run) => run.length));
+}
+
+function decodeMascot(frame: MascotFrame, glyphs: Glyphs): string[][] {
+	const [w, h] = glyphs === "octant" ? [2, 4] : [1, 2];
+	const inverse = new Map(Array.from({ length: 1 << (w * h) }, (_, mask) => [glyphFor(glyphs, mask), mask]));
+	const inks = new Map([
+		["0;192;232", "#"],
+		["0;136;168", "s"],
+		["30;30;30", "o"],
+	]);
+	const toPixel = (rgb: string | undefined) => (rgb === undefined ? "." : (inks.get(rgb) ?? "?"));
+	return renderMascot(frame, glyphs).flatMap((line) => {
+		const rows = Array.from({ length: h }, (): string[] => []);
+		for (const [, fg, bg, glyph] of line.matchAll(
+			/\x1b\[38;2;(\d+;\d+;\d+)m(?:\x1b\[48;2;(\d+;\d+;\d+)m|\x1b\[49m)(.)\x1b\[0m|./gu,
+		)) {
+			const mask = inverse.get(glyph ?? " ") ?? 0;
+			for (const [y, row] of rows.entries()) {
+				for (let x = 0; x < w; x++) row.push(toPixel(mask & (1 << (y * w + x)) ? fg : bg));
+			}
+		}
+		return rows;
+	});
 }
 
 function arms(grid: readonly string[]): number[] {
@@ -151,8 +174,7 @@ describe("poses", () => {
 
 	it("moves only what the pose names", () => {
 		expect(poseGrid("default")).toEqual(SOURCE);
-		expect(poseGrid("look-left")[4]).toBe("..#oo######oo#####..");
-		expect(poseGrid("look-right")[4]).toBe("..#####oo######oo#..");
+		expect(poseGrid("wave", "right")[4]).toBe("..#####oo######oo#..");
 		const up = poseGrid("arms-up");
 		expect(up.map((row) => row[0])).toEqual([..."...###........."]);
 		expect(up.slice(9)).toEqual(SOURCE.slice(9));
@@ -162,10 +184,43 @@ describe("poses", () => {
 });
 
 describe("sequences", () => {
+	it("looks from three-quarter to profile on each side and returns to front", () => {
+		const grids = SEQUENCES.look.map((frame) => poseGrid(frame.pose));
+		const [quarterRight = [], profileRight = []] = grids;
+		expect(quarterRight[4]).toBe("..sss##oo######oo#..");
+		expect(quarterRight[12]).toBe("...ss.##....##.##...");
+		expect(profileRight[4]).toBe("....sss#######oo##..");
+		expect(profileRight[12]).toBe("....ss.##..ss.##....");
+		const mirror = (grid: string[]) => grid.map((row) => [...row].reverse().join(""));
+		const quarterLeft = mirror(quarterRight);
+		const profileLeft = mirror(profileRight);
+		expect(grids).toEqual([
+			quarterRight,
+			profileRight,
+			profileRight,
+			profileRight,
+			quarterRight,
+			SOURCE,
+			quarterLeft,
+			profileLeft,
+			profileLeft,
+			profileLeft,
+			quarterLeft,
+			SOURCE,
+		]);
+		expect(SEQUENCES.spin.slice(0, 6).map((frame) => poseGrid(frame.pose))).toEqual([
+			profileLeft,
+			profileLeft,
+			profileRight,
+			profileRight,
+			profileLeft,
+			profileLeft,
+		]);
+	});
+
 	it("never splits the mascot: every frame of every sequence is one connected shape", () => {
 		for (const [name, frames] of Object.entries(SEQUENCES)) {
 			for (const [i, frame] of frames.entries()) {
-				if (frame.x === -9) continue;
 				expect(shapes(frameCanvas(frame, "octant")), `${name}[${i}]`).toBe(1);
 			}
 		}
@@ -200,7 +255,7 @@ describe("sequences", () => {
 	it("port bluclawd's frame counts and end at rest", () => {
 		expect(Object.fromEntries(Object.entries(SEQUENCES).map(([name, frames]) => [name, frames.length]))).toEqual({
 			jump: 12,
-			look: 11,
+			look: 12,
 			spin: 10,
 			skip: 14,
 			wave: 26,
@@ -214,50 +269,57 @@ describe("sequences", () => {
 });
 
 describe("renderMascot", () => {
-	it.each(GLYPHS)("%s: every cell of every frame needs at most two colors", (glyphs) => {
-		for (const frame of ALL_FRAMES) {
-			for (const row of cellValues(frameCanvas(frame, glyphs), glyphs)) {
-				for (const values of row) expect(values.size).toBeLessThanOrEqual(2);
+	it.each(GLYPHS)("%s shows four complete legs in every frame", (glyphs) => {
+		for (const [name, frames] of Object.entries(SEQUENCES)) {
+			for (const [i, frame] of frames.entries()) {
+				const grid = decodeMascot(frame, glyphs).map((row) => row.join(""));
+				const last = grid.map((row) => /[^.]/.test(row)).lastIndexOf(true);
+				expect(legs(grid.slice(0, last + 1)), `${name}[${i}]`).toEqual([
+					[2, 2, 2, 2],
+					[2, 2, 2, 2],
+					[2, 2, 2, 2],
+				]);
 			}
 		}
 	});
 
-	it("draws 11×4 octants or 22×8 half blocks", () => {
+	it.each(GLYPHS)("%s draws every skip pose in full", (glyphs) => {
+		const opaque = (frame: MascotFrame) =>
+			decodeMascot(frame, glyphs)
+				.flat()
+				.filter((pixel) => pixel !== ".").length;
+		for (const [i, frame] of SEQUENCES.skip.entries()) {
+			expect(opaque(frame), `skip[${i}]`).toBe(opaque({ pose: frame.pose, crouchRows: 0 }));
+		}
+	});
+
+	it("draws 12×4 octants or 24×8 half blocks at rest and grows by the crouch", () => {
 		expect(mascotWidth("octant")).toBe(12);
 		expect(mascotWidth("halfblock")).toBe(24);
 		for (const glyphs of GLYPHS) {
 			for (const frame of ALL_FRAMES) {
 				const lines = renderMascot(frame, glyphs);
-				expect(lines).toHaveLength(glyphs === "octant" ? 4 : 8);
+				expect(lines).toHaveLength((4 + frame.crouchRows) * (glyphs === "octant" ? 1 : 2));
 				for (const line of lines) expect(visibleWidth(line)).toBe(mascotWidth(glyphs));
 			}
 		}
 	});
 
-	it.each(GLYPHS)("%s decodes back to the frame's pixels", (glyphs) => {
-		const [w, h] = glyphs === "octant" ? [2, 4] : [1, 2];
-		const inverse = new Map(Array.from({ length: 1 << (w * h) }, (_, mask) => [glyphFor(glyphs, mask), mask]));
-		const toPixel = (rgb: string | undefined) =>
-			rgb === undefined
-				? "."
-				: hex(...(rgb.split(";").map(Number) as [number, number, number])) === EYE_COLOR
-					? "o"
-					: "#";
-		for (const frame of ALL_FRAMES.filter((f) => !f.poof)) {
-			const decoded = Array.from({ length: 16 }, () => Array<string>(24).fill("."));
-			for (const [cy, line] of renderMascot(frame, glyphs).entries()) {
-				const cells = line.match(/\x1b\[38;2;([\d;]+?)m(?:\x1b\[48;2;([\d;]+)m|\x1b\[49m)(.)\x1b\[0m|(.)/gu)!;
-				for (const [cx, cell] of cells.entries()) {
-					const m = /\x1b\[38;2;(\d+;\d+;\d+)m(?:\x1b\[48;2;(\d+;\d+;\d+)m|\x1b\[49m)(.)\x1b\[0m/u.exec(cell);
-					const mask = m ? inverse.get(m[3]!)! : 0;
-					for (let bit = 0; bit < w * h; bit++) {
-						const on = (mask >> bit) & 1;
-						const pixel = on ? toPixel(m![1]) : toPixel(m?.[2]);
-						decoded[cy * h + Math.floor(bit / w)]![cx * w + (bit % w)] = pixel;
+	it.each(GLYPHS)("%s preserves the silhouette and uses both inks wherever they fit", (glyphs) => {
+		for (const frame of ALL_FRAMES) {
+			const expected = frameCanvas(frame, glyphs);
+			if (glyphs === "octant") {
+				for (const [y, row] of cellValues(expected, glyphs).entries()) {
+					for (const [x, values] of row.entries()) {
+						if (values.size <= 2) continue;
+						expect(values).toEqual(new Set([".", "#", "s"]));
+						for (const pixels of expected.slice(y * 4, y * 4 + 4)) {
+							for (const px of [x * 2, x * 2 + 1]) if (pixels[px] === "s") pixels[px] = "#";
+						}
 					}
 				}
 			}
-			expect(decoded).toEqual(frameCanvas(frame, glyphs));
+			expect(decodeMascot(frame, glyphs)).toEqual(expected);
 		}
 	});
 
@@ -269,15 +331,13 @@ describe("renderMascot", () => {
 		expect(new Set(Array.from({ length: 256 }, (_, mask) => glyphFor("octant", mask))).size).toBe(256);
 	});
 
-	it("crouches a row, feet out of the box, with dust at both edges", () => {
+	it("crouches a row with all pixels and dust at both edges", () => {
 		const [dot] = SEQUENCES.jump;
 		expect(dot?.poof).toBe("dot");
 		const lines = renderMascot(dot!, "octant", (t) => `<${t}>`);
 		expect(lines[0]!.trim()).toBe("");
 		expect(lines.at(-1)).toMatch(/^<·>.*<·> $/u);
-		expect(frameCanvas(dot!, "octant").flat().join("").replace(/\./g, "").length).toBeLessThan(
-			frameCanvas(REST, "octant").flat().join("").replace(/\./g, "").length,
-		);
+		expect(decodeMascot(dot!, "octant").slice(4)).toEqual(decodeMascot(REST, "octant"));
 	});
 });
 
