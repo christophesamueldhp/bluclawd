@@ -53,7 +53,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p daemon/remote/web --noEmit false --declaration --emitDeclarationOnly --outDir .types/remote-web && tsc --noEmit",
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "deadcode": "knip --production --include files",
     "lint:fix": "biome check --write .",
     "check": "npm run lint && npm run deadcode && npm run typecheck && npm test"

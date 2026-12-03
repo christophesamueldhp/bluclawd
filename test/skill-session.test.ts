@@ -46,6 +46,7 @@ async function composer(
 	const promptPath = join(cwd, "review-template.md");
 	writeFileSync(
 		promptPath,
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: ${3:-fallback} is pi prompt-template syntax, not a JS placeholder.
 		"---\ndescription: Review template\n---\nTemplate first=$1; all=$@; default=${3:-fallback}.",
 	);
 	const fixedPath = join(cwd, "fixed-template.md");
