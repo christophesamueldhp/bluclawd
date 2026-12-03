@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -449,10 +449,12 @@ export interface RpcRunDeps {
 const untakenText = (count: number, runDir: string, generation: number) =>
 	`${count} message${count === 1 ? "" : "s"} sent to it never reached its pi, kept in ${sealedRunInbox(runDir, generation)}`;
 
+const runInstructionsPath = (runDir: string) => join(runDir, "instructions.md");
+
 function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunch): RpcHostSpec {
 	const { recovered } = launch;
 	if (recovered) return recovered;
-	const instructions = join(launch.runDir, "instructions.md");
+	const instructions = runInstructionsPath(launch.runDir);
 	const owner = currentRunOwner();
 	const orchestrates = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool));
 	const sessionId =
@@ -503,7 +505,7 @@ function recoveredLaunch(record: Readonly<SubagentRunRecord>, launch: RpcLaunch,
 	const args =
 		Boolean(pane) === Boolean(spec.pane)
 			? spec.args
-			: rpcArgs(launch, join(launch.runDir, "instructions.md"), runDefinitionPath(launch.runDir, record.generation));
+			: rpcArgs(launch, runInstructionsPath(launch.runDir), runDefinitionPath(launch.runDir, record.generation));
 	return { ...spec, args, pane };
 }
 
@@ -597,8 +599,7 @@ export async function executeRpcRun(
 			if (missing.length) {
 				const notice = `\n\nNo ignored paths matched these .pi/worktreeinclude patterns: ${missing.map((pattern) => JSON.stringify(pattern)).join(", ")}.`;
 				if (spec.prompt === TASK_TYPED_IN_PANE) {
-					const instructions = join(launch.runDir, "instructions.md");
-					appendFileSync(instructions, notice);
+					spec = { ...spec, paneInputNotice: notice };
 				} else {
 					const { fork } = spec;
 					spec = { ...spec, prompt: spec.prompt + notice };

@@ -8,6 +8,8 @@ prompts reach the user's session. See [ADR-0015](0015-runs-follow-their-orchestr
 
 Revised by ADR-0013. From an orchestrator in a pane, a run's generation runs as an interactive pi in a pane of its own, held to everything below. Only the process that runs it changes, and its approvals are asked in its pane.
 
+On 2026-12-04, spec #72 and ticket #78 made `.pi/worktreeinclude` the trusted project's authorization to copy selected ignored files into new run worktrees. Previously, new run worktrees omitted ignored files.
+
 On 2026-11-10, the user accepted pi RPC as the direction for running subagent sessions and workspace isolation for delegated work, to retain pi's execution model while reducing idle-process overhead and conflicting edits. This revises ADR-0006's requirement that every run be an interactive pi in tmux and ADR-0003's shared-checkout-only decision. It is implemented. Since #311 every new run runs on pi's RPC, and no run starts in tmux.
 
 ## Accepted behavior
@@ -16,7 +18,7 @@ The user's requirements preceding the interview are to target pi 1.5.2, support 
 
 - A run can exchange messages with its orchestrator while working. Once it has reported and has no queued instructions, its process ends; its session, context and artifacts remain available for resume.
 - Work granted write access uses an isolated worktree. Read-only exploration can use an existing workspace; a reviewer can inspect a writer's workspace after the writer stops writing. A reader that needs a stable view can use a separate snapshot.
-- An isolated workspace starts from the relevant local state captured at admission, including applicable uncommitted changes, without an automatic commit. Later orchestrator edits do not appear in it automatically. In a trusted project, `.pi/worktreeinclude` at the repository root authorizes copying matching ignored files into new Run worktrees. Nested runs copy those files from their parent Run's worktree.
+- An isolated workspace starts from the relevant local state captured at admission, including applicable uncommitted changes, without an automatic commit. Later orchestrator edits do not appear in it automatically. In a trusted project, `.pi/worktreeinclude` at the repository root authorizes copying matching ignored files into new run worktrees. Nested runs copy those files from their orchestrator run's worktree.
 - The default is four active subagent executions shared across orchestrators in one Bluclawd daemon on a machine, with fair scheduling. There is no fixed total-run quota; additional runs queue, and stored sessions do not occupy execution slots. The user can configure concurrency; the orchestrator cannot raise it itself.
 - Independent orchestrators communicate only after the user opens collaboration between specified sessions for a particular piece of work. Within that scope, relevant findings, questions and blockers need no permission per message. Automatic discovery of collaborators, broadcasting and communication outside the authorized group are excluded.
 

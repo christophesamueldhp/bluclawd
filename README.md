@@ -579,13 +579,13 @@ The run's pi enforces its admitted tools on every call, including calls from `co
   orchestrator run's worktree in the same repository.
   Admission refuses a writer outside a Git repository with a commit.
 - In a trusted project, add `.pi/worktreeinclude` at the repository root to provision ignored files
-  in new Run worktrees. Use Git ignore patterns such as `/node_modules/` and `/local.json`, one per
+  in new run worktrees. Use Git ignore patterns such as `/node_modules/` and `/local.json`, one per
   line. Bluclawd clones matched files where the filesystem supports copy-on-write and uses a plain
-  copy otherwise. A nested Run copies from its parent's worktree. The Run's first message names any
-  include pattern that matched no ignored paths. Workspace cleanup removes the copies with the
-  worktree. They stay ignored by Git and Integration.
+  copy otherwise. A nested run copies from its orchestrator run's worktree. The run's first message
+  names any include pattern that matched no ignored paths. Workspace cleanup removes the copies
+  with the worktree. They stay ignored by Git and Integration.
 
-  **Secrets.** Listing a secret such as `.env` copies it into the worktree directory. The Run's
+  **Secrets.** Listing a secret such as `.env` copies it into the worktree directory. The run's
   sandbox and its Default secret rules still apply when enabled.
 - At Admission and each Resume, a run captures its orchestrator's live sandbox state and profile for
   that generation. The workspace and custom profiles limit writes to the run's worktree and private

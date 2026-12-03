@@ -12,6 +12,7 @@ const rpcHostSpecSchema = Type.Object({
 	cwd: Type.String(),
 	agentDir: Type.String(),
 	prompt: Type.String(),
+	paneInputNotice: Type.Optional(Type.String()),
 	promptImages: Type.Optional(
 		Type.Array(
 			Type.Object({
