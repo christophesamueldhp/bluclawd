@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	constants,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +87,33 @@ describe("an isolated run's baseline", () => {
 			error: expect.stringContaining("is not a directory of the state recorded"),
 		});
 		expect(refs()).toBe("");
+	});
+
+	const copyLocations = existsSync("/dev/shm") ? ["same filesystem", "different filesystems"] : ["same filesystem"];
+	it.each(copyLocations)("provisions independent files across %s", async (location) => {
+		const crossDevice = location === "different filesystems";
+		mkdirSync(join(repo, ".pi"));
+		mkdirSync(join(repo, "build"));
+		writeFileSync(join(repo, ".pi/worktreeinclude"), "/build/\n");
+		const fixture = join(repo, "build/out.txt");
+		writeFileSync(fixture, "built\n", { mode: 0o755 });
+		const captured = captureRunBaseline(repo, "sub_provisioned");
+		if (!captured.ok) throw new Error(captured.error);
+		const output = crossDevice ? mkdtempSync("/dev/shm/bluclawd-copy-fallback-") : dir;
+		try {
+			if (crossDevice) {
+				expect(() => copyFileSync(fixture, join(output, "probe"), constants.COPYFILE_FICLONE_FORCE)).toThrow();
+			}
+			const root = join(output, "worktree");
+			await materializeWorktree({ root, baseline: captured.baseline, includeFrom: repo });
+			const copied = join(root, "build/out.txt");
+			expect(readFileSync(copied, "utf8")).toBe("built\n");
+			writeFileSync(copied, "edited\n");
+			expect(readFileSync(fixture, "utf8")).toBe("built\n");
+			expect(git(root, "status", "--short")).toBe("?? .pi/\n");
+		} finally {
+			if (crossDevice) rmSync(output, { recursive: true, force: true });
+		}
 	});
 
 	it("is never made over a directory already there, and lists at most fifty changes in a Report", async () => {
