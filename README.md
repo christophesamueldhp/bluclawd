@@ -629,9 +629,8 @@ The orchestrator uses these tools for its own runs.
 - `subagent_integrate({ agent, preview?, keep?, check? })`: applies what a completed run, or a
   completed chain (`chain_…`), changed since its baseline to your checkout as it is now, keeping your
   edits there. It uses a three-way merge. A conflict in a selected path stops Integration and lists the
-  paths. `keep` leaves paths you resolved yourself, `preview` applies nothing, and `check` runs a
-  command in the checkout afterwards to validate the combined result, as your own bash would, and
-  only while your bash tool is active. Nothing is staged or committed. With filesystem protection on,
+  paths. `keep` leaves paths you resolved yourself. `preview` applies nothing. Integration applies
+  changes without staging or committing them. With filesystem protection on,
   Integration follows the orchestrator's write policy. In `read-only`, or if the profile or a deny
   blocks a selected path, the run's changes stay available for later Integration. If the run
   changed protected project paths (`.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`,
@@ -639,10 +638,19 @@ The orchestrator uses these tools for its own runs.
   integrate everything else, or integrate nothing. In print and JSON mode, Integration skips the
   protected paths and names them in its result. Skipped changes stay available for later Integration.
   An orchestrator run explicitly calls `subagent_integrate` to apply its own runs' changes to its
-  worktree. The preview, writes, and `check` follow the orchestrator run's policy,
-  and `check` runs in its worktree. A protected path still needs a sandbox release if the file
-  policy blocks it. The orchestrator run's Evidence includes the integrated changes. The user's
+  worktree. The preview, writes, and validation follow the orchestrator run's policy.
+  A protected path still needs a sandbox release if the file policy blocks it.
+  The orchestrator run's Evidence includes the integrated changes. The user's
   checkout receives those changes when the user's session integrates the orchestrator run.
+
+  Set `subagents.integrationCheck` to a non-empty shell command in `~/.pi/agent/settings.json`
+  or a trusted project's `.pi/settings.json`. The trusted project value takes priority over the
+  global value. An invalid value produces a warning and is ignored. Integration runs the configured
+  check from the checkout root after applying changes, even when the orchestrator has no `bash` tool.
+  An explicit `check` overrides the setting and requires an active `bash` tool. Checks use the
+  orchestrator's Sandbox when enabled and time out after 10 minutes. The result names the command
+  and its source (`call`, `project`, or `global`) and reports its exit status and output. Applied
+  changes stay if the check fails.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.

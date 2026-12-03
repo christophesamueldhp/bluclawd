@@ -27,7 +27,7 @@ The files and directories a run works with, which may be shared for reading or i
 _Avoid_: sandbox (for the workspace itself)
 
 **Integration**:
-Applying a run's isolated changes to the orchestrator's workspace, preserving intervening changes and verifying the combined result. It does not by itself include committing or publishing those changes.
+Applying a run's isolated changes to the orchestrator's workspace, preserving intervening changes and verifying the combined result. The call's `check` takes priority over `subagents.integrationCheck` in trusted project settings, which takes priority over the global setting. A failed check leaves the changes applied. Integration does not by itself include committing or publishing those changes.
 _Avoid_: automatic merge (when no Git merge is involved)
 
 **Cancellation**:
