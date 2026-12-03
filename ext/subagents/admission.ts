@@ -33,7 +33,7 @@ import {
 	runProcessesLeft,
 	workspaceDefinition,
 } from "./generation-state.ts";
-import type { BatchLaunchParams } from "./invocation.ts";
+import type { BatchLaunchParams, LaunchParams } from "./invocation.ts";
 import { PARENT_MESSAGE_ADDRESS } from "./messages.ts";
 import { resolveChildModelAndRuntime } from "./models.ts";
 import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";

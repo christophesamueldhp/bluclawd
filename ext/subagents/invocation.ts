@@ -32,7 +32,7 @@ const RUN_PARAMETERS = Type.Object({
 		}),
 	),
 	task: Type.String({
-		description: "Self-contained task instructions with explicit file paths, symbols, or diff context (max 32 KiB).",
+		description: "Self-contained task with file paths, symbols or diff context (max 32 KiB).",
 	}),
 	cwd: Type.Optional(
 		Type.String({
