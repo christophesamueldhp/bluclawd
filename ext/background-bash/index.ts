@@ -162,13 +162,21 @@ async function killedBySignal(): Promise<boolean> {
  * Runs `cancel` if this pi exits from a pane bluclawd hung up as a quit without session_shutdown having taken the quit.
  * pi exits at once on the EIO of its closed terminal, which can come before it takes the hang-up (#69).
  */
+const quitAtExit = sharedRef<{ watching: boolean; cancel?: () => void }>("backgroundBash.quitAtExit", {
+	watching: false,
+}).get();
 function atExitAfterQuit(cancel: () => void): () => void {
-	const atExit = () => {
-		const pane = Tmux.currentPane();
-		if (pane && takeEndedAsQuit(pane)) cancel();
+	if (!quitAtExit.watching) {
+		quitAtExit.watching = true;
+		process.on("exit", () => {
+			const pane = Tmux.currentPane();
+			if (quitAtExit.cancel && pane && takeEndedAsQuit(pane)) quitAtExit.cancel();
+		});
+	}
+	quitAtExit.cancel = cancel;
+	return () => {
+		if (quitAtExit.cancel === cancel) quitAtExit.cancel = undefined;
 	};
-	process.on("exit", atExit);
-	return () => process.off("exit", atExit);
 }
 
 const backgroundBash: InlineExtension = {
