@@ -257,14 +257,9 @@ async function checkIgnored(cwd: string, paths: string[]): Promise<string[]> {
 	}
 }
 
-async function cloneMacBatch(files: string[], directory: string, retry: boolean): Promise<void> {
-	await exec("/bin/cp", ["-cP", retry ? "-f" : "-n", ...files, directory]);
-}
-
 async function provisionWorktree(
 	{ root, baseline, includeFrom }: IsolatedWorkspace,
 	retry: boolean,
-	cloneMacFiles: typeof cloneMacBatch,
 ): Promise<string[]> {
 	if (!includeFrom) return [];
 	const configDir = join(includeFrom, ".pi");
@@ -309,13 +304,7 @@ async function provisionWorktree(
 		await mkdir(directory, { recursive: true });
 		for (let i = 0; i < files.length; i += MAC_COPY_BATCH_SIZE) {
 			const batch = files.slice(i, i + MAC_COPY_BATCH_SIZE);
-			try {
-				await cloneMacFiles(batch, directory, retry);
-			} catch (error) {
-				const code = error instanceof Error && "code" in error ? error.code : undefined;
-				if (code !== "ENOTSUP" && code !== "EXDEV") throw error;
-				await Promise.all(batch.map((file) => cp(file, join(directory, basename(file)), { force: retry })));
-			}
+			await exec("/bin/cp", ["-cP", retry ? "-f" : "-n", ...batch, directory]);
 		}
 	}
 	const missing: string[] = [];
@@ -328,7 +317,7 @@ async function provisionWorktree(
 
 export async function materializeWorktree(
 	workspace: IsolatedWorkspace,
-	{ registered = false, cloneMacFiles = cloneMacBatch } = {},
+	{ registered = false } = {},
 ): Promise<string[]> {
 	const { root, baseline } = workspace;
 	if (!registered) {
@@ -337,7 +326,7 @@ export async function materializeWorktree(
 	}
 	await git(root, ["read-tree", "--reset", "-u", baseline.tree]);
 	try {
-		return await provisionWorktree(workspace, registered, cloneMacFiles);
+		return await provisionWorktree(workspace, registered);
 	} finally {
 		await git(root, ["read-tree", baseline.index]);
 	}

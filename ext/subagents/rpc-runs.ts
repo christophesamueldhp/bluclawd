@@ -803,13 +803,21 @@ export async function executeRpcRun(
 				transcriptPath: state?.sessionFile,
 			};
 		}
+		if (exited?.exit.code === 0 && exited.outcome) {
+			return {
+				status: "failed",
+				summaryText: "",
+				...cleanup,
+				errorMessage: `Its work ended, but no Report was stored.${cleanupNote}${workspaceNote}`,
+				transcriptPath: exited.sessionFile,
+			};
+		}
 		if (!recovered) {
-			const reportNote = confirmedReport ? "" : " and no Report was stored";
 			return {
 				status: "failed",
 				summaryText: confirmedReport?.text ?? "",
 				...cleanup,
-				errorMessage: `The run's host ended before its pi did${reportNote}; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
+				errorMessage: `The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${launch.runDir}.${cleanupNote}${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
 			};
 		}

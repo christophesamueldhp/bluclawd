@@ -30,7 +30,7 @@ import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-re
 import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
-import { RUN_BUDGET_DIR_ENV, readBudgetReport } from "./token-budget.ts";
+import { RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
 
 export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
@@ -471,9 +471,9 @@ async function paneHost(
 	const exit = await exited;
 	await processes.reap();
 	const stored = seat.takeChild();
-	const budgetReached = stored.budgetReached ?? (readBudgetReport(stored.sessionFile, spec) ? true : undefined);
+	const settled = exit.code === 0 && stored.outcome !== undefined;
 	let failed: Pick<RpcHostState, "outcome" | "reportSeq"> = {};
-	if (stored.reportSeq === undefined && !stored.idle && !budgetReached) {
+	if (stored.reportSeq === undefined && !stored.idle && !settled) {
 		sealRunInbox(runDir, spec.generation);
 		const outcome: PiSettlement = stopped
 			? { status: "stopped", error: "its work was stopped" }
@@ -493,7 +493,7 @@ async function paneHost(
 			}),
 		};
 	}
-	seat.save({ ...failed, budgetReached, exit });
+	seat.save({ ...failed, exit });
 	const socket = process.env.TMUX?.split(",")[0];
 	if (!socket) return;
 	tryTmux(() =>

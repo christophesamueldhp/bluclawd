@@ -121,12 +121,39 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 		const { record, runDir } = runNamed(real.agentDir, "look");
 		expect(record).toMatchObject({
 			status: "failed",
-			errorMessage: expect.stringContaining("The run's host ended before its pi did"),
+			errorMessage: "Its work ended, but no Report was stored.",
 		});
 		expect(record.budgetReached).toBeUndefined();
 		expect(reportOf(runDir, 1)).toBeUndefined();
 		expect(readFileSync(record.transcriptPath ?? "", "utf8")).toContain("The final Report turn cannot call tools.");
 		expect(real.requests("look")).toHaveLength(2);
+	});
+
+	it("reports a crash when its pi is killed during the budget's final Report turn", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: { agent: "explorer", name: "look", task: "Look.", tokenBudget: 1 },
+				expectError: true,
+			},
+			{ text: "Saw the crash." },
+		]);
+		real.script("look", [{ text: "Still looking." }, { text: "Never.", until: join(real.cwd, "never") }]);
+		real.start(["--", "Delegate the look."]);
+		const [, final] = await real.waitForRequests("look", 2);
+		expect(conversation(final).at(-1)?.text).toContain("Write your Report now without calling tools.");
+		const { runDir } = runNamed(real.agentDir, "look");
+		const child = Number(storedHost(runDir).childPid);
+		expect(child).toBeGreaterThan(0);
+		process.kill(child, "SIGKILL");
+
+		const [, reply] = await real.waitForRequests("main", 2);
+		expect(conversation(reply).at(-1)?.text).toContain(
+			"Outcome: failed: its pi exited before its work settled (SIGKILL).",
+		);
+		expect(runNamed(real.agentDir, "look").record.budgetReached).toBeUndefined();
 	});
 
 	it(
