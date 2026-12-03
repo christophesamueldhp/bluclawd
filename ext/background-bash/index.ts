@@ -158,6 +158,19 @@ async function killedBySignal(): Promise<boolean> {
 	return !(pane && takeEndedAsQuit(pane));
 }
 
+/**
+ * Runs `cancel` if this pi exits from a pane bluclawd hung up as a quit without session_shutdown having taken the quit.
+ * pi exits at once on the EIO of its closed terminal, which can come before it takes the hang-up (#69).
+ */
+function atExitAfterQuit(cancel: () => void): () => void {
+	const atExit = () => {
+		const pane = Tmux.currentPane();
+		if (pane && takeEndedAsQuit(pane)) cancel();
+	};
+	process.on("exit", atExit);
+	return () => process.off("exit", atExit);
+}
+
 const backgroundBash: InlineExtension = {
 	name: "background-bash",
 	factory: (pi) => {
@@ -415,6 +428,7 @@ const backgroundBash: InlineExtension = {
 				subscribeAgentTasks(refresh),
 				subscribeForegroundShells(onForegroundChange),
 			);
+			if (!runParent()) cleanups.push(atExitAfterQuit(sessionWakeups.cancel));
 			if (startCtx.hasUI) {
 				const ui = startCtx.ui;
 				ui.setWidget("background-bash:hint", (widgetTui, theme) => {
