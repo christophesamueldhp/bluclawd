@@ -26,6 +26,10 @@ To check a fixed commit in a temporary worktree, run `scripts/check-at.sh <commi
 
 A real-pi test fails at once on a tool error that its faux step does not mark `expectError: true`. To list every such error without failing, run the tests with `BLUCLAWD_LIST_TOOL_ERRORS=<file>`.
 
+### Push
+
+Push with `scripts/push.sh <remote> <branch>`. It runs the checks on HEAD before git connects, and the pre-push hook skips a commit that passed them; a plain `git push` leaves the connection idle through the suite until HTTPS drops it.
+
 ### Tests a change can break
 
 To run them, run `scripts/test-related.sh [base] [vitest args...]`: `vitest related` on every file changed since `base` (default `main`). A real-pi test that loads an extension only through pi's `-e` path is not found this way.
