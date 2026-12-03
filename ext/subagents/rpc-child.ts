@@ -404,7 +404,7 @@ export function registerRunTools(pi: ExtensionAPI) {
 			exec: shell.exec,
 			commandRefusal: (command: string, cwd: string) => {
 				const admitted = currentPolicy();
-				if (!admitted?.shell || !admitted.tools.includes("bash")) return "this run has no shell of its own";
+				if (!admitted) return "this run's admitted policy could not be read";
 				const denied = denyRunToolCall(admitted, "bash", { command }, cwd, shell.commandEnv());
 				return denied && (denied.reason ?? "a deny rule forbids it");
 			},

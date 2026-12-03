@@ -1,5 +1,6 @@
 import {
 	type ExtensionAPI,
+	type ExtensionContext,
 	getAgentDir,
 	type InlineExtension,
 	SettingsManager,
@@ -22,6 +23,7 @@ import {
 	DEFAULT_SUBAGENT_MAX_DEPTH,
 	hasProjectPaneSetting,
 	runsInPanes,
+	subagentIntegrationCheck,
 	subagentMaxDepth,
 } from "../_shared/settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
@@ -159,6 +161,18 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 
 		let activeTurnIndex = 0;
 		const warnedAboutProjectPanes = new Set<string>();
+		const warnedAboutIntegrationChecks = new Set<string>();
+		const configuredIntegrationCheck = (ctx: ExtensionContext) => {
+			const settings = SettingsManager.create(ctx.cwd, resolveAgentDir(), {
+				projectTrusted: ctx.isProjectTrusted(),
+			});
+			return subagentIntegrationCheck(settings, (message) => {
+				if (warnedAboutIntegrationChecks.has(message)) return;
+				warnedAboutIntegrationChecks.add(message);
+				if (ctx.mode === "print" || ctx.mode === "json") process.stderr.write(`Warning: ${message}\n`);
+				else ctx.ui.notify(message, "warning");
+			});
+		};
 		let catalog: AgentDefinitionCatalog | undefined;
 		let unpublish: (() => void) | undefined;
 		let offQuitAtExit: (() => void) | undefined;
@@ -523,6 +537,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			extensions = discoveredExtensions;
 			const settings = SettingsManager.create(ctx.cwd, agentDir);
 			maxDepth = subagentMaxDepth(settings, (message) => ctx.ui.notify(message, "warning"));
+			if (!launchedBy) configuredIntegrationCheck(ctx);
 			if (!options.runPolicy) {
 				userMaxActiveRuns(agentDir, (message) => ctx.ui.notify(message, "warning"));
 				if (!warnedAboutProjectPanes.has(ctx.cwd) && hasProjectPaneSetting(settings)) {
@@ -759,6 +774,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		if (!launchedBy) {
 			registerIntegration(pi, {
 				agentDir: resolveAgentDir,
+				configuredCheck: configuredIntegrationCheck,
 				scope: () => parentScope.current(),
 				onBranch: (entryId) => parentScope.onBranch(entryId),
 				directory,

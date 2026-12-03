@@ -53,6 +53,13 @@ function write(dir: string, files: Record<string, string>): void {
 
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
 
+function setGlobalCheck(real: RealPi, integrationCheck: string): void {
+	const settings = JSON.parse(read(real.agentDir, "settings.json"));
+	write(real.agentDir, {
+		"settings.json": JSON.stringify({ ...settings, subagents: { ...settings.subagents, integrationCheck } }),
+	});
+}
+
 function fakeGitOutsideTestDir(): string {
 	const bin = mkdtempSync(join(tmpdir(), "bc-git-"));
 	onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
@@ -237,35 +244,41 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		},
 	);
 
-	it("confines an RPC orchestrator run's Integration and its check", { timeout: piStartsTimeout(3) }, async () => {
+	it("confines a nested configured check without bash", { timeout: piStartsTimeout(3) }, async () => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
 		pi = real;
-		repository(real.cwd, { "notes.txt": "original\n" });
+		const outside = join(real.cwd, "outside.txt");
+		const check = `cat notes.txt && printf outside > '${outside}'`;
+		repository(real.cwd, {
+			"notes.txt": "original\n",
+			".pi/settings.json": JSON.stringify({ subagents: { integrationCheck: check } }),
+		});
 		const settings = join(real.agentDir, "settings.json");
 		writeFileSync(
 			settings,
 			JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), sandbox: { enabled: true } }),
 		);
 		const gate = join(real.cwd, "..", "integrate.go");
-		const outside = join(real.cwd, "outside.txt");
-		const check = `printf outside > '${outside}'`;
 		real.script("main", [
-			{ tool: "subagent", args: { agent: integrator, name: "lead", task: "Integrate the notes." } },
+			{
+				tool: "subagent",
+				args: { agent: { ...integrator, disallowedTools: ["bash"] }, name: "lead", task: "Integrate the notes." },
+			},
 			{ text: "Done." },
 		]);
 		real.script("lead", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Update the notes." } },
 			{ tool: "subagent_integrate", args: { agent: "w", preview: true }, until: gate },
 			{ tool: "subagent_integrate", args: { agent: "w" }, expectError: true },
-			{ tool: "subagent_integrate", args: { agent: "w", keep: [".env.fixture"], check } },
+			{ tool: "subagent_integrate", args: { agent: "w", keep: [".env.fixture"] } },
 			{ text: "Finished Integration." },
 		]);
 		real.script("w", [
 			{ tool: "write", args: { path: "notes.txt", content: "updated\n" } },
 			{ text: "Updated the notes." },
 		]);
-		real.start(["--", "delegate"]);
+		real.start(["--approve", "--", "delegate"]);
 		await real.waitForRequests("lead", 2);
 		write(runNamed(real.agentDir, "w").record.cwd, { ".env.fixture": "synthetic secret fixture\n" });
 		writeFileSync(gate, "");
@@ -277,6 +290,9 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(applied).toMatch(/^Integration: applied M notes\.txt to /m);
 		expect(applied).toContain(`Validation: \`${check}\` exited with code 1`);
 		const lead = runNamed(real.agentDir, "lead").record.cwd;
+		expect(applied).toContain(`in ${lead}: the combined result fails it.`);
+		expect(applied).toContain("Source: project.");
+		expect(applied).toContain("Its output:\nupdated");
 		expect(read(lead, "notes.txt")).toBe("updated\n");
 		expect(existsSync(join(lead, ".env.fixture"))).toBe(false);
 		expect(existsSync(outside)).toBe(false);
@@ -873,11 +889,12 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		},
 	);
 
-	it("runs no check for an orchestrator that may not run bash itself, and says why", async () => {
+	it("refuses a call's check without bash and does not run the configured check in its place", async () => {
 		const real = await startOrchestrator();
 		pi = real;
 		const repo = real.cwd;
 		repository(repo, { "a.txt": SEVEN });
+		setGlobalCheck(real, "touch configured");
 		real.script("main", [
 			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
 			{ tool: "subagent_integrate", args: { agent: "w", check: "touch checked" } },
@@ -891,6 +908,79 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(applied).toMatch(/^Integration: applied A n\.txt to /m);
 		expect(applied).toMatch(/^Validation: `touch checked` did not run: your bash tool is not active/m);
 		expect(existsSync(join(repo, "checked"))).toBe(false);
+		expect(existsSync(join(repo, "configured"))).toBe(false);
+	});
+
+	it("runs a global Integration check even when the orchestrator has no bash", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		repository(real.cwd, { "a.txt": SEVEN });
+		const check = "cat n.txt";
+		setGlobalCheck(real, check);
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			{ tool: "subagent_integrate", args: { agent: "w" } },
+			{ text: "done" },
+		]);
+		real.script("w", [{ tool: "write", args: { path: "n.txt", content: "new\n" } }, { text: "Wrote." }]);
+		real.start(["--exclude-tools", "bash", "--", "delegate"]);
+
+		const main = await real.waitForRequests("main", 3);
+		const applied = toolResults(main[2])[1];
+		expect(applied).toContain(`Validation: \`${check}\` exited with code 0`);
+		expect(applied).toContain("Source: global.");
+		expect(applied).toContain("Its output:\nnew");
+	});
+
+	it.each([
+		{ origin: "project", trust: "--approve", check: "printf project", output: "project" },
+		{ origin: "global", trust: "--no-approve", check: "printf global", output: "global" },
+		{ origin: "call", trust: "--approve", check: "printf explicit", output: "explicit" },
+	])("uses the $origin Integration check with $trust", async ({ origin, trust, check, output }) => {
+		const real = await startOrchestrator();
+		pi = real;
+		setGlobalCheck(real, "printf global");
+		repository(real.cwd, {
+			".pi/settings.json": JSON.stringify({ subagents: { integrationCheck: "printf project" } }),
+		});
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			{ tool: "subagent_integrate", args: origin === "call" ? { agent: "w", check } : { agent: "w" } },
+			{ text: "done" },
+		]);
+		real.script("w", [{ tool: "write", args: { path: "n.txt", content: "new\n" } }, { text: "Wrote." }]);
+		real.start([trust, "--", "delegate"]);
+
+		const main = await real.waitForRequests("main", 3);
+		const applied = toolResults(main[2])[1];
+		expect(applied).toContain(`Validation: \`${check}\` exited with code 0`);
+		expect(applied).toContain(`Source: ${origin}.`);
+		expect(applied).toContain(`Its output:\n${output}`);
+	});
+
+	it("warns once about an invalid configured check and still applies the changes", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		setGlobalCheck(real, " \t");
+		repository(real.cwd, { "a.txt": SEVEN });
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			{ tool: "subagent_integrate", args: { agent: "w" } },
+			{ text: "done" },
+		]);
+		real.script("w", [{ tool: "write", args: { path: "n.txt", content: "new\n" } }, { text: "Wrote." }]);
+		const run = spawnSync(process.execPath, [PI_CLI, "--model", "faux/faux-1", "-p", "--", "Delegate."], {
+			cwd: real.cwd,
+			encoding: "utf8",
+			timeout: piStartsTimeout(2),
+		});
+
+		expect(run.status, run.stderr).toBe(0);
+		const warnings = run.stderr.match(/Global subagents\.integrationCheck must be a non-empty shell command\./g);
+		expect(warnings).toHaveLength(1);
+		const [, , integrated] = real.requests("main");
+		expect(toolResults(integrated)[1]).toContain("Validation: none ran");
+		expect(read(real.cwd, "n.txt")).toBe("new\n");
 	});
 
 	it("reports that Git could not merge when its merge step gives no tree, and applies nothing", async () => {
