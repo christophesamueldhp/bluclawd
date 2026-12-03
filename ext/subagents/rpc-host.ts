@@ -30,7 +30,7 @@ import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-re
 import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
-import { readBudgetReport } from "./token-budget.ts";
+import { readBudgetReport, RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
 
 export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
@@ -257,9 +257,11 @@ async function host(runDir: string, expectedVersion: string | undefined): Promis
 }
 
 async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: RpcHostSpec): Promise<void> {
+	const env = childEnv(process.env, runDir, spec);
+	if (spec.tokenBudget !== undefined) env[RUN_BUDGET_DIR_ENV] = runDir;
 	const child = spawn(process.execPath, command, {
 		cwd: spec.cwd,
-		env: childEnv(process.env, runDir, spec),
+		env,
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
 	const processes = generationProcesses(runDir, spec.generation, child);

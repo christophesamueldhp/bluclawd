@@ -38,7 +38,7 @@ import {
 } from "./run-sandbox-inputs.ts";
 import { createRunShell, RUN_SANDBOX_RUNTIME_TOOLS } from "./run-shell.ts";
 import { within } from "./run-workspace.ts";
-import { registerTokenBudget } from "./token-budget.ts";
+import { registerTokenBudget, RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
 
 const MAX_MESSAGE_BYTES = 8192;
 
@@ -226,13 +226,8 @@ export function registerRunTools(pi: ExtensionAPI) {
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
 	pi.registerFlag(RUN_DEFINITION_FLAG, { description: "The run's admitted definition", type: "string" });
-	registerTokenBudget(pi, () => {
-		const location = runDefinitionLocation(pi.getFlag(RUN_DEFINITION_FLAG));
-		if (!location) return;
-		const { runDir, generation } = location;
-		const spec = readHostSpec(runDir);
-		if (!spec.pane && spec.generation === generation) return { runDir, generation, tokenBudget: spec.tokenBudget };
-	});
+	const budgetRunDir = process.env[RUN_BUDGET_DIR_ENV];
+	if (budgetRunDir) registerTokenBudget(pi, budgetRunDir, readHostSpec(budgetRunDir));
 
 	let policy: RunPolicy | undefined;
 	const currentPolicy = () => {

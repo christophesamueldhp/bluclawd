@@ -7,6 +7,8 @@ import { sessionFileEntries } from "./run-evidence.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
 import { sessionUsage } from "./usage.ts";
 
+export const RUN_BUDGET_DIR_ENV = "BLUCLAWD_RUN_BUDGET_DIR";
+
 const REPORT_REQUEST = "subagent-token-budget-report";
 const reportRequestDetails = Type.Object({ generation: Type.Integer(), afterEntry: Type.Optional(Type.String()) });
 
@@ -27,25 +29,21 @@ export function resolveTokenBudget({ role, call }: { role?: number; call?: numbe
 }
 
 type BudgetSpec = Pick<RpcHostSpec, "generation" | "tokenBudget">;
-type BudgetRun = BudgetSpec & { runDir: string };
 type BudgetReport = { kind: "missing" } | { kind: "report"; text: string };
 
-export function registerTokenBudget(pi: ExtensionAPI, resolveRun: () => BudgetRun | undefined): () => boolean {
-	let budget: Required<BudgetRun> | undefined;
+export function registerTokenBudget(pi: ExtensionAPI, runDir: string, spec: BudgetSpec): () => boolean {
+	const { tokenBudget, generation } = spec;
 	let reporting = false;
+	if (tokenBudget === undefined) return () => false;
 	let afterEntry: string | undefined;
 	let announced = false;
 	pi.on("session_start", (_event, ctx) => {
-		const run = resolveRun();
-		if (run?.tokenBudget === undefined) return;
-		budget = { ...run, tokenBudget: run.tokenBudget };
 		afterEntry = ctx.sessionManager.getEntries().at(-1)?.id;
 	});
 	pi.on("input", (event) => {
 		if (reporting) return { action: "handled" };
-		if (!budget || announced) return;
+		if (announced) return;
 		announced = true;
-		const { tokenBudget } = budget;
 		const unit = tokenBudget === 1 ? "token" : "tokens";
 		return {
 			action: "transform",
@@ -61,8 +59,7 @@ export function registerTokenBudget(pi: ExtensionAPI, resolveRun: () => BudgetRu
 			if (event.toolResults.length > 0 || ctx.hasPendingMessages() || event.outcome === "error") ctx.abort();
 			return;
 		}
-		if (!budget || event.outcome !== "completed") return;
-		const { tokenBudget, runDir, generation } = budget;
+		if (event.outcome !== "completed") return;
 		if (sessionUsage(ctx.sessionManager.getEntries(), afterEntry).totalTokens < tokenBudget) return;
 		reporting = true;
 		sealRunInbox(runDir, generation);

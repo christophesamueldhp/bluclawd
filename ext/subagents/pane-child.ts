@@ -163,11 +163,7 @@ export default function paneChild(pi: ExtensionAPI): void {
 		}
 		return { action: "continue" };
 	});
-	const reportingBudget = registerTokenBudget(pi, () => ({
-		runDir,
-		generation: spec.generation,
-		tokenBudget: spec.tokenBudget,
-	}));
+	const reportingBudget = registerTokenBudget(pi, runDir, spec);
 
 	pi.on("message_end", (event) => work.messageEnded(event.message));
 	pi.on("tool_execution_end", (event) => work.toolEnded(event));
