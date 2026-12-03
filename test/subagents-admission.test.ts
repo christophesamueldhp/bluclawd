@@ -820,7 +820,7 @@ describe("Run admission of a run an earlier instance of its orchestrator's sessi
 		storeLaunch(runDir, spec);
 
 		const second = await setup({ sameSession: first });
-		expect(second.admission.recover(run, second.ctx)).toBe(true);
+		expect(second.admission.recover(run, second.ctx, "pi-orchestrator")).toBe(true);
 		expect(second.scheduler.getRun(run.runId)?.sessionEpoch).toBe(second.scope.current()?.sessionEpoch);
 		const context = second.scheduler.getContext(run.runId);
 		expect(context).toEqual({
@@ -838,7 +838,8 @@ describe("Run admission of a run an earlier instance of its orchestrator's sessi
 				projectTrusted: definition.projectTrusted,
 				sessionFile: spec.sessionFile,
 				parentPane: "pi-orchestrator",
-				recovered: { ...spec, pane: { session: "pi-run", parent: "pi-orchestrator" } },
+				currentPane: "pi-orchestrator",
+				recovered: spec,
 				recheck: expect.any(Function),
 			},
 		});

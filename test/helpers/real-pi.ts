@@ -2,23 +2,21 @@ import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, vi } from "vitest";
 import { type InstanceSummary, OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
 import { Tmux } from "../../daemon/tmux.ts";
 import { type FauxStep, fauxDir } from "../fixtures/real-pi/faux.ts";
-import { readinessMs } from "./heartbeats.ts";
-import { sigkillIfAlive } from "./leaderless-group.ts";
 import { installedPiHost } from "./pi-host.ts";
+import { createTestDir, endLeftovers, killAll, reapTestDirs } from "./test-processes.ts";
 import { unreportedToolErrors, waitFor, waitWhileProgressing, watchRealPi } from "./wait-for.ts";
 
 export type { FauxStep };
@@ -35,6 +33,23 @@ export const FAUX = fileURLToPath(new URL("../fixtures/real-pi/faux.ts", import.
 export const FAUX_ANTHROPIC = fileURLToPath(new URL("../fixtures/real-pi/faux-anthropic.ts", import.meta.url));
 export const DEFAULT_EXTENSIONS = ["agent-view", "subagents"];
 export const RUN_READER_FLAGS = ["+grep", "+find", "+ls"];
+
+export function fixturePiCli(dir: string, version: string): string {
+	mkdirSync(dir);
+	const bin = "cli.mjs";
+	writeFileSync(
+		join(dir, "package.json"),
+		JSON.stringify({
+			name: "@earendil-works/pi-coding-agent",
+			version,
+			bin: { pi: bin },
+		}),
+	);
+	const cli = join(dir, bin);
+	writeFileSync(cli, `import ${JSON.stringify(pathToFileURL(PI_CLI).href)};`);
+	symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
+	return cli;
+}
 
 export interface FauxMessage {
 	role: "system" | "user" | "assistant" | "toolResult";
@@ -53,63 +68,6 @@ export interface FauxRequest {
 	model: string;
 	reasoning?: string;
 	messages: FauxMessage[];
-}
-
-function killAll(pids: number[]): void {
-	for (const pid of pids) sigkillIfAlive(pid);
-}
-
-export const isZombie = (stat: string): boolean => stat.startsWith("Z");
-
-const psEnvWithoutBase = () => ({ PATH: process.env.PATH });
-const PS_LISTING_MAX_BYTES = 256 * 1024 * 1024;
-const RELIST_PAUSE_MS = 100;
-
-type Listed = { pid: number; group: number; named: boolean };
-
-function processes(base: string): Listed[] {
-	const listed = spawnSync("ps", ["axeww", "-o", "pid=,pgid=,stat=,command="], {
-		encoding: "utf8",
-		env: psEnvWithoutBase(),
-		maxBuffer: PS_LISTING_MAX_BYTES,
-	});
-	if (listed.status !== 0) throw new Error(`ps failed: ${listed.error ?? listed.stderr}`);
-	return listed.stdout.split("\n").flatMap((line) => {
-		const [pid, group, stat] = line.trim().split(/\s+/, 3);
-		if (!stat || isZombie(stat)) return [];
-		return [{ pid: Number(pid), group: Number(group), named: line.includes(basename(base)) }];
-	});
-}
-
-function dropEmptiedGroups(ours: Set<number>, listed: Listed[]): void {
-	for (const group of ours) if (!listed.some((entry) => entry.group === group)) ours.delete(group);
-}
-
-export async function endLeftovers(base: string, groups: number[] = []): Promise<void> {
-	const ours = new Set(groups);
-	const deadline = Date.now() + readinessMs;
-	for (;;) {
-		const listed = processes(base);
-		const byPid = new Map(listed.map((entry) => [entry.pid, entry]));
-		const testRunGroup = byPid.get(process.pid)?.group;
-		if (testRunGroup === undefined)
-			throw new Error(`ps did not list this process (${process.pid}): its group is unknown`);
-		dropEmptiedGroups(ours, listed);
-		const ledByUnnamedProcess = (group: number) => byPid.get(group)?.named === false;
-		for (const { group, named } of listed) {
-			if (!named || group <= 1 || group === testRunGroup) continue;
-			if (!ledByUnnamedProcess(group)) ours.add(group);
-		}
-		const left = listed.filter(({ pid, group, named }) => pid !== process.pid && (named || ours.has(group)));
-		if (left.length === 0) return;
-		const pids = left.map(({ pid }) => pid);
-		if (Date.now() > deadline) {
-			const survivors = spawnSync("ps", ["-o", "pid=,command=", "-p", pids.join(",")], { encoding: "utf8" });
-			throw new Error(`still running ${readinessMs}ms into the teardown of ${base}:\n${survivors.stdout}`);
-		}
-		killAll(pids);
-		await new Promise((resolve) => setTimeout(resolve, RELIST_PAUSE_MS));
-	}
 }
 
 function textOf(content: FauxMessage["content"]): string {
@@ -153,7 +111,7 @@ export interface RealPi {
 	script(session: string, steps: FauxStep[]): void;
 	requests(session: string): FauxRequest[];
 	waitForRequests(session: string, count: number): Promise<FauxRequest[]>;
-	start(args?: string[]): string;
+	start(args?: string[], cli?: string): string;
 	rows(): Promise<InstanceSummary[]>;
 	screens(): string;
 	attach(pane: string): void;
@@ -178,9 +136,16 @@ function killPanePisWithoutHandOff(tmux: Tmux): number[] {
 }
 
 export async function startRealPi(
-	options: { extensions?: string[]; runsInPanes?: boolean; defaultTools?: string[]; fauxAnthropic?: true } = {},
+	options: {
+		extensions?: string[];
+		runsInPanes?: boolean;
+		defaultTools?: string[];
+		fauxAnthropic?: true;
+		daemonPiRoot?: (base: string) => string;
+	} = {},
 ): Promise<RealPi> {
-	const base = mkdtempSync(join(tmpdir(), "bc-real-"));
+	await reapTestDirs();
+	const base = createTestDir("real");
 	const serverDir = join(base, "s");
 	const agentDir = join(base, "agent");
 	const cwd = join(base, "work");
@@ -193,6 +158,7 @@ export async function startRealPi(
 	vi.stubEnv("BLUCLAWD_DIAG", "1");
 	watchRealPi(agentDir);
 	stubDaemonBuildIdentity();
+	if (options.daemonPiRoot) vi.stubEnv("PI_PACKAGE_ROOT", options.daemonPiRoot(base));
 	const provider = options.fauxAnthropic ? "anthropic" : "faux";
 	const fixture = options.fauxAnthropic ? FAUX_ANTHROPIC : FAUX;
 	const extensions = (options.extensions ?? DEFAULT_EXTENSIONS).map((name) => join(root, "ext", name, "index.ts"));
@@ -275,11 +241,11 @@ export async function startRealPi(
 			}
 			return requests(session);
 		},
-		start: (args = []) =>
+		start: (args = [], cli = PI_CLI) =>
 			tmux.newSession({
 				cwd,
 				args: ["--model", `${provider}/faux-1`, ...args],
-				command: [process.execPath, PI_CLI],
+				command: [process.execPath, cli],
 			}),
 		rows: () => client.list(),
 		screens,

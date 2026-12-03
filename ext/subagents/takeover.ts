@@ -5,7 +5,7 @@ import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";
 import {
 	formatRunLabel,
 	isLegacyRun,
-	isResumableSubagentStatus,
+	isResumableSubagentRun,
 	isTerminalSubagentStatus,
 	type SubagentRunRecord,
 	type SubagentRunScheduler,
@@ -32,12 +32,12 @@ export interface TakeoverDeps {
 
 export type TakeoverContext = AdmissionContext & Pick<ExtensionContext, "hasUI" | "ui">;
 
-export function takeOverRuns(deps: TakeoverDeps, ctx: TakeoverContext): void {
+export function takeOverRuns(deps: TakeoverDeps, ctx: TakeoverContext, eligiblePane?: string): void {
 	const agentDir = deps.agentDir();
 	const sessionId = ctx.sessionManager.getSessionId();
 	const branchEntries = ctx.sessionManager.getBranch();
 	if (deps.pane) adoptLegacyPaneRuns(deps, agentDir, sessionId);
-	recoverRpcRuns(deps, ctx, agentDir, sessionId);
+	recoverRpcRuns(deps, ctx, agentDir, sessionId, eligiblePane);
 	const leftRunning = deps.pane ? [] : legacyRunsLeftRunning(deps, agentDir, sessionId);
 	if (leftRunning.length > 0 && ctx.hasUI) {
 		ctx.ui.notify(
@@ -67,11 +67,17 @@ function adoptLegacyPaneRuns(deps: TakeoverDeps, agentDir: string, sessionId: st
 	}
 }
 
-function recoverRpcRuns(deps: TakeoverDeps, ctx: TakeoverContext, agentDir: string, sessionId: string): void {
+function recoverRpcRuns(
+	deps: TakeoverDeps,
+	ctx: TakeoverContext,
+	agentDir: string,
+	sessionId: string,
+	eligiblePane: string | undefined,
+): void {
 	const { scheduler } = deps;
 	for (const run of listPersistedRunRecords(agentDir, sessionId)) {
 		if (isLegacyRun(run) || isTerminalSubagentStatus(run.status) || scheduler.getRun(run.runId)) continue;
-		if (!deps.admission.recover(run, ctx)) continue;
+		if (!deps.admission.recover(run, ctx, eligiblePane)) continue;
 		if (run.status === "stopping") {
 			scheduler.cancelRun(run.runId, run.stopSource ?? "user", run.stopReason ?? "Subagent run cancelled");
 		} else if (!deps.scope.onBranch(run.originEntryId)) {
@@ -114,7 +120,7 @@ function reopenResumable(
 ): void {
 	for (const runId of extractReferencedRunIdsFromBranch(branchEntries)) {
 		const run = deps.scheduler.getRun(runId) ?? readPersistedRunRecord(agentDir, sessionId, runId);
-		if (run && isResumableSubagentStatus(run.status)) deps.scheduler.reopen(run, reopened.sessionEpoch);
+		if (run && isResumableSubagentRun(run)) deps.scheduler.reopen(run, reopened.sessionEpoch);
 	}
 }
 

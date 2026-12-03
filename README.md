@@ -79,7 +79,8 @@ Prompt assistance defaults to **OpenCode Go / Claude Haiku 5.5**, independently 
 Use **`/prompt-assist`** to open the built-in Pi TUI picker, showing the current enabled state
 and model. Its first option turns assistance on or off; the remaining options select any available,
 authenticated Pi chat model, including custom providers. The toggle remains available without model credentials. **`/prompt-assist provider/model`** selects one directly (Tab completes IDs), and
-**`/prompt-assist default`** returns to Haiku 5.5. **`/prompt-assist off`** disables both prompt
+**`/prompt-assist default`** saves Haiku 5.5 even without OpenCode Go credentials. In that case,
+assistance is unavailable until you sign in with **`/login`**. **`/prompt-assist off`** disables both prompt
 suggestions and automatic session naming; **`/prompt-assist on`** enables them again. Disabling
 cancels pending assistance requests and clears ghost text, without changing your draft or an
 existing session name. Model selection does not implicitly enable assistance. Both the enabled
@@ -89,21 +90,22 @@ when overridden) for future sessions and package updates. Changing it leaves the
 After a response has finished, including retries and queued work, assistance
 requests a dim next-prompt suggestion in the empty editor, without requiring you to type first.
 It also refreshes the suggestion when resuming or reloading a conversation. While typing,
-continuations are requested after a 700 ms pause. Provider latency still applies; background
-requests allow up to 30 seconds. Suggestions target **2–12 words**, with no extra character cutoff
-on the draft or returned suggestion. The request still has a 64-output-token budget; these token
-budgets and the bounded conversation excerpt are bluclawd cost controls, not documented bluclawd limits.
+continuations are requested after a 700 ms pause. Background requests allow up to 30 seconds.
+Suggestions target **2–12 words** and have a 64-output-token budget.
 **Right arrow (`→`)** or **Tab** accepts without sending;
 **Enter** submits the accepted text, and **Esc** dismisses. Without a visible suggestion, Right arrow
 keeps its normal cursor movement. Command and file
-completion takes priority. Only a short text-only conversation excerpt and the draft are sent
-to the selected provider; assistance does not read repository files or include tool output.
-The selected provider must be authenticated; unavailable models produce a warning, not a silent fallback.
+completion takes priority. Prompt assistance sends up to 1,500 characters of the draft and a
+short excerpt of recorded user input to the selected provider. It records the editor text
+before skill, template, and long-paste expansion. That record stays with the session and is
+excluded from the coding model's context. The excerpt skips messages without a typed record,
+including older messages. OpenCode receives the pi session ID in its `x-opencode-session`
+routing header. Unavailable models produce a warning.
 
-An unnamed session starts generating an English **2–5 word noun-phrase title** as soon as its
-first prompt is submitted, without waiting for the main response. The background request uses
-the first 1,500 characters of that prompt and a 32-output-token budget; it does not apply a
-separate 80-character cutoff to the returned title. The title appears on the editor's upper border while idle.
+In the TUI, an unnamed session starts generating an English **2–5 word noun-phrase title**
+when you submit its first typed prompt. The background request uses the first 1,500
+characters of the recorded text and a 32-output-token budget. The title appears on the
+editor's upper border while idle.
 An empty session has no topic to name yet. Rename it at any time with pi's
 **`/name Your title`**, or **Ctrl+R** in agent view. Automatic naming never replaces a manually
 assigned name, including one assigned while generation is still running.
@@ -190,16 +192,18 @@ bluclawd adds these names and behaviours on top of pi's own commands:
 | Command | What it does |
 |---|---|
 | `permissions.deny`, Alt+M | deny rules block matching tool calls; the footer shows pi's `defaultProjectTrust` (`⏵⏵ always` / `⏸ ask` / `✕ never`) and Alt+M cycles it; see [Permissions](#permissions) |
-| `/tasks` | background tasks dialog: shells (`run_in_background`, Ctrl+B on the model's running bash, or a foreground command past its `timeout`), monitors, subagents (`subagent` with `background: true`), pending wake-ups (`schedule_wakeup`, `x` cancels one), and the model's bash still running in the foreground once it has run 2s (marked `foreground`; `x` kills it; bluclawd does not list these); running tasks only; Enter shows a task's output tail, `x` stops it and tells the model without starting a turn, and updates wait while the dialog is open. The model's bash is bluclawd's. Its `timeout` is in seconds, as in pi, and is 2 minutes by default. A command still running at its timeout moves to the background instead of being killed, as it does on Ctrl+B after 2s or when you send a message, and the model reads a task's output file with `read`. The footer pill counts the running shells and monitors; ↓ from an empty prompt selects it and Enter opens the dialog. A shell writes its whole output to a file named in its start result and exit notification; `task_stop` stops shells, monitors, and background subagents (`sub_*`), and cancels wake-ups (`w*`). `schedule_wakeup` is for orchestrators only, not runs, and is off by default (see [Tools off by default](#tools-off-by-default)). It schedules a turn of the agent's own from `prompt` plus `delay` in seconds or `at` a local `HH:MM` (its next occurrence), due between 1 minute and 24 hours from now. When it is due, a notice carrying the prompt and due time starts the next turn, after the running one ends. Wake-ups are kept in the session log. They survive a reload and a reopen of the session (`/resume`, or pi started on its file), and one that fell due while the session was closed fires once, late, saying when it was due. Ending the session cancels them: a quit, `/new`, a `/resume` of another session, a fork (the fork gets none), tree navigation, or a stop of its row in agent view. An interactive pi that crashes, or is ended by a signal bluclawd did not send (a closed terminal, a `kill`, a logout), keeps them. The daemon, which scheduling one starts, holds a copy. When one falls due with that pi gone, the daemon reopens the session in agent view's tmux, where it fires, late if the daemon was down. A job notifies the model once when it exits, and once more if it goes quiet for 45s on what reads as an interactive prompt (`(y/n)`, `Press Enter`, …). The `monitor` tool is bluclawd's `Monitor` and is off by default (see [Tools off by default](#tools-off-by-default)). It turns each stdout line of a long-running command, or each frame of a WebSocket (`ws`), into an event that wakes the model. Its stderr goes to the output file. Every monitor expires after `timeout_ms`, 5 minutes by default and at most 30, with one notice so the model can re-arm it |
+| `/tasks` | background tasks dialog: shells (`run_in_background`, Ctrl+B on the model's running bash, or a foreground command past its `timeout`), monitors, subagents (`subagent` with `background: true`), pending wake-ups (`schedule_wakeup`, `x` cancels one), and the model's bash still running in the foreground once it has run 2s (marked `foreground`; `x` kills it; bluclawd does not list these); running tasks only; Enter shows a task's output tail, `x` stops it and tells the model without starting a turn, and updates wait while the dialog is open. The model's bash is bluclawd's. Its `timeout` is in seconds, as in pi, and is 2 minutes by default. A command still running at its timeout moves to the background instead of being killed, as it does on Ctrl+B after 2s or when you send a message, and the model reads a task's output file with `read`. The footer pill counts the running shells and monitors; ↓ from an empty prompt selects it and Enter opens the dialog. A shell writes its whole output to a file named in its start result and exit notification; `task_stop` stops shells, monitors, and background subagents (`sub_*`), and cancels wake-ups (`w*`). `schedule_wakeup` is for orchestrators only, not runs, and is off by default (see [Tools off by default](#tools-off-by-default)). It schedules a turn of the agent's own from `prompt` plus `delay` in seconds or `at` a local `HH:MM` (its next occurrence), due between 1 minute and 24 hours from now. When it is due, a notice carrying the prompt and due time starts the next turn, after the running one ends. Wake-ups are kept in the session log. They survive a reload and a reopen of the session (`/resume`, or pi started on its file), and one that fell due while the session was closed fires once, late, saying when it was due. Ending the session cancels them: a quit, `/new`, a `/resume` of another session, a fork (the fork gets none), navigation with `/tree`, or a stop of its row in agent view. Restoring the conversation with `/rewind` keeps pending wake-ups. An interactive pi that crashes, or is ended by a signal bluclawd did not send (a closed terminal, a `kill`, a logout), keeps them. The daemon, which scheduling one starts, holds a copy. When one falls due with that pi gone, the daemon reopens the session in agent view's tmux, where it fires, late if the daemon was down. A job notifies the model once when it exits, and once more if it goes quiet for 45s on what reads as an interactive prompt (`(y/n)`, `Press Enter`, …). The `monitor` tool is bluclawd's `Monitor` and is off by default (see [Tools off by default](#tools-off-by-default)). It turns each stdout line of a long-running command, or each frame of a WebSocket (`ws`), into an event that wakes the model. Its stderr goes to the output file. Every monitor expires after `timeout_ms`, 5 minutes by default and at most 30, with one notice so the model can re-arm it |
 | `subagent` tool | Model-only delegation to one run, a `tasks` batch, or a `chain` of steps. A run starts fresh with a role or forks its orchestrator's conversation. Each run uses eligible tools from its orchestrator and follows its sandbox at Admission. Runs can delegate up to `subagents.maxDepth` (3 by default). `subagents.maxActive` limits how many runs work at once across the machine (20 by default). See [Subagents](#subagents). |
-| `/rewind` (or Esc twice on an empty prompt, when pi's `doubleEscapeAction` is `"none"`) | bluclawd's rewind, with a file checkpoint per message you send. It lists your prompts newest first with what each changed (`a.ts +3 -1`, `No code changes`, `⚠ No code restore`), then Restore code and conversation / Restore conversation (the prompt returns to the editor) / Restore code / Never mind, with no further confirmation. The current files are checkpointed first and listed as `(before rewind)`, so `/rewind` undoes it. New files the agent created since the point (`write`, `bash`) are removed and your own are kept; unlike bluclawd it also restores files changed through bash or by hand. Checkpoints are git commits kept under `refs/bluclawd/checkpoints/<session>/`. Each session keeps its newest 50, and another session's refs are pruned after 30 days. Esc twice is pi's own key. With `doubleEscapeAction` unset or `"tree"` it opens pi's `/tree`, with `"fork"` pi's `/fork`; only `"none"`, which leaves pi nothing to run, gives it to `/rewind`. `/rewind` as a command works whatever the setting |
-| `←` on an empty prompt (or `/agent-view`) | agent view: background sessions in Needs input (blocked on a prompt) / Working (a turn running) / Idle (nothing running) bands (empty ones hidden; ctrl+s groups them by directory, this one first, and is remembered), one line each: `✻`/spinner/`∙` and name, what it is doing (a working session's current tool; an idle one with a wake-up pending, when the earliest is due: `wakes 14:05`), age. Type a task and press enter to start a background session (ctrl+enter starts it and switches to it), shift+enter / alt+enter / ctrl+j adds a line, pi's external-editor key (ctrl+g by default; `app.editor.external` in its `keybindings.json`) writes it in the editor pi opens (its `externalEditor` setting, else `$VISUAL` or `$EDITOR`), ctrl+v attaches a clipboard image to the new-session composer, an unknown `/command` is sent as the task, `!<command>` runs it in your shell as a row of its own (its last output line while it runs, then done, `exit N — …` or stopped; enter shows its output, ctrl+x stops it then removes the row, and it is never run again), space peeks and replies (the reply is the session's next prompt, `/stop` stops it; a reply draft is kept per session), enter/→ switches this terminal to any session at once, including Working and Needs input (see [Session switching](#session-switching)), ↑↓ wrap, alt/ctrl+↑↓ jump between bands, alt+1-9 opens the Nth session in the focused one's directory, ctrl+x stops then deletes (this terminal's own session too, and the terminal then moves to agent view; an orchestrator's runs go with it), the user's open runs fold into a `▸ N subagents` line under the session row. Enter shows and hides the tree, with runs indented under their orchestrators, ctrl+t pins, ctrl+r renames, shift+↑↓ reorders the Pinned band and directory view (Needs input, Working and Idle always list most recent first), `s:<state>` / `n:<name>` filter (ctrl+f turns the text into a name search), `/resume` brings a past session back and opens it, `/model <name>` (or `default`) sets the model for new ones, `/cd <dir>` sets the directory they start in (relative to the current one; bare `/cd` goes back), tab completes the model or directory (several matches are listed, and ↑↓ and tab or enter pick one), typing `/` lists these commands (↑↓ to pick, tab or enter completes one that takes an argument, enter runs the rest), the hint line starts with the mode new ones start in (`⏵⏵ always` or `✕ never`; nothing at pi's default, `ask`), `?` shows the shortcuts, esc returns to your session, and ctrl+c twice (or `exit`, `/exit`) leaves tmux with the sessions still running, except the one `pi` started in this terminal, which ends with it while idle. The footer shows `← for agents` / `← N agents` / `← N done`, and `Press ← again to open agents` after the first press. Every session is a pi of its own in tmux, so it keeps running after its terminal leaves or closes; a local daemon (`daemon/`, a Unix socket in `~/.pi/server`) only lists them. Agent view detects both changed daemon code and a changed Pi installation, and restarts an obsolete daemon. A session that was idle when its pi quit is kept as a row with no process, and it resumes when opened or replied to; every row stays until ctrl+x deletes it |
+| `/rewind` (or Esc twice on an empty prompt, when pi's `doubleEscapeAction` is `"none"`) | bluclawd's rewind, with a file checkpoint per message you send. It lists your prompts newest first with what each changed (`a.ts +3 -1`, `No code changes`, `⚠ No code restore`), then Restore code and conversation / Restore conversation (the prompt returns to the editor) / Restore code / Never mind. If code restore would delete files, it lists their paths and asks for confirmation. Restore changes only the working tree and keeps the staged index. If the current files cannot be checkpointed, Restore anyway restores checkpointed files without deleting later additions or saving an undo checkpoint. The current files are checkpointed first and listed as `(before rewind)`, so `/rewind` undoes it. New files the agent created since the point (`write`, `bash`) are removed and your own are kept; unlike bluclawd it also restores files changed through bash or by hand. Checkpoints are git commits kept under `refs/bluclawd/checkpoints/<session>/`. Each session keeps its newest 50 checkpoint refs across conversation branches. Another session's refs are pruned after 30 days. A message waits for any active capture before taking its checkpoint. If capture fails in a Git repository, bluclawd warns which prompt has no code restore. Esc twice is pi's own key. With `doubleEscapeAction` unset or `"tree"` it opens pi's `/tree`, with `"fork"` pi's `/fork`; only `"none"`, which leaves pi nothing to run, gives it to `/rewind`. `/rewind` as a command works whatever the setting |
+| `←` on an empty prompt (or `/agent-view`) | agent view: background sessions in Needs input (blocked on a prompt) / Working (a turn running) / Idle (nothing running) bands (empty ones hidden; ctrl+s groups them by directory, this one first, and is remembered), one line each: `✻`/spinner/`∙` and name, what it is doing (a working session's current tool; an idle one with a wake-up pending, when the earliest is due: `wakes 14:05`), age. Type a task and press enter to start a background session (ctrl+enter starts it and switches to it), shift+enter / alt+enter / ctrl+j adds a line, pi's external-editor key (ctrl+g by default; `app.editor.external` in its `keybindings.json`) writes it in the editor pi opens (its `externalEditor` setting, else `$VISUAL` or `$EDITOR`), ctrl+v attaches a clipboard image to the new-session composer, an unknown `/command` is sent as the task, `!<command>` runs it in your shell as a row of its own (its last output line while it runs, then done, `exit N — …` or stopped; enter shows its output, ctrl+x stops it then removes the row, and it is never run again), space peeks and replies (the reply is the session's next prompt, `/stop` stops it; a reply draft is kept per session), enter/→ switches this terminal to any session at once, including Working and Needs input (see [Session switching](#session-switching)), ↑↓ wrap, alt/ctrl+↑↓ jump between bands, alt+1-9 opens the Nth session in the focused one's directory, ctrl+x stops then deletes (this terminal's own session too, and the terminal then moves to agent view; an orchestrator's runs go with it), the user's open runs fold into a `▸ N subagents` line under the session row. Enter shows and hides the tree, with runs indented under their orchestrators, ctrl+t pins, ctrl+r renames, shift+↑↓ reorders the Pinned band and directory view (Needs input, Working and Idle always list most recent first), `s:<state>` / `n:<name>` filter (ctrl+f turns the text into a name search), `/resume` brings a past session back and opens it, `/model <name>` (or `default`) sets the model for new ones, `/cd <dir>` sets the directory they start in (relative to the current one; bare `/cd` goes back), tab completes the model or directory (several matches are listed, and ↑↓ and tab or enter pick one), typing `/` lists these commands (↑↓ to pick, tab or enter completes one that takes an argument, enter runs the rest), the hint line starts with the mode new ones start in (`⏵⏵ always` or `✕ never`; nothing at pi's default, `ask`), `?` shows the shortcuts, esc returns to your session, and ctrl+c twice (or `exit`, `/exit`) leaves tmux with the sessions still running, except the one `pi` started in this terminal, which ends with it while idle. The footer shows `← for agents` / `← N agents` / `← N done`, and `Press ← again to open agents` after the first press. Every session is a pi of its own in tmux, so it keeps running after its terminal leaves or closes; a local daemon (`daemon/`, a Unix socket in `~/.pi/server`) only lists them. Agent view restarts the daemon if the newest file modification time under its `daemon/` directory is later than the running build's. If the times match, a higher pi version triggers a restart. Switching to an older Git branch can update file times, so the checkout can count as a newer build. A session that was idle when its pi quit is kept as a row with no process, and it resumes when opened or replied to; every row stays until ctrl+x deletes it |
 | `/remote-control` | bluclawd's Remote Control, for every agent-view session. A phone app, a PWA the daemon serves, lists them in agent view's bands, shows a session's conversation and its reply as it streams, sends it a prompt, stops its turn, starts sessions, switches the model, and notifies you; a message once sent is never edited from the phone, only stopped. `/remote-control` turns it on and shows a QR code that pairs your phone; once on, it offers a menu: pair a new phone, the paired phones (remove one or all), start at login (macOS), turn off. See [Remote control](#remote-control) |
 | `/prompt-assist [on\|off\|provider/model\|default]` | enable or disable prompt suggestions and automatic session naming, or choose and save their Pi model without changing the coding model |
 | `/status`, `/context` | `/status`: model, auth, project trust; `/context`: context window usage (session file, messages, tokens and cost stay in pi's `/session`) |
 | `/theme` | bluclawd's theme picker: Auto (match terminal), Dark / Light mode, their colorblind-friendly and ANSI-only variants (bluclawd's six palettes, with the bluclawd mascot cyan as accent), then every other pi theme; the focused theme previews live over a `demo.js` diff, Enter saves it, Esc restores the saved one. `/theme <name>` sets one directly |
-| `exit`, `/exit`, `quit`, `:q`, `:wq` alone at the prompt | works as bluclawd's `/exit`, ending a normal session and detaching from a background one (see [Session switching](#session-switching)) |
+| `exit`, `/exit`, `quit`, `:q`, `:q!`, `:wq`, `:wq!` alone at the prompt | case-insensitive in every interactive session. They quit pi outside tmux. In tmux they end a normal session or detach from a background session (see [Session switching](#session-switching)) |
 | `/help` | all of the above, grouped |
+
+Ctrl+B moves only the current session's foreground shells to the background.
 
 bluclawd draws no footer of its own. Its footer items go through pi's `setStatus`, keyed so they
 sort in this order: `⏵⏵ always (alt+m to cycle)`, then the background-task pill,
@@ -217,11 +221,16 @@ The welcome header is bluclawd's, with the mascot beside name, model and cwd. In
 fullscreen renderer the mascot plays an entrance animation each time pi is launched,
 picked at random from bluclawd's four (skip, jump, look, spin) and bluclawd's own
 hand wave; `"prefersReducedMotion": true` in settings turns it off.
+The mascot keeps all four legs visible throughout, including when it crouches or skips.
+In look and spin, it turns to show its shaded far side.
 
 For a quieter start, set `"quietStartup": "header"` in `~/.pi/agent/settings.json`. It hides
 pi's startup details (the `Model scope` line and the `[Context]`, `[Skills]` and `[Extensions]`
 blocks) and keeps bluclawd's welcome header; `true` would hide the header too. bluclawd does not
 change your settings itself.
+
+Wake-up scheduling, subagent Resume and Integration, and collaborator messages show a one-line
+result summary in the transcript. Ctrl+O toggles the full results with pi's default keybindings.
 
 ### Tools off by default
 
@@ -239,6 +248,10 @@ cache holds.
 - Memory needs both the `memory` tool and `/memory` on. The Memory index and the guidance on keeping
   Memories reach the model only then. Without the tool, `/memory` still lists and deletes Memories,
   and says the tool is off.
+  Project Memory directories live in `bluclawd/memory/projects` under the pi agent directory.
+  Each name uses the Project path with slashes replaced by hyphens, then a hyphen and the first
+  eight hexadecimal digits of its SHA-256 hash. On first use, Bluclawd moves the old directory
+  or symlink to the new path if that path is free. A symlink still points to the same directory.
 - The first session that finds a pending wake-up without `schedule_wakeup`, or the Project's Memories
   without `memory` (and `/memory` on), tells you once, with the setting that turns the tool on; the
   model is not told.
@@ -247,6 +260,9 @@ When pi or the daemon reads wake-ups from a session log, bluclawd skips and logs
 invalid wake-up IDs. The daemon writes these warnings to `~/.pi/server/wakeups.log` by default.
 If you set `PI_SERVER_DIR`, the log is at `$PI_SERVER_DIR/wakeups.log`. Otherwise, if you set
 `PI_CONFIG_DIR`, the log is at `$PI_CONFIG_DIR/server/wakeups.log`.
+
+After three failed attempts to reopen a session, the daemon logs the session file and the reason
+in `wakeups.log`. It keeps the pending wake-ups so they can fire when the session next opens.
 
 
 ## Updating
@@ -276,6 +292,10 @@ scripts/rerun-failed.sh [report.json]              # rerun failures from a Vites
 scripts/check-at.sh <commit> [vitest args...]     # check a commit in a detached worktree
 node --experimental-strip-types scripts/probe-extensions.ts   # what each extension registers
 ```
+
+Real-pi tests and delegation eval trials record their owner in their temporary directory. Before starting
+pi, either one stops the private daemons and tmux servers left by dead test processes, then removes
+their directories.
 
 To see how long each extension's handlers take, start pi with `BLUCLAWD_TIMING=1`. Every handler call,
 and each agent-view pane `heartbeat` that a timer runs, is appended to
@@ -312,14 +332,26 @@ one. Ctrl+c twice, `exit` or `/exit` leave tmux while it keeps running, even wit
 closed, and so does a single ctrl+d; running `pi` again starts a new session and lists them all.
 Ctrl+c while a turn runs stops the turn, and `/quit` ends any session. Ending a session kills a
 turn in progress with its pi, and the session stays listed as a stopped row. In agent view,
-ctrl+c twice or `exit` leave tmux, and ctrl+x on a running session ends its pi and keeps its row as
+ctrl+c twice or `exit` leave tmux. If the current session is idle and started in the terminal, it ends.
+Ctrl+x on a running session ends its pi and keeps its row as
 stopped, and a second press deletes the row; on this terminal's own session the first press stops
 its turn and the second moves the terminal to agent view with no session of its own once the session you came from is deleted. The list can be empty, and esc quits from
 there. A session nothing has been asked in yet ends when its terminal leaves it. A peek reply is
 the session's next prompt. tmux runs with no prefix key and no status line, passing keys through as CSI u.
 
-Without tmux, agent view is off. Pi says so once at startup and again on ←, and the rest of
-bluclawd works as usual.
+`/new` keeps the previous saved session as a stopped row and gives the new session its own row.
+Open the old row with enter or → to resume it.
+
+Press ctrl+x twice on a band header to delete its sessions. This skips the viewing session and
+sessions still starting. For each session you delete, the daemon asks its pane, RPC, and nested
+runs to stop. After five seconds it kills any remaining run hosts, then ends the session's pi.
+
+If a pane stops sending heartbeats, agent view keeps its row while the pane still exists.
+Opening that row switches to the pane, even after the daemon restarts. A deleted row stays
+hidden after a restart, including when its old pane sends a late heartbeat.
+
+With tmux missing or older than 3.3, pi stays in the terminal and warns at startup. Press ← on an
+empty prompt or run `/agent-view` to see the warning again. The warning names an older installed version.
 
 An empty foreground prompt opens agent view with one ←. Just after editing text or navigating
 history, it asks for a second press so you do not leave the conversation by accident.
@@ -466,10 +498,14 @@ by default, and a limit of 1 allows only the user's session to delegate. At the 
 `subagent` or `subagent_integrate` tool. Admission refuses launches past the limit. An invalid value
 warns and uses 3. Project settings cannot change the limit.
 
-When the user's session is in agent view's tmux and `subagents.panes` is on, every new run in its tree
-is a pane run. You can open, watch, and type in a pane run. Otherwise, new runs use pi's RPC. Each
-launch and Resume checks the user's session again. Agent view's runs fold lists open runs under the
-user's session, with each nested run indented under its orchestrator. See [ADR-0013](docs/adr/0013-runs-run-in-panes-again.md).
+Pane runs are enabled by default when the user's pi session is interactive and in agent view's tmux.
+You can open, watch, and type in a pane run. A user's session in print, JSON, or RPC mode launches RPC
+runs throughout its tree. To turn pane runs off, set `subagents.panes` to `false` in the global pi
+`settings.json`. Bluclawd ignores the project
+setting and warns once. Launch, Resume, and recovery of an unstarted generation use the current
+settings and pane. A generation that already started keeps its host. Agent view's runs fold lists
+open runs under the user's session, with each nested run indented under its orchestrator.
+See [ADR-0013](docs/adr/0013-runs-run-in-panes-again.md).
 
 The model calls `subagent` in one of three forms.
 
@@ -481,17 +517,24 @@ The model calls `subagent` in one of three forms.
   (at most 16 KiB) comes once all have finished; a manifest lists every member's status, Report and
   transcript as they settle. A member may be a fork. A member that fails leaves its siblings working.
 - `{ "chain": [{ "agent": "general-purpose", "name": "w", "task": "…" }, { "agent": "reviewer", "task": "…" }, { "resume": "w", "task": "…" }] }`:
-  steps one after another, each given the previous step's Report; when a step edits, all of them work in
-  one worktree, one at a time. A failed, stopped or blocked step halts the chain; a review that finds
-  defects has completed. Each step names a role or resumes an earlier step.
+  steps one after another. Each step receives the previous step's Report. The orchestrator can find
+  transcript paths in the chain manifest. When a step edits, all steps work in one worktree, one at a
+  time. A failed, stopped or blocked step halts the chain. A review that finds defects has completed.
+  Each step names a role or resumes an earlier step.
 
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
-conversation of the session or run that launched it. On Anthropic, matching pi versions use a full
-fork so the first request can reuse the orchestrator's prompt cache. Pi announces the new working
-directory for an isolated run. Other providers, including OpenAI Codex, and mismatched pi versions
-use a stripped fork. It knows less. It receives recent user messages and final replies, up to
-20,000 estimated tokens, with tool calls, tool results, and thinking left out. A forked run can
+conversation of the session or run that launched it. On Anthropic, a full fork lets the first
+request reuse the orchestrator's prompt cache. Pi announces the new working directory for an
+isolated run. Other providers, including OpenAI Codex, and mismatched pi versions use a stripped
+fork with recent user messages and final replies, up to 20,000 estimated tokens. A forked run can
 launch roles within the depth limit.
+
+Pane and RPC runs use the pi installation of the user's session at the root of their tree. New runs
+and Resumes read the version on disk, so an upgrade at the same path takes effect without restarting
+the session. Recovery uses the installation saved for that generation. If the installation is gone,
+recovery reports `pi <version> is gone`. If an older generation has no recorded installation, recovery
+reports that. Either failure leaves the run resumable. The Resume instruction starts the conversation
+if the earlier generation never reached pi.
 
 A foreground call waits for the Report, and Esc cancels the run; `"background": true` returns at once,
 and the Report arrives as a notice that wakes the orchestrator. Progress a run sends wakes nobody; its
@@ -569,6 +612,7 @@ The orchestrator uses these tools for its own runs.
 - `subagent_message({ to, content })`: information for a working run, which it gets at its next safe
   point. It continues no finished run.
 - `subagent_stop`: cancels a run, a batch or chain by its ID, or `"all"`, queued or working.
+  When `"all"` stops chains between steps and no runs are open, the reply lists those chain IDs.
   It also stops their nested runs, so `"all"` in the user's session stops the whole tree. It keeps
   their sessions, Reports, and worktrees and tells you if process cleanup is uncertain.
 - `subagent_resume({ agent, task, model?, thinkingLevel? })`: continues a finished or stopped run in

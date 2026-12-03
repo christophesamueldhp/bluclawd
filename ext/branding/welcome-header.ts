@@ -4,6 +4,7 @@ import {
 	FRAME_MS,
 	type Glyphs,
 	type MascotFrame,
+	mascotRows,
 	mascotWidth,
 	REST,
 	renderMascot,
@@ -158,8 +159,9 @@ export class WelcomeHeader implements Component {
 		const cells = mascotWidth(this.glyphs);
 		const mascot = renderMascot(this.player.frame, this.glyphs, this.dim);
 		const text = welcomeLines(this.getInfo(), width, cells);
-		const rows = Math.max(mascot.length, text.length);
-		const mascotTop = Math.round((rows - mascot.length) / 2);
+		const height = this.player.playing ? mascotRows(this.glyphs) : mascot.length;
+		const rows = Math.max(height, text.length);
+		const mascotTop = Math.round((rows - height) / 2);
 		const textTop = Math.round((rows - text.length) / 2);
 		const lines: string[] = [];
 		for (let i = 0; i < rows; i++) {

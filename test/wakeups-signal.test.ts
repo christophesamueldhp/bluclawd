@@ -252,6 +252,29 @@ describe.skipIf(!hasTmux)("the daemon's hold on a session's wake-ups", () => {
 		expect(real.requests("main")).toHaveLength(3);
 	});
 
+	it("fires an overdue wake-up once when the user opens a session after automatic reopens stop", async () => {
+		const real = await startRealPi({
+			extensions: [...DEFAULT_EXTENSIONS, "background-bash"],
+			defaultTools: ["+schedule_wakeup"],
+		});
+		pi = real;
+		const { sessionFile } = await crashed(real);
+		await real.client.shutdownDaemon();
+		overdue(sessionFile);
+		writeFileSync(heldFile(), JSON.stringify(held().map((record) => ({ ...record, reopen: { kind: "stopped" } }))));
+
+		await real.client.ensureDaemon();
+		await nothingWithin(1000);
+		expect(real.requests("main")).toHaveLength(2);
+		await real.client.start({ cwd: real.cwd, sessionFile });
+		real.start(["--session", sessionFile]);
+		const requests = await real.waitForRequests("main", 3);
+		expect(conversation(requests[2]).at(-1)?.text).toContain("is late: it was due at");
+		await nothingWithin(3000);
+		expect(real.requests("main")).toHaveLength(3);
+		await waitFor(() => expect(held()).toEqual([]));
+	});
+
 	it("reopens the session of a pi a signal ended once its wake-up falls due, and the turn starts there", async () => {
 		const real = await startRealPi({
 			extensions: [...DEFAULT_EXTENSIONS, "background-bash"],

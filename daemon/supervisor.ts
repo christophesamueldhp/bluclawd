@@ -9,18 +9,23 @@ import {
 	type ResumeSpec,
 } from "./ipc/protocol.ts";
 import { PromptDelivery } from "./remote/delivery.ts";
-import { readSessionTail } from "./session-state.ts";
+import type { RunQueue } from "./run-queue.ts";
+import { readSessionId, readSessionTail } from "./session-state.ts";
 import {
+	type DeletedRow,
 	getInstance,
 	loadDeleted,
 	loadInstances,
+	loadSilent,
 	removeInstance,
 	saveDeleted,
 	saveInstances,
+	saveSilent,
 	upsertInstance,
 } from "./storage.ts";
 import { endPane } from "./tmux.ts";
 import type { InstanceRecord } from "./types.ts";
+import type { WakeupKeeper } from "./wakeups.ts";
 
 function cloneInstance(record: InstanceRecord): InstanceRecord {
 	return { ...record };
@@ -76,7 +81,7 @@ export type StartClaim = { ok: true; id: string } | { ok: false; refused: "start
 
 interface Starting {
 	record: InstanceRecord;
-	until: number;
+	until: number | undefined;
 }
 
 export type WaitOutcome = "queued" | "none" | "superseded";
@@ -85,6 +90,7 @@ export interface TmuxProbe {
 	hasSession(name: string): boolean;
 	hasSessionAsync?(name: string): Promise<boolean>;
 	hangUpAsQuit(name: string): void;
+	killWithoutSave?(name: string): void;
 	shown?(name: string): boolean;
 }
 
@@ -99,7 +105,8 @@ export interface RegistryDeps {
 	now: () => number;
 	tmux: TmuxProbe;
 	dir: string;
-	wakeups?: { drop(sessionFile: string): void };
+	runQueue?: Pick<RunQueue, "stopSession">;
+	wakeups?: Pick<WakeupKeeper, "drop" | "hasLiveHolder">;
 }
 
 export class ServerSupervisor {
@@ -108,7 +115,7 @@ export class ServerSupervisor {
 	private readonly waits = new Map<string, (outcome: WaitOutcome) => void>();
 	private sending: Promise<unknown> = Promise.resolve();
 	readonly delivery: PromptDelivery;
-	private readonly droppedPaneOn = new Map<string, string>();
+	private readonly droppedPaneOn = new Map<string, Pick<DeletedRow, "paneId" | "pane">>();
 
 	constructor(deps: RegistryDeps) {
 		this.deps = deps;
@@ -117,11 +124,15 @@ export class ServerSupervisor {
 
 	registerExternal(record: InstanceRecord, activity: AgentActivity, now: number = this.deps.now()): void {
 		if (this.endIfDeleted(record)) return;
-		for (const [file, paneId] of this.droppedPaneOn) {
+		for (const [file, { paneId }] of this.droppedPaneOn) {
 			if (paneId === record.id || file === record.sessionFile) this.droppedPaneOn.delete(file);
 		}
-		if (record.sessionFile) this.forgetDeletedSession(record.sessionFile);
-		const found = this.paneRow(record.id);
+		if (record.sessionFile) this.releaseDeletedFile(record.sessionFile);
+		let found = this.paneRow(record.id);
+		if (found && found.pane.record.sessionFile !== record.sessionFile) {
+			this.paneEnded(found, "resume");
+			found = undefined;
+		}
 		const previous = found && this.isLive(found) ? found : undefined;
 		const silent = found && !previous ? found : undefined;
 		const back = silent && wokeFromSilence(silent, record) ? silent : undefined;
@@ -132,15 +143,14 @@ export class ServerSupervisor {
 		const started = this.takeStarting(record);
 		const claimed = previous ? undefined : started;
 		const last = previous ?? back;
-		const renewedBySlashNew = previous !== undefined && previous.pane.record.sessionFile !== record.sessionFile;
 		const carriedOver = last
 			? {
-					...(renewedBySlashNew ? {} : { createdAt: last.pane.record.createdAt }),
+					createdAt: last.pane.record.createdAt,
 					pinned: last.pane.record.pinned,
 					sortOrder: last.pane.record.sortOrder,
 				}
 			: stored && paneMeta(stored);
-		const label = renewedBySlashNew ? record.label : nameOf(previous?.pane.record ?? stored, record.label);
+		const label = nameOf(previous?.pane.record ?? stored, record.label);
 		const pane: Pane = {
 			record: cloneInstance({ ...record, ...carriedOver, label, paneLabel: record.label }),
 			activity,
@@ -150,17 +160,20 @@ export class ServerSupervisor {
 			lastStoredJson: previous?.pane.lastStoredJson,
 		};
 		const rowId = previous?.id ?? back?.id ?? stored?.id ?? claimed?.id ?? this.rowIdFor(record.id);
+		let supersededSilent = false;
 		if (previous) previous.row.pane = pane;
 		else {
 			const row = this.entry(rowId);
-			if (row.pane && row.pane !== back?.pane) row.supersededSilentPanes.push(row.pane);
+			if (row.pane && row.pane !== back?.pane) {
+				row.supersededSilentPanes.push(row.pane);
+				supersededSilent = true;
+			}
 			row.pane = pane;
 			row.start = undefined;
 			this.enterLast(rowId, row, "live");
 		}
-		if (renewedBySlashNew && !(record.sessionFile && existsSync(record.sessionFile)))
-			removeInstance(this.deps.dir, rowId);
 		this.persistRow(rowId, pane);
+		if (back || supersededSilent) this.persistSilent();
 		this.closeOrphanedRun(rowId, record, activity);
 	}
 
@@ -175,33 +188,41 @@ export class ServerSupervisor {
 
 	private endIfDeleted({ id, pane, sessionFile }: InstanceRecord): boolean {
 		const deleted = loadDeleted(this.deps.dir);
-		if (!deleted.some((row) => row.paneId === id)) return false;
-		if (sessionFile && !deleted.some((row) => row.sessionFile === sessionFile)) this.recordDeleted(id, sessionFile);
+		const mark = deleted.find((row) => row.paneId === id);
+		if (!mark) return false;
+		if (
+			sessionFile &&
+			!deleted.some((row) => row.sessionFile === sessionFile) &&
+			!loadInstances(this.deps.dir).some((row) => row.sessionFile === sessionFile)
+		) {
+			this.recordDeleted({ rowId: mark.rowId, paneId: id, pane, sessionFile });
+		}
 		if (pane) endPane(this.deps.tmux, pane);
 		return true;
 	}
 
-	private recordDeleted(paneId: string | undefined, sessionFile: string | undefined): void {
-		if (!paneId && !sessionFile) return;
-		const row = { paneId, sessionFile, ...(paneId ? {} : { goneAt: this.deps.now() }) };
-		saveDeleted(this.deps.dir, [...loadDeleted(this.deps.dir), row]);
+	private recordDeleted(...rows: DeletedRow[]): void {
+		const marks = rows
+			.filter(({ paneId, sessionFile }) => paneId || sessionFile)
+			.map((row) => (row.paneId ? row : { ...row, goneAt: this.deps.now() }));
+		if (marks.length) saveDeleted(this.deps.dir, [...loadDeleted(this.deps.dir), ...marks]);
 	}
 
-	private forgetDeletedSession(file: string): boolean {
+	private releaseDeletedFile(file: string): void {
 		const deleted = loadDeleted(this.deps.dir);
-		if (!deleted.some((row) => row.sessionFile === file)) return false;
-		const kept = deleted.flatMap(({ sessionFile, ...rest }) =>
-			sessionFile !== file ? [{ ...rest, sessionFile }] : rest.paneId ? [rest] : [],
+		if (!deleted.some((row) => row.sessionFile === file && !row.resumed)) return;
+		const kept = deleted.flatMap((row): DeletedRow[] =>
+			row.sessionFile !== file ? [row] : row.paneId ? [{ ...row, resumed: true }] : [],
 		);
 		saveDeleted(this.deps.dir, kept);
-		return true;
 	}
 
 	private expireDeleted(now: number, said?: ListProbe["said"]): void {
 		const deleted = loadDeleted(this.deps.dir);
 		let changed = false;
 		const kept = deleted.flatMap((row) => {
-			const goneAt = row.goneAt ?? (row.paneId && this.tmuxSays(row.paneId, said) === "gone" ? now : undefined);
+			const pane = row.pane ?? row.paneId;
+			const goneAt = row.goneAt ?? (pane && this.tmuxSays(pane, said) === "gone" ? now : undefined);
 			if (goneAt === undefined) return [row];
 			changed ||= goneAt !== row.goneAt || now - goneAt > START_MS;
 			return now - goneAt > START_MS ? [] : [{ ...row, goneAt }];
@@ -262,7 +283,11 @@ export class ServerSupervisor {
 	private expireStarts(now: number, said?: ListProbe["said"]): void {
 		for (const [id, row] of [...this.rows]) {
 			const { start } = row;
-			if (start && (now > start.until || (start.record.pane && this.tmuxSays(start.record.pane, said) === "gone"))) {
+			if (
+				start &&
+				((start.until !== undefined && now > start.until) ||
+					(start.record.pane && this.tmuxSays(start.record.pane, said) === "gone"))
+			) {
 				this.leaveStart(id, row);
 			}
 		}
@@ -278,7 +303,9 @@ export class ServerSupervisor {
 	claimStart(spec: ResumeSpec): StartClaim {
 		const now = this.deps.now();
 		const file = spec.sessionFile;
-		if (this.panesOn(file).some((at) => !this.lapsed(at, now))) return { ok: false, refused: "running" };
+		if (this.hasRunningPane(file, now) || this.deps.wakeups?.hasLiveHolder(file)) {
+			return { ok: false, refused: "running" };
+		}
 		this.expireStarts(now);
 		if ([...this.rows.values()].some((row) => row.start?.record.sessionFile === file)) {
 			return { ok: false, refused: "starting" };
@@ -295,8 +322,25 @@ export class ServerSupervisor {
 		return { ok: true, id };
 	}
 
+	private hasRunningPane(file: string, now: number): boolean {
+		const listed = this.panesOn(file).some((at) => {
+			if (this.isLive(at) && !this.lapsed(at, now)) return true;
+			const { pane } = at.pane.record;
+			return pane ? this.tmuxSays(pane) !== "gone" : !this.lapsed(at, now);
+		});
+		const dropped = this.droppedPaneOn.get(file)?.pane;
+		return listed || (dropped !== undefined && this.tmuxSays(dropped) !== "gone");
+	}
+
 	paneStarting(spec: NewPaneSpec): void {
 		this.listStarting({ id: spec.pane, cwd: spec.cwd, label: spec.label, pane: spec.pane });
+	}
+
+	startAttached(id: string, pane: string): void {
+		const start = this.rows.get(id)?.start;
+		if (!start) return;
+		start.record.pane = pane;
+		start.until = undefined;
 	}
 
 	private listStarting(fields: Omit<InstanceRecord, "status" | "createdAt"> & { createdAt?: string }): void {
@@ -346,7 +390,11 @@ export class ServerSupervisor {
 	}
 
 	rowIdOf(paneId: string): string {
-		return this.paneRow(paneId)?.id ?? paneId;
+		return this.registeredRowIdOf(paneId) ?? paneId;
+	}
+
+	registeredRowIdOf(paneId: string): string | undefined {
+		return this.paneRow(paneId)?.id;
 	}
 
 	unregisterExternal(id: string, reason?: EndReason): void {
@@ -370,6 +418,7 @@ export class ServerSupervisor {
 
 	private drop(at: PaneRow, reason?: EndReason): void {
 		const { id, row, pane } = at;
+		const wasSilent = !this.isLive(at);
 		const listed = row.pane === pane;
 		if (listed) {
 			row.pane = row.supersededSilentPanes.shift();
@@ -377,14 +426,28 @@ export class ServerSupervisor {
 			else row.state = row.start ? "starting" : "stored";
 		} else row.supersededSilentPanes.splice(row.supersededSilentPanes.indexOf(pane), 1);
 		this.tidy(id);
+		if (wasSilent) this.persistSilent();
 		this.settleWait(pane.record.id, "none");
 		this.delivery.ended(id, pane.record.id, reason, listed);
 	}
 
 	private silence({ id, row, pane }: PaneRow): void {
 		this.enterLast(id, row, "silent");
+		this.persistSilent();
 		this.settleWait(pane.record.id, "none");
 		this.delivery.silent(id);
+	}
+
+	private persistSilent(): void {
+		saveSilent(
+			this.deps.dir,
+			this.panes().flatMap((at) => {
+				const { id: paneId, pane, sessionFile, cwd, createdAt, parent } = at.pane.record;
+				return pane && !this.isLive(at)
+					? [{ rowId: at.id, paneId, pane, sessionFile, cwd, createdAt, parent }]
+					: [];
+			}),
+		);
 	}
 
 	async sendExternal(id: string, message: PaneMessage): Promise<boolean> {
@@ -465,8 +528,8 @@ export class ServerSupervisor {
 			if (answer === "gone") this.paneEnded(at);
 			else if (answer === "up") this.silence(at);
 			else {
-				const { id, sessionFile } = at.pane.record;
-				if (sessionFile) this.droppedPaneOn.set(sessionFile, id);
+				const { id: paneId, sessionFile } = at.pane.record;
+				if (sessionFile) this.droppedPaneOn.set(sessionFile, { paneId, pane });
 				this.drop(at);
 			}
 		}
@@ -494,10 +557,11 @@ export class ServerSupervisor {
 		const now = this.deps.now();
 		const names = new Set<string>();
 		for (const { start } of this.rows.values()) {
-			if (start?.record.pane && now <= start.until) names.add(start.record.pane);
+			if (start?.record.pane && (start.until === undefined || now <= start.until)) names.add(start.record.pane);
 		}
-		for (const { paneId, goneAt } of loadDeleted(this.deps.dir)) {
-			if (paneId && goneAt === undefined) names.add(paneId);
+		for (const { pane, paneId, goneAt } of loadDeleted(this.deps.dir)) {
+			const name = pane ?? paneId;
+			if (name && goneAt === undefined) names.add(name);
 		}
 		const registered = new Set<string>();
 		for (const at of this.panes()) {
@@ -545,18 +609,46 @@ export class ServerSupervisor {
 
 	recoverAfterRestart(): void {
 		const recoveredAt = new Date(this.deps.now()).toISOString();
-		const instances = loadInstances(this.deps.dir).map((instance) => {
-			if (instance.status !== "online" && instance.status !== "starting" && instance.status !== "stopping") {
-				return instance;
-			}
-			return {
-				...instance,
-				status: "stopped" as const,
-				outcome: instance.outcome ?? "stopped",
-				lastSeenAt: recoveredAt,
-			};
-		});
+		const deleted = loadDeleted(this.deps.dir);
+		const instances = loadInstances(this.deps.dir)
+			.filter(
+				(instance) =>
+					!deleted.some(
+						(row) => row.rowId === instance.id && row.sessionFile === instance.sessionFile && !row.resumed,
+					),
+			)
+			.map((instance) => {
+				if (instance.status !== "online" && instance.status !== "starting" && instance.status !== "stopping") {
+					return instance;
+				}
+				return {
+					...instance,
+					status: "stopped" as const,
+					outcome: instance.outcome ?? "stopped",
+					lastSeenAt: recoveredAt,
+				};
+			});
 		saveInstances(this.deps.dir, instances);
+		const stored = new Map(instances.map((instance) => [instance.id, instance]));
+		const silent = loadSilent(this.deps.dir);
+		const kept = silent.filter(
+			({ paneId, pane }) => !deleted.some((row) => row.paneId === paneId) && this.tmuxSays(pane) !== "gone",
+		);
+		for (const { rowId, paneId, ...mark } of kept) {
+			const saved = stored.get(rowId);
+			const fields = saved?.sessionFile === mark.sessionFile ? saved : undefined;
+			const pane: Pane = {
+				record: { ...fields, ...mark, id: paneId, status: "online", outcome: undefined },
+				activity: "idle",
+				lastSeenAt: this.deps.now(),
+				settled: 0,
+			};
+			const row = this.entry(rowId);
+			if (row.pane) row.supersededSilentPanes.push(pane);
+			else row.pane = pane;
+			row.state = "silent";
+		}
+		if (kept.length !== silent.length) saveSilent(this.deps.dir, kept);
 	}
 
 	listInstances(now: number = this.deps.now(), said?: ListProbe["said"]): InstanceRecord[] {
@@ -588,7 +680,8 @@ export class ServerSupervisor {
 		sessionId?: string;
 		parent?: string;
 	}): InstanceRecord | undefined {
-		if (this.forgetDeletedSession(options.sessionFile)) return undefined;
+		if (loadDeleted(this.deps.dir).some((row) => row.sessionFile === options.sessionFile && !row.resumed))
+			return undefined;
 		return this.stopRow(options, this.livePaneOn(options.sessionFile));
 	}
 
@@ -636,11 +729,38 @@ export class ServerSupervisor {
 		}
 	}
 
-	deleteInstance(instanceId: string): boolean {
+	async deleteInstance(instanceId: string): Promise<boolean> {
 		const at = this.addressed(instanceId);
-		const pane = at?.pane.record.pane;
-		if (!this.deleteRow(instanceId)) return false;
-		if (pane) this.deleteRuns(pane);
+		const record = at?.pane.record ?? this.getInstance(instanceId);
+		if (!record) return false;
+		const id = at?.id ?? instanceId;
+		const finish = () => {
+			const current = this.addressed(id)?.pane.record ?? this.getInstance(id);
+			if (
+				current &&
+				(current.sessionFile !== record.sessionFile ||
+					(record.sessionId && current.sessionId && current.sessionId !== record.sessionId))
+			) {
+				throw new Error("The row changed sessions while its runs were stopping.");
+			}
+			const panes = this.panes().filter((attached) => attached.id === id);
+			this.deleteRow(id, panes);
+			for (const {
+				pane: { record: attached },
+			} of panes) {
+				if (!attached.pane) continue;
+				this.deleteRuns(attached.pane);
+				this.deps.tmux.killWithoutSave?.(attached.pane);
+			}
+		};
+		const { runQueue } = this.deps;
+		const sessionId = record.sessionId ?? (record.sessionFile && readSessionId(record.sessionFile));
+		if (runQueue && sessionId) await runQueue.stopSession(sessionId, finish);
+		else {
+			if (runQueue && !record.pane)
+				throw new Error("Cannot stop the row's runs: it has no session ID or known pane.");
+			finish();
+		}
 		return true;
 	}
 
@@ -652,21 +772,27 @@ export class ServerSupervisor {
 			this.deleteRow(id);
 	}
 
-	private deleteRow(instanceId: string): boolean {
-		const at = this.addressed(instanceId);
+	private deleteRow(instanceId: string, panes = this.panes().filter(({ id }) => id === instanceId)): void {
+		const [at] = panes;
 		if (at) {
-			this.drop(at);
+			this.recordDeleted(
+				...panes.map((attached) => {
+					const { id: paneId, pane, sessionFile } = attached.pane.record;
+					return { rowId: at.id, paneId, pane, sessionFile };
+				}),
+			);
+			for (const attached of panes) this.drop(attached);
 			if (getInstance(this.deps.dir, at.id)) removeInstance(this.deps.dir, at.id);
-			this.recordDeleted(at.pane.record.id, at.pane.record.sessionFile);
 			if (at.pane.record.sessionFile) this.deps.wakeups?.drop(at.pane.record.sessionFile);
-			return true;
+			return;
 		}
 		const stored = getInstance(this.deps.dir, instanceId);
-		if (!stored) return false;
-		this.recordDeleted(stored.sessionFile && this.droppedPaneOn.get(stored.sessionFile), stored.sessionFile);
-		if (stored.sessionFile) this.deps.wakeups?.drop(stored.sessionFile);
+		if (!stored) return;
+		const { sessionFile } = stored;
+		const dropped = sessionFile ? this.droppedPaneOn.get(sessionFile) : undefined;
+		this.recordDeleted({ rowId: instanceId, sessionFile, ...dropped });
+		if (sessionFile) this.deps.wakeups?.drop(sessionFile);
 		removeInstance(this.deps.dir, instanceId);
-		return true;
 	}
 
 	renameInstance(instanceId: string, name: string): InstanceRecord | undefined {

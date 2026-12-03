@@ -174,4 +174,26 @@ describe("WelcomeHeader", () => {
 			for (const line of header("octant").render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 		}
 	});
+
+	it("keeps its height and the text in place through every crouch of an entrance", () => {
+		for (const glyphs of ["octant", "halfblock"] as const) {
+			for (const sequence of ["jump", "skip"] as const) {
+				const { clock, tick } = fakeClock();
+				const player = new MascotPlayer(sequence, () => {}, clock);
+				const playing = new WelcomeHeader(
+					glyphs,
+					player,
+					() => info,
+					(t) => t,
+				);
+				const shapes = new Set<string>();
+				do {
+					if (!player.playing) break;
+					const lines = playing.render(120).map(plain);
+					shapes.add(`${lines.length}:${lines.findIndex((line) => line.includes("bluclawd v"))}`);
+				} while (tick());
+				expect([...shapes], `${glyphs} ${sequence}`).toHaveLength(1);
+			}
+		}
+	});
 });

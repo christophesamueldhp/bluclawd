@@ -63,6 +63,7 @@ export interface SubagentRunRecord {
 	stopReason?: string;
 	stopSource?: SubagentStopSource;
 	errorMessage?: string;
+	startFailure?: "pi-gone";
 	processCleanupUncertain?: true;
 	usage: SessionUsage;
 	backgroundDeliveryAttempted: boolean;
@@ -72,7 +73,7 @@ export interface SubagentRunRecord {
 }
 
 export interface SubagentRunController {
-	markRunning(): void;
+	markRunning(kind?: LatestGenerationKind): void;
 	recordPane(pane: string): void;
 	updateActivity(activity: AgentActivity): void;
 	updateUsage(totals: SessionUsage): void;
@@ -96,6 +97,7 @@ export interface SubagentRunOutcome {
 	summaryText: string;
 	stopReason?: string;
 	errorMessage?: string;
+	startFailure?: SubagentRunRecord["startFailure"];
 	processCleanupUncertain?: true;
 	transcriptPath?: string;
 	reportPath?: string;
@@ -185,8 +187,11 @@ export function isLegacyRun(run: Pick<SubagentRunRecord, "backend">): boolean {
 
 const TERMINAL_STATES = new Set<SubagentLifecycleStatus>(["failed", "interrupted", "closed", "cancelled"]);
 
-export function isResumableSubagentStatus(status: SubagentLifecycleStatus): boolean {
-	return status === "closed" || status === "cancelled";
+export function isResumableSubagentRun({
+	status,
+	startFailure,
+}: Pick<SubagentRunRecord, "status" | "startFailure">): boolean {
+	return status === "closed" || status === "cancelled" || (status === "failed" && startFailure === "pi-gone");
 }
 
 export function isTerminalSubagentStatus(status: SubagentLifecycleStatus): status is SubagentTerminalStatus {
@@ -338,15 +343,15 @@ export class SubagentRunScheduler<C = unknown> {
 		stored?: Readonly<SubagentRunRecord>,
 		admitted?: Pick<SubagentRunRecord, "provider" | "modelId" | "thinkingLevel" | "kind"> & { cwd?: string },
 	): AdmitSubagentRunResult {
-		if (!this.runs.has(runId) && stored?.runId === runId && isResumableSubagentStatus(stored.status)) {
+		if (!this.runs.has(runId) && stored?.runId === runId && isResumableSubagentRun(stored)) {
 			this.adopt(stored);
 		}
 		const managed = this.runs.get(runId);
 		if (!managed) return { ok: false, error: "Subagent run is unknown." };
-		if (!isResumableSubagentStatus(managed.record.status)) {
+		if (!isResumableSubagentRun(managed.record)) {
 			return {
 				ok: false,
-				error: `Subagent run is ${managed.record.status}; only a closed or cancelled run can be resumed.`,
+				error: `Subagent run is ${managed.record.status} and cannot be resumed.`,
 			};
 		}
 		let resolveCompletion!: (rec: Readonly<SubagentRunRecord>) => void;
@@ -362,6 +367,7 @@ export class SubagentRunScheduler<C = unknown> {
 				stopReason: undefined,
 				stopSource: undefined,
 				errorMessage: undefined,
+				startFailure: undefined,
 				processCleanupUncertain: undefined,
 				summaryText: undefined,
 				lastProgressText: undefined,
@@ -455,8 +461,9 @@ export class SubagentRunScheduler<C = unknown> {
 		const inactive = () =>
 			managed.record.generation !== generation || isTerminalSubagentStatus(managed.record.status);
 		const controller: SubagentRunController = {
-			markRunning: () => {
+			markRunning: (kind) => {
 				if (inactive() || managed.record.status === "stopping") return;
+				if (kind) managed.record.kind = kind;
 				managed.record.status = "running";
 				this.emitChange(managed);
 			},
@@ -544,6 +551,7 @@ export class SubagentRunScheduler<C = unknown> {
 		if (outcome.errorMessage) {
 			managed.record.errorMessage = outcome.errorMessage;
 		}
+		if (outcome.startFailure) managed.record.startFailure = outcome.startFailure;
 		if (outcome.processCleanupUncertain) managed.record.processCleanupUncertain = true;
 
 		let finalized: SubagentRunRecord = { ...structuredClone(managed.record), status: finalStatus };

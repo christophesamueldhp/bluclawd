@@ -5,12 +5,17 @@ import { OrchestratorClient } from "../daemon/orchestrator-client.ts";
 import { agentTasks } from "../ext/_shared/agent-tasks.ts";
 import { STATUS_KEYS } from "../ext/_shared/status-keys.ts";
 import { type BackgroundExec, backgroundBashJobs } from "../ext/background-bash/background-bash.ts";
+import {
+	detachableExec,
+	FOREGROUND_TASK_AFTER_MS,
+	ShellDetachedError,
+} from "../ext/background-bash/foreground-shells.ts";
 import backgroundBash from "../ext/background-bash/index.ts";
 import paste from "../ext/paste/index.ts";
 import promptAssist from "../ext/prompt-assist/index.ts";
 import { ENDED_SHOWN_MS, SUBAGENT_NOTIFICATION_CUSTOM_TYPE } from "../ext/subagents/index.ts";
 import { readPersistedRunRecord } from "../ext/subagents/storage.ts";
-import { createSubagentTui, launch, type SubagentTui } from "./helpers/subagent-tui.ts";
+import { createSubagentTui, gate, launch, type SubagentTui } from "./helpers/subagent-tui.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 vi.mock("../ext/prompt-assist/prefs.ts", async (importOriginal) => ({
@@ -169,6 +174,37 @@ describe("↓ with background shells running", () => {
 	});
 });
 
+it("Ctrl+B detaches this session's foreground shell and leaves the run's shell attached", async () => {
+	const t = await createSubagentTui({ extensionsBefore: [backgroundBash] });
+	tui = t;
+	const own = gate();
+	const child = gate();
+	const ownResult = detachableExec(() => own.wait.then(() => ({ exitCode: 0 })), { owner: t.session.sessionId })(
+		"own shell",
+		t.cwd,
+		{ onData: () => {} },
+	).catch((error: unknown) => error);
+	const childResult = detachableExec(() => child.wait.then(() => ({ exitCode: 0 })), {
+		owner: "child",
+		agentId: "child",
+	})("run shell", t.cwd, {
+		onData: () => {},
+	}).catch((error: unknown) => error);
+	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + FOREGROUND_TASK_AFTER_MS);
+	try {
+		expect(t.widget("background-bash:hint")?.lines.join()).toContain("to run in background");
+		t.press("\x02");
+		expect(t.widget("background-bash:hint")?.lines).toEqual([]);
+	} finally {
+		clock.mockRestore();
+		own.open();
+		child.open();
+		await Promise.all([ownResult, childResult]);
+	}
+	expect(await ownResult).toBeInstanceOf(ShellDetachedError);
+	expect(await childResult).toEqual({ exitCode: 0 });
+});
+
 describe("a focused panel", () => {
 	it("moves between rows with ↑/↓, from main at the top to the last run, staying within them", async () => {
 		const t = await withOpenRuns(["scout", "mapper", "fixer"]);
@@ -270,7 +306,7 @@ describe("the prompt's editor wrappers with the panel present", () => {
 		t.script([launch(["scout"], { background: true })], (context) =>
 			fauxAssistantMessage(JSON.stringify(context.messages).includes("Predict the next") ? "Check the report" : ""),
 		);
-		await prompt(t);
+		t.press(..."Delegate.", "\r");
 		await waitFor(() => row(t, "scout"));
 		const shown = () => stripTerminalSequences(t.editor().render(100).join("\n"));
 		await waitFor(() => shown().includes("Check the report"));

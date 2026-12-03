@@ -58,7 +58,16 @@ export function remotePort(sm: SettingsManager): number {
 }
 
 export function runsInPanes(sm: SettingsManager): boolean {
-	return (mergedOneLevel(sm).subagents as { panes?: unknown } | undefined)?.panes !== false;
+	return subagentPaneSetting(sm.getGlobalSettings()) !== false;
+}
+
+export function hasProjectPaneSetting(sm: SettingsManager): boolean {
+	return subagentPaneSetting(sm.getProjectSettings()) !== undefined;
+}
+
+function subagentPaneSetting(settings: unknown): unknown {
+	const subagents = isPlainObject(settings) ? settings.subagents : undefined;
+	return isPlainObject(subagents) ? subagents.panes : undefined;
 }
 
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 3;

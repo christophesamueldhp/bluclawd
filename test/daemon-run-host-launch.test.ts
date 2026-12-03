@@ -1,15 +1,17 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { piPackageRoot } from "../daemon/orchestrator-client.ts";
 import type { RunHostLaunch } from "../daemon/run-queue.ts";
 import { storeLaunch } from "../ext/subagents/generation-state.ts";
 import type { RpcHostSpec } from "../ext/subagents/rpc-host.ts";
 import { subagentRunDir } from "../ext/subagents/storage.ts";
-import { hasTmux, type RealPi, startRealPi } from "./helpers/real-pi.ts";
+import { hasTmux, PI_CLI, type RealPi, startRealPi } from "./helpers/real-pi.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 const RUN_ID = "sub_00000000-0000-4000-8000-000000000000";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const installedPi = { root: piPackageRoot(PI_CLI) ?? "", version: "1.5.2" };
 
 describe.skipIf(!hasTmux)("the daemon's launch of a run's host", () => {
 	let pi: RealPi | undefined;
@@ -36,6 +38,7 @@ describe.skipIf(!hasTmux)("the daemon's launch of a run's host", () => {
 		chmodSync(helper, 0o755);
 		const host = {
 			runDir,
+			pi: installedPi,
 			env: { PATH: process.env.PATH ?? "" },
 			command: ["/bin/sh", "-c", `touch ${touched}`],
 			cwd: real.cwd,
@@ -64,6 +67,7 @@ describe.skipIf(!hasTmux)("the daemon's launch of a run's host", () => {
 		} as unknown as RpcHostSpec);
 		await real.client.launchRun(run, {
 			runDir,
+			pi: installedPi,
 			env: { PATH: process.env.PATH ?? "" },
 			...{ command: [process.execPath, join(import.meta.dirname, "../ext/subagents/rpc-host.ts"), runDir] },
 			cwd: runDir,
@@ -72,5 +76,24 @@ describe.skipIf(!hasTmux)("the daemon's launch of a run's host", () => {
 		await waitFor(() => expect(readFileSync(join(runDir, "rpc-host.error"), "utf8")).toMatch(/not a run's spec/));
 		await sleep(1000);
 		expect(existsSync(touched)).toBe(false);
+	});
+
+	it("refuses a non-pi directory and a pi installation named by a nested launch", async () => {
+		const real = await startRealPi();
+		pi = real;
+		const { run, runDir } = await grantedRun(real);
+		await expect(
+			real.client.launchRun(run, {
+				runDir,
+				env: {},
+				pi: { ...installedPi, root: real.cwd },
+			}),
+		).rejects.toThrow("not a pi coding-agent package");
+
+		const nested = `${RUN_ID}/1`;
+		expect(await real.client.claimRun(nested, "nested-session", new AbortController().signal, run)).toBe(true);
+		await expect(real.client.launchRun(nested, { runDir, env: {}, pi: installedPi })).rejects.toThrow(
+			"a nested run cannot name a pi installation",
+		);
 	});
 });

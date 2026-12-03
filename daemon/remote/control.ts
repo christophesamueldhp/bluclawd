@@ -69,7 +69,7 @@ export interface RemoteControlDeps {
 	listInstances(probe?: ListProbe): InstanceSummary[];
 	probeForList?(): Promise<ListProbe>;
 	send: RemoteDeps["send"];
-	deleteInstance(sessionId: string): boolean;
+	deleteInstance: RemoteDeps["deleteInstance"];
 	renameInstance: RemoteDeps["renameInstance"];
 	claimStart: RemoteDeps["claimStart"];
 	paneStarting: RemoteDeps["paneStarting"];
@@ -194,12 +194,12 @@ export class RemoteControl {
 		this.server?.live(sessionId, live, entryId);
 	}
 
-	report(sessionId: string, report: PaneReport | undefined): void {
+	report(sessionId: string, report: PaneReport | undefined, pane = sessionId): void {
 		if (!report) {
 			this.reports.delete(sessionId);
 			return;
 		}
-		if (report.outcomes) this.delivery.reported(sessionId, report.outcomes);
+		if (report.outcomes) this.delivery.reported(sessionId, report.outcomes, pane);
 		this.forgetReportsOfUnlistedPanes(sessionId);
 		this.reports.set(sessionId, report);
 		this.server?.status(sessionId);

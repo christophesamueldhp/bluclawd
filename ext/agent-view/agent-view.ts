@@ -22,11 +22,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import {
-	currentDaemonBuildId,
-	type InstanceSummary,
-	type OrchestratorClient,
-} from "../../daemon/orchestrator-client.ts";
+import { type InstanceSummary, OrchestratorClient } from "../../daemon/orchestrator-client.ts";
 import {
 	type AgentRow,
 	type Band,
@@ -115,7 +111,11 @@ const VIEW_COMMANDS: Array<{ name: string; arg?: string; description: string }> 
 ];
 type Completion = { value: string; label: string };
 const MENU_ROWS = 8;
-export const EXIT_WORDS = new Set(["exit", "quit", ":q", ":q!", ":wq", ":wq!"]);
+const EXIT_WORDS = new Set(["exit", "/exit", "quit", ":q", ":q!", ":wq", ":wq!"]);
+
+export function isQuitAlias(text: string): boolean {
+	return EXIT_WORDS.has(text.trim().toLowerCase());
+}
 
 type Color = Parameters<typeof theme.fg>[0];
 
@@ -337,14 +337,12 @@ export class AgentView implements Component, Focusable {
 		} else {
 			const info = await this.opts.client.getDaemonInfo();
 			if (this.closed) return;
-			if (info.running && info.buildId !== currentDaemonBuildId()) {
-				const result = await this.opts.client.restartDaemon();
-				if (this.closed) return;
-				if (result.restarted) this.roster.daemonRestarted();
-				this.daemonNotice = result.restarted
-					? ""
-					: `background service is an older build — not restarted: ${result.reason ?? "unknown reason"}`;
-			}
+			const result = await OrchestratorClient.restartIfOlder(this.opts.client, { info });
+			if (this.closed) return;
+			if (result.restarted) this.roster.daemonRestarted();
+			this.daemonNotice = result.reason
+				? `background service is an older build — not restarted: ${result.reason}`
+				: "";
 		}
 		await this.refresh();
 		if (this.closed) return;
@@ -1558,7 +1556,7 @@ export class AgentView implements Component, Focusable {
 		if (this.completeSuggestion(true) || this.completeArgument(true)) return;
 		const text = this.composerText();
 		const trimmed = text.trim();
-		if (EXIT_WORDS.has(trimmed.toLowerCase())) {
+		if (isQuitAlias(trimmed)) {
 			this.clearDraft();
 			this.quit();
 			return;

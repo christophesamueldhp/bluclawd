@@ -376,7 +376,7 @@ describe("restoreCheckpoint — tracked files that match .gitignore", () => {
 		expect((await git("ls-tree", "--name-only", sha)).split("\n")).toContain("cfg.txt");
 
 		await write("cfg.txt", "later\n");
-		expect(await restoreCheckpoint(dir, exec, sha)).toBe(true);
+		expect(await restoreCheckpoint(dir, exec, sha, await capture(dir, exec))).toBe(true);
 		expect(await read("cfg.txt")).toBe("checkpointed\n");
 	});
 });
@@ -390,7 +390,7 @@ describe("restoreCheckpoint — index state afterwards", () => {
 
 		await write("a.txt", "v2\n");
 		await write("later.txt", "later\n");
-		expect(await restoreCheckpoint(dir, exec, sha)).toBe(true);
+		expect(await restoreCheckpoint(dir, exec, sha, await capture(dir, exec))).toBe(true);
 
 		expect(await read("a.txt")).toBe("v1\n");
 		expect(await read("later.txt")).toBe("later\n");
@@ -418,7 +418,7 @@ describe("restoreCheckpoint — index state afterwards", () => {
 		await expect(read("sub/staged.txt")).rejects.toThrow();
 		expect(await read("mine.txt")).toBe("mine\n");
 		expect(await read("mine-staged.txt")).toBe("mine staged\n");
-		expect(await status()).toEqual([" M a.txt", "?? mine-staged.txt", "?? mine.txt"]);
+		expect(await status()).toEqual([" M a.txt", "?? mine.txt", "A  mine-staged.txt", "AD sub/staged.txt"]);
 	});
 
 	it("removes added files anywhere in the repository when run from a subdirectory", async () => {
@@ -439,7 +439,7 @@ describe("restoreCheckpoint — index state afterwards", () => {
 		await write("a.txt", "first\n");
 		const sha = await capture(dir, exec);
 		await write("a.txt", "changed\n");
-		expect(await restoreCheckpoint(dir, exec, sha)).toBe(true);
+		expect(await restoreCheckpoint(dir, exec, sha, await capture(dir, exec))).toBe(true);
 		expect(await read("a.txt")).toBe("first\n");
 		expect(await status()).toEqual(["?? a.txt"]);
 	});
@@ -532,7 +532,7 @@ describe("/rewind", () => {
 		const sha = await capture(dir, exec);
 		const entries = [userEntry("u1", "add b"), checkpointEntry(sha, "u1", "add b")];
 		const { commands, handlers } = loadFactory(exec, entries);
-		const { ctx, selectCalls } = makeCtx(dir, entries, { select: [0, RESTORE_CODE] });
+		const { ctx, selectCalls } = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
 		await write("mine.txt", "mine\n");
 		const call = { toolCallId: "t1", toolName: "bash", input: { command: "echo new > b.txt" } };
 		await handlers.get("tool_call")?.({ type: "tool_call", ...call }, ctx);
@@ -549,8 +549,96 @@ describe("/rewind", () => {
 		expect(await read("b.txt")).toBe("new\n");
 	});
 
-	it("Never mind leaves the tree alone and appends no entry", async () => {
-		const { dir, exec, write, read } = await makeRepo();
+	it("lists every file to delete and leaves the code and conversation alone on No", async () => {
+		const { dir, exec, git, write, read } = await makeRepo();
+		const sha = await capture(dir, exec);
+		const entries = [userEntry("u1", "add files"), checkpointEntry(sha, "u1", "add files")];
+		const { commands, handlers } = loadFactory(exec, entries);
+		await git("config", "diff.relative", "true");
+		const subdir = join(dir, "sub");
+		await mkdir(subdir);
+		const { ctx, confirmMessages, navigated } = makeCtx(subdir, entries, {
+			select: [0, RESTORE_BOTH],
+			confirm: [false],
+		});
+		await write("mine.txt", "mine\n");
+		const call = { toolCallId: "t1", toolName: "bash", input: { command: "create files" } };
+		await handlers.get("tool_call")?.({ type: "tool_call", ...call }, ctx);
+		await write("sub/[draft].txt", "draft\n");
+		await write("new.txt", "new\n");
+		await handlers.get("tool_result")?.({ type: "tool_result", ...call, content: [], isError: false }, ctx);
+		await git("add", "new.txt");
+		await write("a.txt", "later\n");
+
+		await commands.get("rewind")?.("", ctx);
+
+		expect(confirmMessages).toHaveLength(1);
+		expect(confirmMessages[0]).toContain("sub/[draft].txt");
+		expect(confirmMessages[0]).toContain("new.txt");
+		expect(confirmMessages[0]).not.toContain("mine.txt");
+		expect(await read("new.txt")).toBe("new\n");
+		expect(await read("sub/[draft].txt")).toBe("draft\n");
+		expect(await read("a.txt")).toBe("later\n");
+		expect(navigated).toEqual([]);
+		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
+	});
+
+	it("restores files on Yes and preserves the staged blobs and index bytes", async () => {
+		const { dir, exec, git, write, read } = await makeRepo();
+		const sha = await capture(dir, exec);
+		const entries = [userEntry("u1", "edit files"), checkpointEntry(sha, "u1", "edit files")];
+		const { commands, handlers } = loadFactory(exec, entries);
+		const { ctx, confirmMessages } = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
+		await write("a.txt", "staged edit\n");
+		await write("mine.txt", "staged addition\n");
+		await git("add", "a.txt", "mine.txt");
+		const call = { toolCallId: "t1", toolName: "bash", input: { command: "create file" } };
+		await handlers.get("tool_call")?.({ type: "tool_call", ...call }, ctx);
+		await write("agent.txt", "agent addition\n");
+		await handlers.get("tool_result")?.({ type: "tool_result", ...call, content: [], isError: false }, ctx);
+		await git("add", "agent.txt");
+		await write("a.txt", "working edit\n");
+		await write("mine.txt", "working addition\n");
+		const index = join(dir, ".git", "index");
+		const before = await readFile(index);
+
+		await commands.get("rewind")?.("", ctx);
+
+		expect(confirmMessages[0]).toContain("agent.txt");
+		expect(await read("a.txt")).toBe("base\n");
+		expect(await read("mine.txt")).toBe("working addition\n");
+		await expect(read("agent.txt")).rejects.toMatchObject({ code: "ENOENT" });
+		expect(await readFile(index)).toEqual(before);
+		expect(await git("show", ":a.txt")).toBe("staged edit\n");
+		expect(await git("show", ":mine.txt")).toBe("staged addition\n");
+		expect(await git("show", ":agent.txt")).toBe("agent addition\n");
+	});
+
+	it.each([false, true])(
+		"leaves a blocking ignored file alone, with safety capture failure %s",
+		async (captureFails) => {
+			const { dir, exec, write, read } = await makeRepo();
+			await write(".gitignore", "config/private.txt\n");
+			await write("config", "checkpoint config\n");
+			const sha = await capture(dir, exec);
+			const entries = [userEntry("u1", "edit files"), checkpointEntry(sha, "u1", "edit files")];
+			const { commands } = loadFactory(captureFails ? failOnce(exec, "write-tree") : exec, entries);
+			const { ctx, notices } = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
+			await rm(join(dir, "config"));
+			await mkdir(join(dir, "config"));
+			await write("config/private.txt", "private config\n");
+			await write("a.txt", "later\n");
+
+			await commands.get("rewind")?.("", ctx);
+
+			expect(await read("config/private.txt")).toBe("private config\n");
+			expect(await read("a.txt")).toBe("later\n");
+			expect(notices.at(-1)?.type).toBe("error");
+		},
+	);
+
+	it("Never mind leaves the tree and its saved checkpoints alone", async () => {
+		const { dir, exec, git, write, read } = await makeRepo();
 		await write("a.txt", "v1\n");
 		const sha = await capture(dir, exec);
 		const entries = [userEntry("u1", "make v1"), checkpointEntry(sha, "u1", "make v1")];
@@ -562,6 +650,9 @@ describe("/rewind", () => {
 
 		expect(await read("a.txt")).toBe("v2\n");
 		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
+		expect(
+			(await git("for-each-ref", "--format=%(objectname)", `refs/bluclawd/checkpoints/${SESSION}/`)).trim(),
+		).toBe(sha);
 		expect(navigated).toEqual([]);
 	});
 
@@ -581,7 +672,7 @@ describe("/rewind", () => {
 		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
 	});
 
-	it("is fail-closed: a failed safety capture aborts unless the user opts into the unsafe path", async () => {
+	it("aborts a code restore when the current files could not be checkpointed", async () => {
 		const { dir, exec, write, read } = await makeRepo();
 		await write("a.txt", "v1\n");
 		const sha = await capture(dir, exec);
@@ -589,18 +680,34 @@ describe("/rewind", () => {
 		await write("a.txt", "v2\n");
 
 		const { commands } = loadFactory(failOnce(exec, "write-tree"), entries);
-		const declined = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [false] });
-		await commands.get("rewind")?.("", declined.ctx);
-		expect(declined.confirmMessages[0]).toContain("UNRECOVERABLE");
+		const { ctx, confirmMessages, notices } = makeCtx(dir, entries, { select: [0, RESTORE_CODE] });
+		await commands.get("rewind")?.("", ctx);
+		expect(confirmMessages[0]).toContain("Restore anyway");
 		expect(await read("a.txt")).toBe("v2\n");
-		expect(declined.notices.at(-1)).toMatchObject({ type: "error" });
-		expect(declined.notices.at(-1)?.message).toContain("aborted");
+		expect(notices.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("aborted") });
 		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
+	});
 
-		const { commands: again } = loadFactory(failOnce(exec, "write-tree"), entries);
-		const accepted = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
-		await again.get("rewind")?.("", accepted.ctx);
+	it("restores without a safety checkpoint only on confirmation, preserving the index and later files", async () => {
+		const { dir, exec, git, write, read } = await makeRepo();
+		await write("a.txt", "v1\n");
+		const sha = await capture(dir, exec);
+		const entries = [userEntry("u1", "make v1"), checkpointEntry(sha, "u1", "make v1")];
+		await write("a.txt", "staged\n");
+		await git("add", "a.txt");
+		await write("a.txt", "v2\n");
+		await write("later.txt", "keep\n");
+		const index = join(dir, ".git", "index");
+		const before = await readFile(index);
+
+		const { commands } = loadFactory(failOnce(exec, "write-tree"), entries);
+		const { ctx, confirmMessages } = makeCtx(dir, entries, { select: [0, RESTORE_CODE], confirm: [true] });
+		await commands.get("rewind")?.("", ctx);
+
+		expect(confirmMessages[0]).toContain("Restore anyway");
 		expect(await read("a.txt")).toBe("v1\n");
+		expect(await read("later.txt")).toBe("keep\n");
+		expect(await readFile(index)).toEqual(before);
 		expect(appendedSubjects(entries)).not.toContain("(before rewind)");
 	});
 
@@ -628,7 +735,7 @@ describe("/rewind", () => {
 		expect(await read("a.txt")).toBe("v1\n");
 		const safety = checkpointsNewestFirst(entries).find((c) => c.subject === "(before rewind)");
 		expect(safety?.turnEntryId).toBe(oldLeaf);
-		expect(await restoreCheckpoint(dir, exec, safety?.sha ?? "")).toBe(true);
+		expect(await restoreCheckpoint(dir, exec, safety?.sha ?? "", await capture(dir, exec))).toBe(true);
 		expect(await read("a.txt")).toBe("v2\n");
 	});
 

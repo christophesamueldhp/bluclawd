@@ -1,11 +1,14 @@
 import { type ChildProcess, type SpawnOptions, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrchestratorClient } from "../daemon/orchestrator-client.ts";
+import { runTrial } from "../scripts/eval-delegation.ts";
+import { fauxDir } from "./fixtures/real-pi/faux.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
-import { endLeftovers, hasTmux, isZombie, startRealPi } from "./helpers/real-pi.ts";
+import { FAUX, hasTmux, startRealPi } from "./helpers/real-pi.ts";
+import { endLeftovers, isZombie, stopPrivateTmux } from "./helpers/test-processes.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
 const LIFETIME_MS = 3 * readinessMs;
@@ -171,3 +174,108 @@ describe.skipIf(!hasTmux)("a real pi that fails to start", () => {
 		expect(existsSync(stubbedBase())).toBe(false);
 	});
 });
+
+function tmuxRunning(socket: string): boolean {
+	return spawnSync("tmux", ["-S", socket, "has-session"], { stdio: "ignore" }).status === 0;
+}
+
+const crashReady = process.env.BLUCLAWD_CRASH_TEST_READY;
+if (crashReady) {
+	it("runs until its test process is killed", async () => {
+		const real = await startRealPi();
+		try {
+			real.script("main", [{ text: "Ready." }]);
+			const pane = real.start(["--", "Say ready."]);
+			real.attach(pane);
+			await waitFor(() => expect(real.shown()).toBe(pane));
+			await waitFor(async () => expect((await real.rows()).some((row) => row.pane === pane)).toBe(true));
+			writeFileSync(crashReady, String(process.pid));
+			await new Promise((resolve) => setTimeout(resolve, LIFETIME_MS));
+		} finally {
+			await real.stop();
+		}
+	});
+} else {
+	it.skipIf(!hasTmux).each(["real-pi", "eval"])(
+		"reaps a killed real-pi test when the next %s starts",
+		{ timeout: 4 * readinessMs },
+		async (kind) => {
+			const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "bc-sweep-"));
+			dirs.push(root);
+			vi.stubEnv("TMPDIR", root);
+			const ready = join(root, "ready.pid");
+			const owner = start(
+				[
+					"node_modules/vitest/vitest.mjs",
+					"run",
+					"test/real-pi-teardown.test.ts",
+					"--configLoader=native",
+					"--no-cache",
+					"--pool=threads",
+					"-t",
+					"runs until its test process is killed",
+					"--reporter=verbose",
+				],
+				{ env: { ...process.env, BLUCLAWD_CRASH_TEST_READY: ready } },
+			);
+			try {
+				expect(await pidIn(ready)).toBe(owner);
+				const [name] = readdirSync(root).filter((dir) => dir.startsWith("bc-real-"));
+				const base = join(root, name);
+				const sockets = [join(base, "s", "tmux.sock"), join(base, "t.sock")];
+				const { pid } = await new OrchestratorClient(join(base, "s", "server.sock")).getDaemonInfo();
+				if (!pid) throw new Error("the crashed test did not start its daemon");
+				const tmuxPids = sockets.map((socket) => {
+					const result = spawnSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
+						encoding: "utf8",
+					});
+					expect(result.status).toBe(0);
+					return Number(result.stdout.trim());
+				});
+				const processes = [pid, ...tmuxPids];
+				const untouched = mkdtempSync(join(root, "bc-eval-"));
+				const next = await startRealPi();
+				await next.stop();
+				expect(existsSync(base)).toBe(true);
+				expect(processes.every(alive)).toBe(true);
+
+				process.kill(owner, "SIGKILL");
+				await waitFor(() => expect(alive(owner)).toBe(false));
+				expect(processes.every(alive)).toBe(true);
+				expect(sockets.every(tmuxRunning)).toBe(true);
+
+				if (kind === "real-pi") {
+					const next = await startRealPi();
+					await next.stop();
+				} else {
+					const result = await runTrial({
+						arm: "stock",
+						scenario: { name: "cleanup", files: { "hello.txt": "hi\n" }, prompt: "Say done.", functions: [] },
+						model: "faux/faux-1",
+						thinking: "off",
+						providerExtensions: [FAUX],
+						timeoutMs: readinessMs,
+						prepare: ({ agentDir }) => {
+							const dir = fauxDir(agentDir);
+							mkdirSync(dir, { recursive: true });
+							writeFileSync(join(dir, "main.json"), JSON.stringify([{ text: "Done." }]));
+						},
+					});
+					expect(result.answer).toBe("Done.");
+				}
+				expect(existsSync(base)).toBe(false);
+				await waitFor(() => expect(processes.filter(alive)).toEqual([]));
+				expect(existsSync(untouched)).toBe(true);
+			} finally {
+				if (alive(owner)) {
+					process.kill(owner, "SIGKILL");
+					await waitFor(() => expect(alive(owner)).toBe(false));
+				}
+				for (const name of readdirSync(root).filter((dir) => dir.startsWith("bc-real-"))) {
+					const base = join(root, name);
+					await endLeftovers(base, stopPrivateTmux(base));
+				}
+			}
+		},
+	);
+}

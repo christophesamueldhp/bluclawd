@@ -1,4 +1,5 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -23,6 +24,8 @@ import { PARENT_ENV } from "../daemon/tmux.ts";
 import backgroundBash from "../ext/background-bash/index.ts";
 import { heldNotifications, holdNotifications } from "../ext/background-bash/notification-hold.ts";
 import { wakeupDue, wakeups } from "../ext/background-bash/wakeups.ts";
+import checkpoints, { checkpointsNewestFirst } from "../ext/checkpoints/index.ts";
+import { readinessMs } from "./helpers/heartbeats.ts";
 import { nothingWithin } from "./helpers/run-timing.ts";
 import { waitFor } from "./helpers/wait-for.ts";
 
@@ -53,6 +56,7 @@ async function startSession(
 		authCheckedAfterResume?: boolean;
 		wakeupTool?: boolean;
 		notices?: string[];
+		rewind?: ExtensionUIContext["select"];
 	} = {},
 ) {
 	if (!vi.isFakeTimers()) {
@@ -88,7 +92,7 @@ async function startSession(
 				modelRuntime,
 				settingsManager,
 				resourceLoaderOptions: {
-					extensionFactories: [backgroundBash],
+					extensionFactories: options.rewind ? [checkpoints, backgroundBash] : [backgroundBash],
 					noExtensions: true,
 					noSkills: true,
 					noPromptTemplates: true,
@@ -119,14 +123,32 @@ async function startSession(
 	runtimes.push(runtime);
 	authChecked = true;
 	const notices = options.notices;
-	const uiContext = notices
-		? (new Proxy(
-				{ notify: (message: string) => notices.push(message) },
-				{ get: (target, key) => (target as Record<string | symbol, unknown>)[key] ?? (() => () => {}) },
-			) as unknown as ExtensionUIContext)
-		: undefined;
+	const uiContext =
+		notices || options.rewind
+			? ({
+					notify: (message: string) => notices?.push(message),
+					select: options.rewind,
+					setWidget: () => {},
+					setStatus: () => {},
+					onTerminalInput: () => () => {},
+					theme: { fg: (_color: string, text: string) => text },
+				} as unknown as ExtensionUIContext)
+			: undefined;
 	const bind = (session: AgentSessionRuntime["session"]) =>
-		session.bindExtensions({ mode: "print", uiContext, shutdownHandler: () => {} });
+		session.bindExtensions({
+			mode: "print",
+			uiContext,
+			shutdownHandler: () => {},
+			onError: options.rewind ? (error) => expect.fail(error.error) : undefined,
+			commandContextActions: {
+				waitForIdle: () => session.waitForIdle(),
+				newSession: (options) => runtime.newSession(options),
+				fork: (entryId, options) => runtime.fork(entryId, options),
+				navigateTree: (targetId, options) => session.navigateTree(targetId, options),
+				switchSession: (sessionPath, options) => runtime.switchSession(sessionPath, options),
+				reload: () => session.reload(),
+			},
+		});
 	runtime.setRebindSession(bind);
 	await bind(runtime.session);
 	const seen: Context[] = [];
@@ -144,6 +166,108 @@ const lastText = (context: Context) => textOf(context.messages.at(-1)?.content);
 
 const call = (name: string, args: Record<string, string | number>) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+
+async function startCheckpointSession() {
+	const notices: string[] = [];
+	const started = await startSession({ notices, rewind: async () => undefined });
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: started.dir, encoding: "utf8" }).trim();
+	git("init", "-q");
+	git("config", "user.name", "Bluclawd test");
+	git("config", "user.email", "test@bluclawd.local");
+	git("config", "commit.gpgsign", "false");
+	const write = (path: string, content: string) => writeFileSync(join(started.dir, path), content);
+	write(".git/info/exclude", "/agent/\n/sessions/\n");
+	return { ...started, git, write, notices };
+}
+
+describe("checkpoints in pi", () => {
+	it("checkpoints both prompts when the second arrives during the first capture", async () => {
+		const { session, dir, git, write, replies } = await startCheckpointSession();
+		write(".gitattributes", "a.txt filter=checkpoint\n");
+		write("a.txt", "Snapshot contents\n");
+		git("config", "filter.checkpoint.required", "true");
+		git(
+			"config",
+			"filter.checkpoint.clean",
+			`touch .git/capturing; remaining=${Math.ceil((2 * readinessMs) / 50)}; while [ ! -f .git/release ]; do ` +
+				'[ "$remaining" -gt 0 ] || exit 1; remaining=$((remaining - 1)); sleep .05; done; exec cat',
+		);
+		replies([fauxAssistantMessage("First."), fauxAssistantMessage("Second.")]);
+		await session.prompt("first prompt");
+		try {
+			await waitFor(() => existsSync(join(dir, ".git/capturing")));
+			await session.prompt("second prompt");
+		} finally {
+			write(".git/release", "");
+		}
+
+		const manager = session.sessionManager;
+		const saved = () => checkpointsNewestFirst(manager.getEntries());
+		await waitFor(() => saved().length === 2);
+		expect(saved().map((entry) => entry.subject)).toEqual(["second prompt", "first prompt"]);
+		expect(saved().map((entry) => git("show", `${entry.sha}:a.txt`))).toEqual([
+			"Snapshot contents",
+			"Snapshot contents",
+		]);
+	});
+
+	it("warns for each failed capture and checkpoints the next prompt when Git recovers", async () => {
+		const { session, git, write, replies, notices } = await startCheckpointSession();
+		write(".gitattributes", "a.txt filter=checkpoint\n");
+		write("a.txt", "Snapshot contents\n");
+		git("config", "filter.checkpoint.required", "true");
+		git("config", "filter.checkpoint.clean", "false");
+		replies([fauxAssistantMessage("First."), fauxAssistantMessage("Second."), fauxAssistantMessage("Third.")]);
+		await session.prompt("first prompt");
+		await session.prompt("second prompt");
+		await session.prompt("/rewind --prune");
+		expect(notices.filter((notice) => notice.startsWith("Checkpoint capture failed"))).toEqual([
+			expect.stringContaining('"first prompt"'),
+			expect.stringContaining('"second prompt"'),
+		]);
+
+		git("config", "filter.checkpoint.clean", "cat");
+		await session.prompt("third prompt");
+		await session.prompt("/rewind --prune");
+		expect(checkpointsNewestFirst(session.sessionManager.getEntries()).map((entry) => entry.subject)).toEqual([
+			"third prompt",
+		]);
+	});
+
+	it.each(["automatic capture", "/rewind --prune"])(
+		"keeps the newest 50 refs across branches after %s",
+		async (action) => {
+			const { session, runtime, git, write, replies } = await startCheckpointSession();
+			const manager = session.sessionManager;
+			write("a.txt", "Base\n");
+			git("add", "a.txt");
+			const tree = git("write-tree");
+			const root = manager.appendMessage({ role: "user", content: "Root", timestamp: Date.now() });
+			const prefix = `refs/bluclawd/checkpoints/${manager.getSessionId()}/`;
+			const refs = Array.from({ length: 52 }, (_, index) => {
+				if (index === 26) manager.branch(root);
+				const subject = `Checkpoint ${index}`;
+				const sha = git("commit-tree", tree, "-m", subject);
+				const ref = `${prefix}${sha}`;
+				git("update-ref", ref, sha);
+				manager.appendCustomEntry("checkpoint", { sha, subject, turnEntryId: root });
+				return ref;
+			});
+			if (action === "automatic capture") {
+				write("a.txt", "New contents\n");
+				replies([fauxAssistantMessage("Saved.")]);
+				await session.prompt("New checkpoint");
+				await runtime.dispose();
+				const saved = checkpointsNewestFirst(manager.getEntries())[0];
+				expect(saved.subject).toBe("New checkpoint");
+				refs.push(`${prefix}${saved.sha}`);
+			} else {
+				await session.prompt("/rewind --prune");
+			}
+			expect(git("for-each-ref", "--format=%(refname)", prefix).split("\n")).toEqual(refs.slice(-50).sort());
+		},
+	);
+});
 
 describe("wakeupDue", () => {
 	it("schedules a delay in seconds from now", () => {
@@ -307,6 +431,37 @@ function crash(runtime: AgentSessionRuntime) {
 }
 
 describe("a wake-up's lifetime", () => {
+	it("survives /rewind Restore conversation and a reopen, but is cancelled by plain tree navigation", async () => {
+		const started = await startSession({
+			rewind: async (_title, choices) =>
+				choices.includes("Restore conversation") ? "Restore conversation" : choices[0],
+		});
+		started.replies([
+			call("schedule_wakeup", { prompt: "Still pending.", delay: 600 }),
+			fauxAssistantMessage("Scheduled."),
+		]);
+		await started.session.prompt("schedule it");
+		const id = wakeupId(lastText(started.seen[1]));
+		expect(id).toBeDefined();
+		const firstPrompt = started.session.sessionManager
+			.getEntries()
+			.find((e) => e.type === "message" && e.message.role === "user");
+		if (!firstPrompt) throw new Error("Missing first prompt");
+
+		await started.session.prompt("/rewind");
+		expect(started.session.sessionManager.getBranch().map((e) => e.id)).not.toContain(firstPrompt.id);
+		expect(wakeups.list().map((w) => w.id)).toEqual([id]);
+
+		const sessionFile = started.session.sessionFile;
+		crash(started.runtime);
+		const reopened = await startSession({ dir: started.dir, sessionFile });
+		expect(wakeups.list().map((w) => w.id)).toEqual([id]);
+		reopened.replies([fauxAssistantMessage("Done.")]);
+		await reopened.session.prompt("another prompt");
+		await reopened.session.navigateTree(firstPrompt.id);
+		expect(wakeups.list()).toEqual([]);
+	});
+
 	it("stays pending across a reload and fires on time", async () => {
 		const { session, replies, seen } = await startSession();
 		replies([

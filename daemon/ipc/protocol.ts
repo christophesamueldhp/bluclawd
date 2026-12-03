@@ -219,9 +219,12 @@ export interface UnregisterRequest {
 	reason?: EndReason;
 }
 
-/** Ask the daemon to exit so a client can start a fresh one (a stale build). */
 export interface ShutdownRequest {
 	type: "shutdown";
+	/** Build stamp of the opener. Requests from older clients omit it and are refused. */
+	openerBuildId?: string;
+	/** An explicit stop may come from the same build. A restart requires a newer build. */
+	mode?: "stop";
 }
 
 /** Remove a row. The session file stays on disk. */
@@ -349,8 +352,8 @@ export type RefusedReason =
 /** Why a prompt never reached pi's turn: its pane went (reaped or unregistered) with it still queued,
  *  in its inbox or in pi, or pi dropped it from its queue (`dequeued`: a stopped turn, the dequeue key,
  *  or its session reloading or switching).
- *  `daemon_restarted`: a daemon before a restart accepted it, as the daemon answers a phone that
- *  asks about it (delivery.ts) and an older phone judges from the daemon's replay. */
+ *  `daemon_restarted`: an earlier Daemon lifetime accepted it, and the daemon still has no record
+ *  of it after the row's pane reports outcomes. */
 export type LostReason = "pane_gone" | "daemon_restarted" | "dequeued";
 
 /** What became of a prompt a phone sent, by the phone's id: pi started a turn with it (`taken`),
@@ -463,16 +466,8 @@ export interface InstanceSummary extends PaneHeartbeat {
 }
 
 interface ResponseMeta {
-	/**
-	 * Echoed on every response so a client can detect it is talking to a stale
-	 * daemon, one already running and changed since. `version` is the daemon's package.json
-	 * semver; `buildId` combines the newest mtime across its own daemon/ tree and the pi installation path,
-	 * because a local rebuild during development does not bump `version` but does change what
-	 * code is on disk. A client compares `buildId` against what a FRESH spawn would report
-	 * right now, not against its own version, since the two processes are different npm
-	 * packages that need not share a release cadence.
-	 */
 	version?: string;
+	/** The daemon tree's newest mtime and pi version when the daemon started. */
 	buildId?: string;
 	/** The answering daemon's process, so a client tells it from a daemon started since on the same socket. */
 	pid?: number;
@@ -523,6 +518,8 @@ export interface StartResponse extends ResponseBase {
 
 export interface ShutdownResponse extends ResponseBase {
 	type: "shutdown_result";
+	/** The daemon stayed running because the opener's build stamp did not authorize shutdown. */
+	restarting?: false;
 }
 
 export interface RunQueueResponse extends ResponseBase {

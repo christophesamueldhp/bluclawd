@@ -195,6 +195,16 @@ const task_stop: OwnLook = {
 	summary: (result) => str(parsed(result)?.message) || firstLine(result),
 };
 
+const schedule_wakeup: OwnLook = {
+	title: "ScheduleWakeup",
+	arg: (args) => {
+		const at = str(args.at);
+		if (at) return `at ${at}`;
+		return typeof args.delay === "number" ? `in ${args.delay}s` : "";
+	},
+	summary: (result) => firstLine(result).replace(/ It starts a turn.*$/, ""),
+};
+
 const SUBAGENT_REPORT_HEADER = /^\[Reports? from (the )?subagents? [^\n]*\]\n*/;
 
 const subagent: OwnLook = {
@@ -217,6 +227,16 @@ const answers = (title: string, key?: string): OwnLook => ({
 	arg: (args) => (key ? str(args[key]) : ""),
 	summary: firstLine,
 });
+
+const subagent_resume: OwnLook = {
+	...answers("SubagentResume", "agent"),
+	summary: (result) => firstLine(result).replace(/(?: with its earlier context)?, as its generation .*$/, ""),
+};
+
+const collaborator_message: OwnLook = {
+	...answers("CollaboratorMessage", "to"),
+	summary: (result) => firstLine(result).replace(/(\(not yet handled\)\.) It reaches .*$/, "$1"),
+};
 
 const listsRuns = (output: string) => output.includes("\n  task: ");
 
@@ -246,12 +266,16 @@ const OWN_LOOKS: Record<string, OwnLook> = {
 	memory,
 	monitor,
 	task_stop,
+	schedule_wakeup,
 	subagent,
+	subagent_resume,
+	subagent_integrate: answers("SubagentIntegrate", "agent"),
 	subagent_message: answers("SubagentMessage", "to"),
 	subagent_stop: answers("SubagentStop", "agent"),
 	subagent_roster: answers("SubagentRoster"),
 	subagent_status,
 	subagent_models,
+	collaborator_message,
 	...RETIRED_OWN_LOOKS,
 };
 

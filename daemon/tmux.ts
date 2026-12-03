@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { ensureOwnerOnlyServerDir, getServerDir } from "./paths.ts";
+import { signalUnlessExited } from "./processes.ts";
 
 export const PANE_ENV = "BLUCLAWD_PANE";
 export const FOREGROUND_PANE_ENV = "BLUCLAWD_NORMAL";
@@ -143,14 +144,7 @@ export function endPane(tmux: Pick<Tmux, "hangUpAsQuit">, name: string): boolean
 	}
 }
 
-function killUnlessExited(pid: number): boolean {
-	try {
-		process.kill(pid, "SIGKILL");
-		return true;
-	} catch {
-		return false;
-	}
-}
+type TmuxAvailability = { kind: "missing" } | { kind: "tooOld"; version: string } | { kind: "supported" };
 
 export class Tmux {
 	readonly dir: string;
@@ -171,7 +165,18 @@ export class Tmux {
 	}
 
 	static available(): boolean {
-		return spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
+		return Tmux.checkVersion().kind === "supported";
+	}
+
+	static checkVersion(): TmuxAvailability {
+		const result = spawnSync("tmux", ["-V"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		const match = result.status === 0 && /^tmux ((?:next-)?(\d+)(?:\.(\d+)\S*)?)$/.exec(result.stdout.trim());
+		if (!match) return { kind: "missing" };
+		const [, version, major, minor = "0"] = match;
+		if (Number(major) < 3 || (Number(major) === 3 && Number(minor) < 3)) {
+			return { kind: "tooOld", version };
+		}
+		return { kind: "supported" };
 	}
 
 	static gone(error: unknown): boolean {
@@ -227,7 +232,7 @@ export class Tmux {
 		}
 	}
 
-	startRunHost(name: string, cwd: string, command: string[]): number {
+	startRunHost(name: string, cwd: string, command: string[], env: Record<string, string> = {}): number {
 		try {
 			this.run([
 				"new-session",
@@ -236,7 +241,10 @@ export class Tmux {
 				name,
 				"-c",
 				cwd,
-				...Object.entries(piStateDirEnv()).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+				...Object.entries({ ...piStateDirEnv(), ...env }).flatMap(([key, value]) => [
+					"-e",
+					literalArg(`${key}=${value}`),
+				]),
 				...command.map(literalArg),
 			]);
 		} catch (error) {
@@ -319,13 +327,7 @@ export class Tmux {
 			for (const [child, parent] of processes) if (parent === tree[i]) tree.push(child);
 		}
 		const descendantsOfWrapper = tree.slice(1);
-		for (const child of descendantsOfWrapper.reverse()) {
-			try {
-				process.kill(child, "SIGKILL");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-			}
-		}
+		for (const child of descendantsOfWrapper.reverse()) signalUnlessExited(child, "SIGKILL");
 	}
 
 	capture(name: string, lines: number): string[] {
@@ -463,7 +465,7 @@ export class Tmux {
 			throw new Error(`couldn't end ${name} — ${Tmux.reason(error)}`);
 		}
 		if (!(pid > 0)) throw new Error(`couldn't find the pi running in ${name}`);
-		killUnlessExited(pid);
+		signalUnlessExited(pid, "SIGKILL");
 		this.killSessionUnlessEndedWithItsProcess(name);
 	}
 

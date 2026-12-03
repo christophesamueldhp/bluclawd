@@ -7,13 +7,13 @@ import { getServerDir, getSocketPath } from "./config.ts";
 import { type HandlerParts, handleIpcRequest, listSummaries } from "./handler.ts";
 import { startIpcServer } from "./ipc/server.ts";
 import { endLinuxRun } from "./linux-run-members.ts";
-import { resumePane } from "./pane-start.ts";
 import { daemonAgentDir, ensureOwnerOnlyServerDir } from "./paths.ts";
-import { processGroupAlive } from "./processes.ts";
+import { processGroupAlive, processGroupPresent } from "./processes.ts";
 import { RemoteControl, TMUX_TIMEOUT_MS } from "./remote/control.ts";
 import { pistatusline } from "./remote/pistatusline.ts";
 import { launchUsable, startSession } from "./remote/spawn.ts";
 import { statusLine } from "./remote/statusline.ts";
+import { updateQueuedLaunch } from "./run-host-spec.ts";
 import { nativeHelperPath } from "./run-members.ts";
 import { hostSafeEnv, RunQueue, userMaxActiveRuns } from "./run-queue.ts";
 import { loadActiveRuns, saveActiveRuns } from "./storage.ts";
@@ -32,22 +32,20 @@ export async function serve(): Promise<void> {
 	const wakeupLogPath = join(serverDir, "wakeups.log");
 	const tmux = new Tmux(undefined, undefined, { timeoutMs: TMUX_TIMEOUT_MS });
 	let remote: RemoteControl | undefined;
-	const reopen = async (held: HeldWakeups) => {
-		const launch = [held.launch, remote?.launch()].find(launchUsable);
-		if (!launch) throw new Error("No usable launch to start pi with.");
+	const reopen = (held: HeldWakeups): "busy" | { pane: string } => {
 		const spec = { cwd: held.cwd, sessionFile: held.sessionFile, label: held.label };
-		await resumePane(
-			{
-				start: () => {
-					const claimed = supervisor.claimStart(spec);
-					if (!claimed.ok) throw new Error(`The session is ${claimed.refused}.`);
-					return claimed.id;
-				},
-				startFailed: (id) => supervisor.startFailed(id),
-			},
-			spec,
-			() => startSession({ ...spec, task: "", launch, tmux }),
-		);
+		const claimed = supervisor.claimStart(spec);
+		if (!claimed.ok) return "busy";
+		try {
+			const launch = [held.launch, remote?.launch()].find(launchUsable);
+			if (!launch) throw new Error("No usable launch to start pi with.");
+			const pane = startSession({ ...spec, task: "", launch, tmux });
+			supervisor.startAttached(claimed.id, pane);
+			return { pane };
+		} catch (error) {
+			supervisor.startFailed(claimed.id);
+			throw new Error(Tmux.reason(error));
+		}
 	};
 	const wakeups = new WakeupKeeper({
 		dir: serverDir,
@@ -55,6 +53,13 @@ export async function serve(): Promise<void> {
 		alive: processAlive,
 		pending: readPendingWakeups,
 		reopen,
+		paneMayBeAlive: (pane) => {
+			try {
+				return tmux.hasSession(pane);
+			} catch {
+				return true;
+			}
+		},
 		log: (line) => {
 			console.error(line);
 			try {
@@ -64,20 +69,28 @@ export async function serve(): Promise<void> {
 			}
 		},
 	});
-	const supervisor = new ServerSupervisor({ now: Date.now, tmux, dir: getServerDir(), wakeups });
-	const parts: HandlerParts = { wakeups };
 	const sweeps = new Map<number, "running" | "done">();
-	parts.runQueue = new RunQueue({
+	const runQueue = new RunQueue({
 		now: Date.now,
 		store: { load: () => loadActiveRuns(getServerDir()), save: (runs) => saveActiveRuns(getServerDir(), runs) },
 		capacity: () => userMaxActiveRuns(daemonAgentDir()),
-		spawn: ({ runDir, env, pane }) => {
-			if (pane)
-				return tmux.startRunHost(pane, runDir, [process.execPath, "--import", RESOLVE_HOOK, RUN_HOST, runDir]);
-			const root = process.env.PI_PACKAGE_ROOT;
-			const host = spawn(process.execPath, ["--import", RESOLVE_HOOK, RUN_HOST, runDir], {
+		spawn: ({ runDir, env, pane, recovery, pi }) => {
+			if (!pi) throw new Error("no pi installation is recorded for its orchestrator");
+			if (recovery) {
+				const { generation, args, parentPane } = recovery;
+				updateQueuedLaunch({
+					runDir,
+					generation,
+					args,
+					pane: pane && parentPane ? { session: pane, parent: parentPane } : undefined,
+				});
+			}
+			const args = ["--import", RESOLVE_HOOK, RUN_HOST, runDir, pi.version];
+			const installEnv = { PI_PACKAGE_ROOT: pi.root };
+			if (pane) return tmux.startRunHost(pane, runDir, [process.execPath, ...args], installEnv);
+			const host = spawn(process.execPath, args, {
 				cwd: runDir,
-				env: { ...hostSafeEnv(env), ...(root ? { PI_PACKAGE_ROOT: root } : {}) },
+				env: { ...hostSafeEnv(env), ...installEnv },
 				detached: true,
 				stdio: "ignore",
 			});
@@ -87,6 +100,7 @@ export async function serve(): Promise<void> {
 			return host.pid;
 		},
 		running: processGroupAlive,
+		groupPresent: processGroupPresent,
 		sweepStragglers: (pid, marker) => {
 			const sweep = sweeps.get(pid);
 			if (sweep === "done") {
@@ -108,6 +122,8 @@ export async function serve(): Promise<void> {
 			return "sweeping";
 		},
 	});
+	const supervisor = new ServerSupervisor({ now: Date.now, tmux, dir: serverDir, wakeups, runQueue });
+	const parts: HandlerParts = { wakeups, runQueue };
 	parts.collaborations = new Collaborations({
 		orchestratorSessions: () =>
 			supervisor

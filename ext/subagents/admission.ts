@@ -6,6 +6,7 @@ import {
 	SettingsManager,
 	type ToolLoadout,
 } from "@earendil-works/pi-coding-agent";
+import { type PiInstall, piPackageRoot, readPiInstall } from "../../daemon/pi-install.ts";
 import * as forkSettings from "../_shared/settings.ts";
 import { evaluateSubagentDelegationDeny } from "../permissions/policy.ts";
 import { prepareRunContainment } from "../sandbox/run-containment.ts";
@@ -73,7 +74,7 @@ import {
 	createRunId,
 	formatRunLabel,
 	isLegacyRun,
-	isResumableSubagentStatus,
+	isResumableSubagentRun,
 	type LatestGenerationKind,
 	RUNS_ON_ITS_OWN_PI,
 	type SubagentRunRecord,
@@ -173,7 +174,7 @@ export interface RunAdmission {
 		changes?: ResumeChanges,
 	): Promise<AdmissionResult>;
 	adopt(run: Readonly<SubagentRunRecord>): void;
-	recover(run: Readonly<SubagentRunRecord>, ctx: AdmissionContext): boolean;
+	recover(run: Readonly<SubagentRunRecord>, ctx: AdmissionContext, eligiblePane?: string): boolean;
 }
 
 interface Entry {
@@ -212,7 +213,7 @@ interface ResumedFrom {
 	runDir: string;
 	admitted: RunDefinition;
 	worktree: (RunDefinition & { workspace: IsolatedWorkspace }) | undefined;
-	sessionFile: string;
+	sessionFile?: string;
 }
 
 /** Whether a saved session holds a conversation, because pi would start a new one at a path without one, without a warning. */
@@ -276,6 +277,11 @@ export function invalidModelChoice({ model, thinkingLevel }: ResumeChanges): str
 }
 
 export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
+	const piRoot = piPackageRoot();
+	const currentPi = (): PiInstall | undefined => {
+		const install = piRoot && readPiInstall(piRoot);
+		return install ? { root: install.root, version: install.version } : undefined;
+	};
 	const autoNameCounters = new Map<string, number>();
 	const reject = (error: string): Refusal => ({ ok: false, error });
 	const admits = new WeakMap<Checked, () => AdmissionResult>();
@@ -311,8 +317,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		const { runDir } = storage;
 		const admitted = generationDefinition(runDir, 0);
 		if (!admitted) return cannot("the role it was admitted with is not stored.");
-		const sessionFile = current.transcriptPath;
-		if (!sessionFile || !holdsConversation(sessionFile)) return cannot("it has no saved conversation to go on with.");
+		const transcript = current.transcriptPath;
+		const sessionFile = transcript && holdsConversation(transcript) ? transcript : undefined;
+		if (!sessionFile && current.startFailure !== "pi-gone")
+			return cannot("it has no saved conversation to go on with.");
 		const left = runProcessesLeft(runDir);
 		if (left?.host) return cannot("its pi from before is still running.");
 		if (left) return cannot(`processes its earlier Generation started still run (process group ${left.group}).`);
@@ -565,9 +573,15 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 		if (!(await deps.ensureQueue())) return cannot(QUEUE_DOWN);
 		const parentPane = await deps.runPane();
 		const pane = parentPane ? { parentPane } : {};
-		const rootOrchestrator = deps.runPolicy
+		const rootOrchestrator: RunPolicy["rootOrchestrator"] = deps.runPolicy
 			? orchestrator?.rootOrchestrator
-			: { sessionId: scope.parentSessionId, cwd: ctx.cwd, projectTrusted, pane: deps.pane() };
+			: {
+					sessionId: scope.parentSessionId,
+					cwd: ctx.cwd,
+					projectTrusted,
+					pane: deps.pane(),
+					headless: ctx.mode === "tui" ? undefined : true,
+				};
 		const admitWithoutAwaiting = (): AdmissionResult => {
 			if (!entry.inScope()) return entry.invalidated;
 			const sandbox = readSandbox();
@@ -611,7 +625,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 			if (entry.kind === "resume") {
 				const latest = deps.scheduler.getRun(entry.run.runId) ?? entry.run;
-				if (!isResumableSubagentStatus(latest.status) || latest.generation !== entry.run.generation) {
+				if (!isResumableSubagentRun(latest) || latest.generation !== entry.run.generation) {
 					return cannot("another Resume of it started meanwhile.");
 				}
 			}
@@ -702,6 +716,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 					...(isolated && { workspace: isolated }),
 					projectTrusted: admitted.projectTrusted && workspace.trusted(target),
 					admitted: model,
+					pi: currentPi(),
 				};
 				const generation = current.generation + 1;
 				try {
@@ -725,6 +740,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 								...model,
 								task,
 								sessionFile: entry.sessionFile,
+								...(retained && { worktreeMade: true }),
 								...(needsFirstWorktree && { worktreeMade: false }),
 								...("typed" in instruction || instruction.from === "user" ? { taskFrom: "user" as const } : {}),
 								...(changes.keepWorktree ? { keepWorktree: true } : {}),
@@ -812,6 +828,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				cwd: runCwd,
 				projectTrusted: childTrusted,
 				admitted,
+				pi: currentPi(),
 				sandbox: rebaseRunSandboxInputs(
 					sandbox.inputs,
 					sandbox.inputs.releaseCwd ?? ctx.cwd,
@@ -952,7 +969,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			);
 		},
 
-		recover(run, ctx) {
+		recover(run, ctx, eligiblePane) {
 			const scope = deps.scope.current();
 			const agentDir = deps.agentDir();
 			const storage = ensureRunStorageDir(agentDir, run.parentSessionId, run.runId);
@@ -968,7 +985,6 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				workspace !== undefined &&
 				spec.sessionFile !== undefined &&
 				!workspaceDefinition(runDir, run.generation - 1);
-			const pane = spec.pane && { ...spec.pane, parent: deps.pane() ?? spec.pane.parent };
 			const plan = run.chain && readChainPlan(chainPlanPath(agentDir, run.parentSessionId, run.chain));
 			const stepKeepsWorktree =
 				plan &&
@@ -991,8 +1007,9 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 							...(inheritsChainWorktree ? { worktreeMade: true } : {}),
 							...(firstResumeWorktree ? { worktreeMade: false } : {}),
 							...(stepKeepsWorktree ? { keepWorktree: true } : {}),
-							...(pane ? { parentPane: pane.parent } : {}),
-							recovered: pane ? { ...spec, pane } : spec,
+							parentPane: eligiblePane,
+							recovered: spec,
+							currentPane: deps.pane(),
 						},
 						{ cwd: ctx.cwd, trusted: ctx.isProjectTrusted() },
 					),
@@ -1027,7 +1044,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				(!known || deps.scope.inScope(known)) &&
 				deps.scope.onBranch(current.originEntryId);
 			if (!scope || !inScope()) return invalidated;
-			if (!isResumableSubagentStatus(current.status)) {
+			if (!isResumableSubagentRun(current)) {
 				return unavailable(`${label} is ${current.status}; only a finished or stopped subagent can be resumed.`);
 			}
 			const invalid = invalidModelChoice(changes);

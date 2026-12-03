@@ -303,30 +303,40 @@ describe("a prompt's outcome, back to the phone by its id", () => {
 		base = `http://127.0.0.1:${on.port}`;
 	}
 
-	it.each([
-		["reports outcomes", true, [{ id: "p-restart", outcome: "lost", reason: "daemon_restarted" }]],
-		["is from an older build", false, []],
-	] as const)(
-		"is answered by a restarted daemon, which replays none, from what its pane's report says: it %s",
-		async (_, reports, answer) => {
-			const pane = await stillPane("pane-restart");
-			const res = await fetch(`${base}/api/sessions/pane-restart/prompt`, {
-				method: "POST",
-				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-				body: JSON.stringify({ text: "hi", id: "p-restart" }),
-			});
-			expect(res.status).toBe(202);
-			const { lifetime } = (await res.json()) as { lifetime: string };
-			const waiting = [{ id: "p-restart", lifetime }];
-			expect(await (await watch("pane-restart")).replayed()).toEqual([{ id: "p-restart", outcome: "sent" }]);
-			expect(await ask("pane-restart", waiting)).toEqual([{ id: "p-restart", outcome: "sent" }]);
-			await restart();
-			expect(await (await watch("pane-restart")).replayed()).toEqual([]);
-			expect(await ask("pane-restart", waiting)).toEqual([]);
-			await pane.report(reports);
-			expect(await ask("pane-restart", waiting)).toEqual(answer);
-		},
-	);
+	it("replays taken and queued prompts for the same row after a daemon restart", async () => {
+		const pane = await tmuxPane("pane-restart");
+		const res = await fetch(`${base}/api/sessions/${pane.row}/prompt`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ text: "first", id: "p-first" }),
+		});
+		expect(res.status).toBe(202);
+		const { lifetime } = (await res.json()) as { lifetime: string };
+		expect(await prompt(pane.row, { text: "second", id: "p-second" })).toBe(202);
+		const waiting = ["p-first", "p-second"].map((id) => ({ id, lifetime }));
+		const outcomes: PromptOutcome[] = [
+			{ id: "p-first", outcome: "taken" },
+			{ id: "p-second", outcome: "queued" },
+		];
+		await pane.deliver();
+		expect(await ask(pane.row, waiting)).toEqual(outcomes);
+
+		await restart();
+		await pane.report(outcomes);
+		expect(await pane.beat()).toMatchObject({ messages: [], wantReport: true });
+		expect(await (await watch(pane.row)).replayed()).toEqual([]);
+		expect(await ask(pane.row, waiting)).toEqual([]);
+		await pane.report(outcomes);
+		expect(await ask(pane.row, waiting)).toEqual(outcomes);
+		expect(await (await watch(pane.row)).replayed()).toEqual(outcomes);
+		expect((await status(pane.row)).outcomes).toEqual(outcomes);
+
+		await pane.unregister();
+		expect(await ask(pane.row, waiting)).toEqual([
+			{ id: "p-first", outcome: "taken" },
+			{ id: "p-second", outcome: "lost", reason: "pane_gone" },
+		]);
+	});
 
 	it("ignores an id asked about with no lifetime", async () => {
 		const pane = await stillPane("pane-unaged");
@@ -383,7 +393,7 @@ describe("a prompt's outcome, back to the phone by its id", () => {
 			const ids = messages.flatMap((m) => (m.type === "prompt" && m.id ? [m.id] : []));
 			await report(ids.map((id, i) => ({ id, outcome: i ? "queued" : "taken" })));
 		};
-		return { row, beat, report, deliver };
+		return { row, beat, report, deliver, unregister: () => client.unregister(id, "quit") };
 	}
 
 	async function reap(id: string) {
@@ -470,11 +480,15 @@ describe("a prompt's outcome, back to the phone by its id", () => {
 		]);
 	});
 
-	it("shows only the outcomes of prompts the daemon delivered to that pane", async () => {
+	it("ignores sent, refused and lost reports for prompts the daemon does not know", async () => {
 		await fakePane("pane-own");
 		await new OrchestratorClient().remoteReport("pane-own", {
 			models: [],
-			outcomes: [{ id: "p-never-sent", outcome: "taken" }],
+			outcomes: [
+				{ id: "p-sent", outcome: "sent" },
+				{ id: "p-refused", outcome: "refused", reason: "busy" },
+				{ id: "p-lost", outcome: "lost", reason: "dequeued" },
+			],
 		});
 		expect(await status("pane-own")).toMatchObject({ outcomes: [] });
 	});
@@ -546,14 +560,15 @@ describe("prompt delivery, fed by the row table", () => {
 		expect(f.outcomes()).toEqual([]);
 	});
 
-	it("settles what its pane reports of the prompts its row was given, and nothing else", async () => {
+	it("accepts an unknown taken prompt without moving a prompt already known to another row", async () => {
 		const f = await delivering();
 		f.supervisor.delivery.reported(ROW, [
 			{ id: "p-given", outcome: "taken" },
-			{ id: "p-never-sent", outcome: "taken" },
+			{ id: "p-from-pane", outcome: "taken" },
 		]);
 		f.supervisor.delivery.reported("row-other", [{ id: "p-inbox", outcome: "taken" }]);
-		expect(f.outcomes()).toEqual([given("taken"), inbox("sent")]);
+		expect(f.outcomes()).toEqual([given("taken"), inbox("sent"), { id: "p-from-pane", outcome: "taken" }]);
+		expect(f.supervisor.delivery.outcomes("row-other")).toEqual([]);
 	});
 
 	it.each<[string, (f: Awaited<ReturnType<typeof delivering>>) => void, PromptOutcome[]]>([
@@ -585,7 +600,7 @@ describe("prompt delivery, fed by the row table", () => {
 		],
 	])("ends what its row's inbox and its pane hold when its pane ends: %s", async (_, ends, outcomes) => {
 		const f = await delivering();
-		ends(f);
+		await ends(f);
 		expect(f.outcomes()).toEqual(outcomes);
 	});
 

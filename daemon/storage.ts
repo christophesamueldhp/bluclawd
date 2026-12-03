@@ -1,20 +1,37 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 import { getDeletedPath, getInstancesPath, getWakeupsPath } from "./config.ts";
 import { ensureOwnerOnlyServerDir } from "./paths.ts";
 import type { ActiveRun } from "./run-queue.ts";
 import { type StoredRow, storedRow } from "./types.ts";
-import type { HeldWakeups } from "./wakeups.ts";
+import type { StoredWakeups } from "./wakeups.ts";
 
 type TmuxSessionName = string;
 type SessionFilePath = string;
 type EpochMs = number;
 
 export interface DeletedRow {
-	paneId?: TmuxSessionName;
+	rowId?: string;
+	paneId?: string;
+	pane?: TmuxSessionName;
 	sessionFile?: SessionFilePath;
 	goneAt?: EpochMs;
+	resumed?: true;
 }
+
+const silentRow = Type.Object({
+	rowId: Type.String(),
+	paneId: Type.String(),
+	pane: Type.String(),
+	sessionFile: Type.Optional(Type.String()),
+	cwd: Type.String(),
+	createdAt: Type.String(),
+	parent: Type.Optional(Type.String()),
+});
+type SilentRow = Static<typeof silentRow>;
+const silentRowsPath = (dir: string) => join(dir, "silent.json");
 
 function writeJsonAtomically(path: string, value: unknown): void {
 	const tmpPath = `${path}.tmp`;
@@ -56,16 +73,30 @@ export function saveDeleted(dir: string, deleted: DeletedRow[]): void {
 	writeJsonAtomically(getDeletedPath(dir), deleted);
 }
 
-export function loadWakeups(dir: string): HeldWakeups[] {
+export function loadSilent(dir: string): SilentRow[] {
 	try {
-		const parsed = JSON.parse(readFileSync(getWakeupsPath(dir), "utf-8")) as HeldWakeups[];
+		const parsed: unknown = JSON.parse(readFileSync(silentRowsPath(dir), "utf-8"));
+		return Array.isArray(parsed) ? parsed.filter((row) => Value.Check(silentRow, row)) : [];
+	} catch {
+		return [];
+	}
+}
+
+export function saveSilent(dir: string, silent: SilentRow[]): void {
+	ensureOwnerOnlyServerDir(dir);
+	writeJsonAtomically(silentRowsPath(dir), silent);
+}
+
+export function loadWakeups(dir: string): StoredWakeups[] {
+	try {
+		const parsed = JSON.parse(readFileSync(getWakeupsPath(dir), "utf-8")) as StoredWakeups[];
 		return Array.isArray(parsed) ? parsed : [];
 	} catch {
 		return [];
 	}
 }
 
-export function saveWakeups(dir: string, held: HeldWakeups[]): void {
+export function saveWakeups(dir: string, held: StoredWakeups[]): void {
 	ensureOwnerOnlyServerDir(dir);
 	writeJsonAtomically(getWakeupsPath(dir), held);
 }

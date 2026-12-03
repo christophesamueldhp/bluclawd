@@ -2,20 +2,26 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { isPiInstall } from "../../daemon/pi-install.ts";
 import { processAlive, processGroupAlive, processStarted } from "../../daemon/processes.ts";
-import { type RunOwner, runOwnerSchema } from "./nested-runtime.ts";
-import type { PaneChildState, RpcHostSpec, RpcHostState } from "./rpc-host.ts";
+import {
+	claimedHost,
+	claimPath,
+	type RpcHostSpec,
+	type RunOwner,
+	readHostSpec,
+	storeLaunch,
+} from "../../daemon/run-host-spec.ts";
+import type { PaneChildState, RpcHostState } from "./rpc-host.ts";
 import type { RunDefinition } from "./rpc-runs.ts";
 import { isRunSandboxInputs } from "./run-sandbox-inputs.ts";
 import type { IsolatedWorkspace } from "./run-worktree.ts";
 import { writeAtomicPrivateFile } from "./storage.ts";
 
-const specPath = (runDir: string) => join(runDir, "rpc-spec.json");
+export { storeLaunch } from "../../daemon/run-host-spec.ts";
+
 const statePath = (runDir: string) => join(runDir, "rpc-host.json");
 const childPath = (runDir: string) => join(runDir, "pane-child.json");
-const claimPath = (runDir: string, generation: number) => join(runDir, "hosts", String(generation));
 
 export function runDefinitionPath(runDir: string, generation: number): string {
 	return generation ? join(runDir, "generations", `${generation}.json`) : join(runDir, "definition.json");
@@ -40,11 +46,12 @@ function readJson(path: string): unknown {
 
 export function generationDefinition(runDir: string, generation: number): RunDefinition | undefined {
 	const definition = readJson(runDefinitionPath(runDir, generation)) as RunDefinition | undefined;
-	const { tools, deny, cwd, admitted, instructions, sandbox } = definition ?? {};
+	const { tools, deny, cwd, admitted, instructions, sandbox, pi } = definition ?? {};
 	const valid =
 		Array.isArray(tools) &&
 		Array.isArray(deny) &&
 		(sandbox === undefined || isRunSandboxInputs(sandbox)) &&
+		(pi === undefined || isPiInstall(pi)) &&
 		typeof cwd === "string" &&
 		typeof instructions === "string" &&
 		typeof admitted?.provider === "string" &&
@@ -69,8 +76,15 @@ export function runWorkspace(runDir: string, through = 0): IsolatedWorkspace | u
 }
 
 const readState = (runDir: string) => readJson(statePath(runDir)) as RpcHostState | undefined;
-const readSpec = (runDir: string) => readJson(specPath(runDir)) as RpcHostSpec | undefined;
 const readChild = (runDir: string) => readJson(childPath(runDir)) as PaneChildState | undefined;
+
+function readSpec(runDir: string): RpcHostSpec | undefined {
+	try {
+		return readHostSpec(runDir);
+	} catch {
+		return undefined;
+	}
+}
 
 export function runOwnerAlive({ runDir, generation }: RunOwner): boolean {
 	const state = readState(runDir);
@@ -95,15 +109,6 @@ export function readRunHost(
 	const state = readState(runDir);
 	if (state?.generation !== generation) return undefined;
 	return pane ? withPaneChild(runDir, state) : state;
-}
-
-function claimedHost(runDir: string, generation: number): number | undefined {
-	try {
-		const pid = Number(readFileSync(claimPath(runDir, generation), "utf8"));
-		return pid > 0 ? pid : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 /**
@@ -204,51 +209,11 @@ export function narrowGeneration(runDir: string, generation: number, definition:
 	writeAtomicPrivateFile(runDefinitionPath(runDir, generation), JSON.stringify(definition, null, 2));
 }
 
-export function storeLaunch(runDir: string, spec: RpcHostSpec): void {
-	writeAtomicPrivateFile(specPath(runDir), JSON.stringify(spec));
-}
-
 export function movePane(runDir: string, generation: number, parent: string): boolean {
 	const spec = readSpec(runDir);
 	if (spec?.generation !== generation || !spec.pane) return false;
 	storeLaunch(runDir, { ...spec, pane: { ...spec.pane, parent } });
 	return true;
-}
-
-const forkLaunchSchema = Type.Object({
-	systemPrompt: Type.String(),
-	full: Type.Optional(Type.Object({ source: Type.String(), version: Type.String(), task: Type.String() })),
-});
-const promptImagesSchema = Type.Array(
-	Type.Object({
-		type: Type.Literal("image"),
-		mimeType: Type.String(),
-		data: Type.String(),
-	}),
-);
-
-function validateUntrustedRpcHostSpec(value: unknown): value is RpcHostSpec {
-	const spec = value as Partial<RpcHostSpec> | null;
-	const text = (field: unknown) => typeof field === "string";
-	return (
-		typeof spec === "object" &&
-		spec !== null &&
-		Array.isArray(spec.args) &&
-		spec.args.every(text) &&
-		text(spec.cwd) &&
-		text(spec.agentDir) &&
-		text(spec.prompt) &&
-		(spec.promptImages === undefined || Value.Check(promptImagesSchema, spec.promptImages)) &&
-		text(spec.model?.provider) &&
-		text(spec.model?.id) &&
-		text(spec.model?.thinkingLevel) &&
-		Number.isInteger(spec.generation) &&
-		(spec.generation ?? -1) >= 0 &&
-		(spec.sessionFile === undefined || text(spec.sessionFile)) &&
-		(spec.fork === undefined || Value.Check(forkLaunchSchema, spec.fork)) &&
-		(spec.owner === undefined || Value.Check(runOwnerSchema, spec.owner)) &&
-		(spec.pane === undefined || (text(spec.pane?.session) && text(spec.pane?.parent)))
-	);
 }
 
 type ChildRecord = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle">;
@@ -264,8 +229,7 @@ export interface HostSeat {
 const dropEarlierPaneChildState = (runDir: string) => rmSync(childPath(runDir), { force: true });
 
 export function claimGeneration(runDir: string, hostPid = process.pid): HostSeat | undefined {
-	const spec: unknown = JSON.parse(readFileSync(specPath(runDir), "utf8"));
-	if (!validateUntrustedRpcHostSpec(spec)) throw new Error(`${specPath(runDir)} is not a run's spec`);
+	const spec = readHostSpec(runDir);
 	const { generation } = spec;
 	const claim = claimPath(runDir, generation);
 	mkdirSync(dirname(claim), { recursive: true, mode: 0o700 });

@@ -14,15 +14,15 @@
 // alive, refuses prompts (409 `session_silent`) and answers no status; the app sees it on the next list.
 // Creating `<dir>/reply` makes Alpha stream a reply that runs a tool (see streamReply), listed
 // working until it ends, as a pane mid-turn is. While
-// `<dir>/held` exists Gamma's heartbeat takes nothing, and creating `<dir>/restart` then starts
-// prompt delivery afresh, as a daemon restart does. The app, asking about the prompts it still
-// waits on, is answered lost (daemon_restarted). While `<dir>/closed` exists no terminal on the Mac
+// `<dir>/held` exists Gamma's heartbeat takes nothing. Creating `<dir>/restart` starts a new
+// delivery lifetime and Gamma reports its outcomes again. Held prompts are lost (daemon_restarted)
+// while taken and queued prompts keep their outcomes. While `<dir>/closed` exists no terminal on the Mac
 // shows pi, so every change is refused (409 `pi_not_open`) and the app only reads.
 import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { InstanceSummary, PaneMessage } from "../daemon/ipc/protocol.ts";
+import type { InstanceSummary, PaneMessage, PromptOutcome } from "../daemon/ipc/protocol.ts";
 import { PromptDelivery } from "../daemon/remote/delivery.ts";
 import { type RemoteServer, startRemoteServer } from "../daemon/remote/http.ts";
 import { RemoteStore } from "../daemon/remote/pairing.ts";
@@ -63,7 +63,7 @@ const gamma = pane("pi-gamma", "Gamma", "session-gamma");
 const panes = [alpha, pane("pi-beta", "Beta", "session-beta"), gamma];
 let replying = false;
 const busy = () => existsSync(join(dir, "busy"));
-const queued: string[] = [];
+const gammaOutcomes = new Map<string, PromptOutcome>();
 let quit = false;
 let quietAt = new Date().toISOString();
 let wasBusy = false;
@@ -80,6 +80,12 @@ let server: RemoteServer | undefined;
 let delivery = new PromptDelivery();
 delivery.settledByPaneGoing = (id) => server?.status(id);
 const GAMMA_HEARTBEAT_MS = 500;
+function reportGamma(outcomes: PromptOutcome[]): void {
+	for (const outcome of outcomes) gammaOutcomes.set(outcome.id, outcome);
+	delivery.reported(gamma.id, outcomes);
+	server?.status(gamma.id);
+}
+
 async function send(id: string, message: PaneMessage): Promise<boolean> {
 	console.log("sent", id, JSON.stringify(message));
 	delivery.queue(id, message);
@@ -93,14 +99,12 @@ async function send(id: string, message: PaneMessage): Promise<boolean> {
 			}
 			delivery.take(id, gamma.id);
 			if (existsSync(join(dir, "compacting")))
-				delivery.reported(id, [{ id: promptId, outcome: "refused", reason: "compacting" }]);
+				reportGamma([{ id: promptId, outcome: "refused", reason: "compacting" }]);
 			else {
 				const outcome = busy() ? "queued" : "taken";
 				if (outcome === "taken") append(gamma.sessionFile, "user", message.text);
-				else queued.push(promptId);
-				delivery.reported(id, [{ id: promptId, outcome }]);
+				reportGamma([{ id: promptId, outcome }]);
 			}
-			server?.status(id);
 		}, GAMMA_HEARTBEAT_MS);
 	}
 	return true;
@@ -219,18 +223,18 @@ setInterval(() => {
 	const dequeue = join(dir, "dequeue");
 	if (existsSync(dequeue)) {
 		rmSync(dequeue);
-		delivery.reported(
-			gamma.id,
-			queued.splice(0).map((id) => ({ id, outcome: "lost", reason: "dequeued" })),
+		reportGamma(
+			[...gammaOutcomes.values()]
+				.filter(({ outcome }) => outcome === "queued")
+				.map(({ id }) => ({ id, outcome: "lost", reason: "dequeued" })),
 		);
-		server?.status(gamma.id);
 	}
 	const restart = join(dir, "restart");
 	if (existsSync(restart)) {
 		rmSync(restart);
 		delivery = new PromptDelivery();
 		delivery.settledByPaneGoing = (id) => server?.status(id);
-		server?.status(gamma.id);
+		if (!quit) reportGamma([...gammaOutcomes.values()]);
 	}
 	if (!quit && existsSync(join(dir, "quit"))) {
 		quit = true;

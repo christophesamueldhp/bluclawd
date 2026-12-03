@@ -353,6 +353,28 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 		},
 	);
 
+	it("keeps nested runs on RPC when the user's session is in print mode in agent view's tmux", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const pi = await startRealPi({ runsInPanes: true });
+		real = pi;
+		const finish = join(pi.agentDir, "finish.go");
+		pi.script("main", [
+			{ tool: "subagent", args: { agent: relay, name: "lead", task: "Delegate to an explorer." } },
+			{ text: "done" },
+		]);
+		pi.script("lead", [
+			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look." } },
+			{ text: "delegated" },
+		]);
+		pi.script("look", [{ text: "Looked.", until: finish }]);
+		pi.start(["-p", "--", "delegate"]);
+		await pi.waitForRequests("look", 1);
+		const { record } = runNamed(pi.agentDir, "look");
+		expect(pi.tmux.hasSession(runPaneSession(record.runId, record.generation))).toBe(false);
+		writeFileSync(finish, "");
+		await pi.waitForRequests("main", 2);
+	});
+
 	it.each(["pi", "host"])(
 		"stops a nested run before reporting its orchestrator run's %s crash",
 		{ timeout: piStartsTimeout(3) },

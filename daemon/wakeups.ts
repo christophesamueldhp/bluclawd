@@ -143,7 +143,7 @@ const PS_LSTART_SLACK_MS = 1500;
 export function processAlive({ pid, startedAt }: ProcessId): boolean {
 	if (!pidAlive(pid)) return false;
 	const at = processStart(pid);
-	return at !== undefined && Math.abs(at - startedAt) < PS_LSTART_SLACK_MS;
+	return at === undefined || Math.abs(at - startedAt) < PS_LSTART_SLACK_MS;
 }
 
 export interface HeldWakeups {
@@ -160,18 +160,22 @@ const RECHECK_MS = 30_000;
 const REOPEN_WAIT_MS = 90_000;
 const MAX_REOPENS = 3;
 
+type ReopenRetry = { kind: "retry"; at: number; attempts: number; pane?: string };
+type ReopenState = ReopenRetry | { kind: "stopped" };
+export type StoredWakeups = HeldWakeups & { reopen?: ReopenState };
+
 export interface WakeupKeeperDeps {
 	dir: string;
 	now: () => number;
 	alive: (holder: ProcessId) => boolean;
 	pending: typeof readPendingWakeups;
-	reopen: (held: HeldWakeups) => unknown;
+	reopen: (held: HeldWakeups) => "busy" | "started" | { pane: string };
+	paneMayBeAlive?: (pane: string) => boolean;
 	log: (line: string) => void;
 }
 
 export class WakeupKeeper {
-	private readonly held: Map<string, HeldWakeups>;
-	private readonly reopened = new Map<string, { at: number; times: number }>();
+	private readonly held: Map<string, StoredWakeups>;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly deps: WakeupKeeperDeps;
 
@@ -185,11 +189,10 @@ export class WakeupKeeper {
 		);
 	}
 
-	hold(handed: HeldWakeups): void {
-		const held = { ...handed, wakeups: validWakeupRecords(handed.wakeups, this.deps.log) };
-		if (held.wakeups.length > 0) this.held.set(held.sessionFile, held);
-		else this.held.delete(held.sessionFile);
-		this.reopened.delete(held.sessionFile);
+	hold({ sessionFile, cwd, label, holder, launch, wakeups }: HeldWakeups): void {
+		const pending = validWakeupRecords(wakeups, this.deps.log);
+		if (pending.length > 0) this.held.set(sessionFile, { sessionFile, cwd, label, holder, launch, wakeups: pending });
+		else this.held.delete(sessionFile);
 		this.saveOrRetryOnNextChange();
 		this.check();
 	}
@@ -197,7 +200,6 @@ export class WakeupKeeper {
 	drop(sessionFile: string): void {
 		const ids = [...this.pending(sessionFile), ...(this.held.get(sessionFile)?.wakeups ?? [])].map(({ id }) => id);
 		cancelledForGood(this.deps.dir, ids);
-		this.reopened.delete(sessionFile);
 		if (this.held.delete(sessionFile)) this.saveOrRetryOnNextChange();
 	}
 
@@ -205,19 +207,23 @@ export class WakeupKeeper {
 		return [...this.held.values()];
 	}
 
+	hasLiveHolder(sessionFile: string): boolean {
+		const held = this.held.get(sessionFile);
+		return held !== undefined && this.holderMayBeAlive(held);
+	}
+
+	private holderMayBeAlive(held: StoredWakeups): boolean {
+		const pane = held.reopen?.kind === "retry" ? held.reopen.pane : undefined;
+		return this.deps.alive(held.holder) || (pane !== undefined && this.deps.paneMayBeAlive?.(pane) === true);
+	}
+
 	check(): void {
 		const now = this.deps.now();
 		let changed = false;
 		for (const held of [...this.held.values()]) {
-			if (!held.wakeups.some((wakeup) => wakeup.dueAt <= now) || this.deps.alive(held.holder)) continue;
-			const last = this.reopened.get(held.sessionFile);
-			if (last && now - last.at < REOPEN_WAIT_MS) continue;
-			if (last && last.times >= MAX_REOPENS) {
-				this.held.delete(held.sessionFile);
-				this.reopened.delete(held.sessionFile);
-				changed = true;
-				continue;
-			}
+			const last = held.reopen;
+			if (last?.kind === "stopped" || (last && now - last.at < REOPEN_WAIT_MS)) continue;
+			if (!held.wakeups.some((wakeup) => wakeup.dueAt <= now) || this.holderMayBeAlive(held)) continue;
 			const pending = this.pending(held.sessionFile).filter(
 				(wakeup) => !cancelledByDelete(wakeup.id, this.deps.dir),
 			);
@@ -226,10 +232,9 @@ export class WakeupKeeper {
 				this.held.delete(held.sessionFile);
 				continue;
 			}
-			this.held.set(held.sessionFile, { ...held, wakeups: pending });
-			if (!pending.some((wakeup) => wakeup.dueAt <= now)) continue;
-			this.reopened.set(held.sessionFile, { at: now, times: (last?.times ?? 0) + 1 });
-			this.tryReopen(held);
+			const current = { ...held, wakeups: pending };
+			if (pending.some((wakeup) => wakeup.dueAt <= now)) current.reopen = this.tryReopen(current, now, last);
+			this.held.set(held.sessionFile, current);
 		}
 		if (changed) this.saveOrRetryOnNextChange();
 		this.arm(now);
@@ -242,7 +247,11 @@ export class WakeupKeeper {
 
 	private arm(now: number): void {
 		this.stop();
-		const next = Math.min(...[...this.held.values()].flatMap((held) => held.wakeups.map((wakeup) => wakeup.dueAt)));
+		const next = Math.min(
+			...[...this.held.values()].flatMap((held) =>
+				held.reopen?.kind === "stopped" ? [] : held.wakeups.map((wakeup) => wakeup.dueAt),
+			),
+		);
 		if (!Number.isFinite(next)) return;
 		this.timer = setTimeout(() => this.check(), next > now ? Math.min(next - now, RECHECK_MS) : RECHECK_MS);
 		this.timer.unref();
@@ -252,13 +261,29 @@ export class WakeupKeeper {
 		return validWakeupRecords(this.deps.pending(sessionFile, this.deps.log), this.deps.log);
 	}
 
-	private tryReopen(held: HeldWakeups): void {
-		(async () => this.deps.reopen(held))().catch(() => undefined);
+	private tryReopen(held: HeldWakeups, now: number, last: ReopenRetry | undefined): ReopenState | undefined {
+		const attempts = (last?.attempts ?? 0) + 1;
+		if (attempts > MAX_REOPENS) return this.stopReopening(held.sessionFile, "pi did not take the wake-ups");
+		try {
+			const result = this.deps.reopen(held);
+			if (result === "busy") return last;
+			if (typeof result === "object") return { kind: "retry", at: now, attempts, pane: result.pane };
+		} catch (error) {
+			if (attempts === MAX_REOPENS) {
+				return this.stopReopening(held.sessionFile, error instanceof Error ? error.message : String(error));
+			}
+		}
+		return { kind: "retry", at: now, attempts };
+	}
+
+	private stopReopening(sessionFile: string, reason: string): ReopenState {
+		this.deps.log(`Stopped reopening ${sessionFile} after ${MAX_REOPENS} failed attempts: ${reason}`);
+		return { kind: "stopped" };
 	}
 
 	private saveOrRetryOnNextChange(): boolean {
 		try {
-			saveWakeups(this.deps.dir, this.list());
+			saveWakeups(this.deps.dir, [...this.held.values()]);
 			return true;
 		} catch {
 			return false;

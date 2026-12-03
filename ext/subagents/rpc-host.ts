@@ -2,20 +2,15 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ImageContent } from "@earendil-works/pi-ai";
-import { OrchestratorClient, piPackageRoot } from "../../daemon/orchestrator-client.ts";
-import { type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
+import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
+import { checkPiInstall, type PiInstall, piGone, readPiInstall } from "../../daemon/pi-install.ts";
+import type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
+import { hostSafeEnv, type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
-import { type StartedPi, startGeneration } from "./generation-protocol.ts";
+import { promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
-import {
-	NESTED_WORK_STATUS,
-	RPC_PROVIDER_EXTENSIONS_ENV,
-	RUN_OWNER_ENV,
-	RUN_SLOT_ENV,
-	type RunOwner,
-} from "./nested-runtime.ts";
+import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import {
 	APPROVAL_CHECK_MS,
 	dialogAnswer,
@@ -36,21 +31,7 @@ import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
 
-export interface RpcHostSpec {
-	args: string[];
-	cwd: string;
-	agentDir: string;
-	prompt: string;
-	promptImages?: ImageContent[];
-	model: { provider: string; id: string; thinkingLevel: string };
-	generation: number;
-	sessionFile?: string;
-	fork?: { systemPrompt: string; full?: { source: string; version: string; task: string } };
-	orchestrates?: true;
-	owner?: RunOwner;
-	contained?: true;
-	pane?: { session: string; parent: string };
-}
+export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
 export interface RpcHostState {
 	hostPid: number;
@@ -82,7 +63,15 @@ export { ORCHESTRATOR_ABSENT_AFTER_MS } from "./run-approvals.ts";
 const DIALOGS = ["select", "confirm", "input", "editor"];
 const HOST_FILE = fileURLToPath(import.meta.url);
 
-export function prepareRpcHost(runDir: string, spec: RpcHostSpec): RunHostLaunch {
+export function prepareRpcHost({
+	runDir,
+	spec,
+	pi,
+}: {
+	runDir: string;
+	spec: RpcHostSpec;
+	pi?: PiInstall;
+}): RunHostLaunch {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(
 			(entry): entry is [string, string] =>
@@ -90,36 +79,14 @@ export function prepareRpcHost(runDir: string, spec: RpcHostSpec): RunHostLaunch
 				(keptByRuns(entry[0]) || (spec.orchestrates === true && entry[0] === RPC_PROVIDER_EXTENSIONS_ENV)),
 		),
 	);
-	return { runDir, env, ...(spec.pane ? { pane: spec.pane.session } : {}) };
-}
-
-function piRuntime(): { entry: string; version: string | undefined } {
-	const root =
-		process.env.PI_PACKAGE_ROOT ??
-		piPackageRoot(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
-	if (!root) throw new Error("pi's install was not found");
-	const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-	if (
-		!manifest ||
-		typeof manifest !== "object" ||
-		!("bin" in manifest) ||
-		!manifest.bin ||
-		typeof manifest.bin !== "object" ||
-		!("pi" in manifest.bin) ||
-		typeof manifest.bin.pi !== "string"
-	)
-		throw new Error(`${root} names no pi to start`);
-	return {
-		entry: join(root, manifest.bin.pi),
-		version: "version" in manifest && typeof manifest.version === "string" ? manifest.version : undefined,
-	};
+	return { runDir, env, ...(!spec.owner && pi && { pi }), ...(spec.pane ? { pane: spec.pane.session } : {}) };
 }
 
 const ENDPOINT_ENV = ["PI_SERVER_DIR", "TMUX", "TMUX_PANE"];
 
 function childEnv(env: NodeJS.ProcessEnv, runDir: string, spec: RpcHostSpec): NodeJS.ProcessEnv {
 	const kept = Object.fromEntries(
-		Object.entries(env).filter(
+		Object.entries(hostSafeEnv(env)).filter(
 			([key]) =>
 				(keptByRuns(key) && !ENDPOINT_ENV.includes(key)) ||
 				(spec.orchestrates && (key === "PI_SERVER_DIR" || key === RPC_PROVIDER_EXTENSIONS_ENV)),
@@ -140,7 +107,7 @@ function paneChildEnv(
 	pane: NonNullable<RpcHostSpec["pane"]>,
 	spec: RpcHostSpec,
 ): NodeJS.ProcessEnv {
-	const kept = Object.entries(own).filter(
+	const kept = Object.entries(hostSafeEnv(own)).filter(
 		(entry): entry is [string, string] =>
 			entry[1] !== undefined && (ENDPOINT_ENV.includes(entry[0]) || /^PI_\w*(DIR|ROOT)$/.test(entry[0])),
 	);
@@ -227,7 +194,7 @@ function generationProcesses(runDir: string, generation: number, child: ChildPro
 	};
 }
 
-async function host(runDir: string): Promise<void> {
+async function host(runDir: string, expectedVersion: string | undefined): Promise<void> {
 	const seat = claimGeneration(runDir);
 	if (!seat) return;
 	const { spec } = seat;
@@ -251,7 +218,18 @@ async function host(runDir: string): Promise<void> {
 			process.kill(process.pid, "SIGTERM");
 		}, 500);
 	try {
-		const pi = piRuntime();
+		const root = process.env.PI_PACKAGE_ROOT;
+		const checked =
+			root && expectedVersion !== undefined ? checkPiInstall({ root, version: expectedVersion }) : undefined;
+		if (checked && !checked.ok) {
+			seat.save({ notStarted: checked.reason });
+			return;
+		}
+		const pi = checked?.install ?? (root && readPiInstall(root));
+		if (!pi) {
+			seat.save({ notStarted: expectedVersion ? piGone(expectedVersion) : "its pi installation was not found" });
+			return;
+		}
 		const snapshot = spec.fork?.full;
 		const full = snapshot?.version === pi.version ? snapshot : undefined;
 		if (snapshot && !full) rmSync(snapshot.source, { force: true });
@@ -416,7 +394,10 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 		}
 	});
 	request({ type: "get_state" }).then(
-		(reply) => work.started(reply.data as StartedPi),
+		async (reply) => {
+			await work.started(reply.data as StartedPi);
+			if (!promptsFirst(spec)) work.end();
+		},
 		() => {},
 	);
 
@@ -554,7 +535,7 @@ function isEntry(): boolean {
 
 if (isEntry()) {
 	const runDir = process.argv[2];
-	host(runDir).then(
+	host(runDir, process.argv[3]).then(
 		() => process.exit(0),
 		(error: unknown) => {
 			try {

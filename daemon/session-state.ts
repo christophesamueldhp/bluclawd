@@ -1,4 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 
 export type SessionOutcome = "done" | "failed" | "stopped";
 
@@ -57,6 +59,31 @@ function tryAssistantOutcome(line: string): ReturnType<typeof outcomeOf> | undef
 }
 
 const TAIL_BYTES = 16 * 1024;
+const sessionHeader = Type.Object({ type: Type.Literal("session"), id: Type.String() });
+
+export function readSessionId(sessionFile: string): string | undefined {
+	let fd: number | undefined;
+	try {
+		fd = openSync(sessionFile, "r");
+		const buffer = Buffer.alloc(4096);
+		const parts: Buffer[] = [];
+		for (let size = readSync(fd, buffer); size > 0; size = readSync(fd, buffer)) {
+			const chunk = buffer.subarray(0, size);
+			const newline = chunk.indexOf(0x0a);
+			if (newline >= 0) {
+				parts.push(chunk.subarray(0, newline));
+				break;
+			}
+			parts.push(Buffer.from(chunk));
+		}
+		const header: unknown = JSON.parse(Buffer.concat(parts).toString("utf8"));
+		return Value.Check(sessionHeader, header) ? header.id : undefined;
+	} catch {
+		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
 
 export function readSessionTail(
 	sessionFile: string,

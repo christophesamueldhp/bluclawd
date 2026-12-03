@@ -6,6 +6,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMessage, SessionUsage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
+import { checkPiInstall, type PiInstall, piGone } from "../../daemon/pi-install.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { type RunHostLaunch, runPaneSession, runQueueKey, type SlotClaim } from "../../daemon/run-queue.ts";
 import { diag } from "../_shared/diag.ts";
@@ -130,6 +131,7 @@ export interface RpcLaunch {
 	worktreeMade?: boolean;
 	keepWorktree?: boolean;
 	recovered?: RpcHostSpec;
+	currentPane?: string;
 	recheck(): string | undefined;
 }
 
@@ -142,6 +144,7 @@ export interface RunDefinition extends AgentDefinition {
 	cwd: string;
 	projectTrusted: boolean;
 	admitted: { provider: string; modelId: string; thinkingLevel: string };
+	pi?: PiInstall;
 	workspace?: IsolatedWorkspace;
 	shell?: { runId: string; runDir: string };
 	sandbox?: RunSandboxInputs;
@@ -447,10 +450,7 @@ const untakenText = (count: number, runDir: string, generation: number) =>
 
 function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunch): RpcHostSpec {
 	const { recovered } = launch;
-	if (recovered) {
-		if (recovered.pane) movePane(launch.runDir, record.generation, recovered.pane.parent);
-		return recovered;
-	}
+	if (recovered) return recovered;
 	const instructions = join(launch.runDir, "instructions.md");
 	const owner = currentRunOwner();
 	const orchestrates = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool));
@@ -492,13 +492,27 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 	return spec;
 }
 
+function recoveredLaunch(record: Readonly<SubagentRunRecord>, launch: RpcLaunch, spec: RpcHostSpec): RpcHostSpec {
+	const { parentPane } = launch;
+	if (spec.pane?.parent === parentPane) return spec;
+	const pane = parentPane
+		? { session: runPaneSession(record.runId, record.generation), parent: parentPane }
+		: undefined;
+	const args =
+		Boolean(pane) === Boolean(spec.pane)
+			? spec.args
+			: rpcArgs(launch, join(launch.runDir, "instructions.md"), runDefinitionPath(launch.runDir, record.generation));
+	return { ...spec, args, pane };
+}
+
 export async function executeRpcRun(
 	{ record, signal, controller }: SubagentRunExecuteParams,
 	launch: RpcLaunch,
 	deps: RpcRunDeps,
 ): Promise<SubagentRunOutcome> {
 	const { workspace, recovered } = launch;
-	const spec = prepareGeneration(record, launch);
+	const { pi } = launch.definition;
+	let spec = prepareGeneration(record, launch);
 	let relayed = relayedRunOutbox(launch.runDir, record.generation);
 	const handed = new Map<number, HeldForGood>();
 	const relay = () => {
@@ -523,23 +537,27 @@ export async function executeRpcRun(
 		relayed = held;
 		markRunOutboxRelayed(launch.runDir, record.generation, relayed);
 	};
-	const sealUnstartedGeneration = () => {
-		if (workspace && !launch.sessionFile && !launch.worktreeMade) {
+	const sealUnstartedGeneration = (keepWorktree = false) => {
+		if (workspace && !launch.sessionFile && !launch.worktreeMade && !keepWorktree) {
 			discardWorktree(workspace, { agentDir: launch.agentDir, runId: record.runId, runDir: launch.runDir });
 		}
 		const untaken = sealRunInbox(launch.runDir, record.generation).length;
 		return untaken ? `; ${untakenText(untaken, launch.runDir, record.generation)}.` : "";
 	};
-	const didNotStart = (reason: string): SubagentRunOutcome => {
+	const didNotStart = (
+		reason: string,
+		missingPi = pi !== undefined && reason === piGone(pi.version),
+	): SubagentRunOutcome => {
 		if (record.deliveryMode === "background" && !deps.reports.awaited(record.runId)) deps.notStarted(reason);
 		return {
-			status: launch.sessionFile ? "closed" : "failed",
+			status: launch.sessionFile && !missingPi ? "closed" : "failed",
 			summaryText: "",
-			errorMessage: `It did not start: ${reason}${sealUnstartedGeneration()}`,
+			errorMessage: `It did not start: ${reason}${sealUnstartedGeneration(missingPi)}`,
+			...(missingPi && { startFailure: "pi-gone" }),
+			...(missingPi && launch.sessionFile && { transcriptPath: launch.sessionFile }),
 		};
 	};
 	let contained: RunContainment | undefined;
-	const host = prepareRpcHost(launch.runDir, spec);
 	if (
 		needsRunContainment(launch.definition.sandbox?.state) &&
 		launch.tools.some((tool) => RUN_SANDBOX_RUNTIME_TOOLS.has(tool))
@@ -579,13 +597,29 @@ export async function executeRpcRun(
 			);
 		}
 	}
+	const key = runQueueKey(record.runId, record.generation);
+	if (recovered && !taken) {
+		const checked = pi && checkPiInstall(pi);
+		if (!checked?.ok) {
+			await deps.slots.release(key).catch(() => {});
+			return didNotStart(checked?.reason ?? "its pi installation was not recorded", true);
+		}
+	}
 	const generationStartedAt = recovered ? (record.startedAt ?? Date.now()) : Date.now();
+	const desired = recovered && !taken ? recoveredLaunch(record, launch, spec) : spec;
+	const host = prepareRpcHost({ runDir: launch.runDir, spec: desired, pi });
 	const turn = taken
 		? { hostPid: taken }
 		: await startInTurn(
-				runQueueKey(record.runId, record.generation),
+				key,
 				record.parentSessionId,
-				contained ? { ...host, contained: true } : host,
+				{
+					...host,
+					...(contained && { contained: true }),
+					...(desired !== spec && {
+						recovery: { generation: desired.generation, args: desired.args, parentPane: desired.pane?.parent },
+					}),
+				},
 				() =>
 					spec.owner && !runOwnerAlive(spec.owner) ? "its orchestrator run's generation ended" : launch.recheck(),
 				deps.slots,
@@ -600,11 +634,20 @@ export async function executeRpcRun(
 		};
 	}
 	if (!("hostPid" in turn)) {
-		const reason = "refused" in turn ? turn.refused : `the daemon could not start it (${turn.error})`;
-		return didNotStart(reason);
+		if ("refused" in turn) return didNotStart(turn.refused);
+		const checked = pi && checkPiInstall(pi);
+		if (checked && !checked.ok) return didNotStart(checked.reason, true);
+		return didNotStart(`the daemon could not start it (${turn.error})`);
 	}
-	controller.markRunning();
 	const now = () => generationState(launch.runDir, record.generation, turn.hostPid);
+	if (recovered) {
+		const started = now();
+		if (started.at !== "unadmitted" && started.launch) spec = started.launch;
+		if (spec.pane && launch.currentPane && spec.pane.parent !== launch.currentPane) {
+			movePane(launch.runDir, record.generation, launch.currentPane);
+		}
+	}
+	controller.markRunning(spec.pane ? "pane" : "rpc");
 	const hostOf = (state: GenerationState) => ("hostPid" in state ? state.hostPid : turn.hostPid);
 	const gone = (found?.at === "ended" || found?.at === "lost") && found.gone === true;
 	const ended = (state: GenerationState) => gone || state.at === "ended" || state.at === "lost";
@@ -633,7 +676,7 @@ export async function executeRpcRun(
 	};
 	let awaiting = false;
 	const paneActivity = (state: GenerationState) => {
-		if (!launch.parentPane || state.at !== "hosted" || state.awaiting === awaiting) return;
+		if (!spec.pane || state.at !== "hosted" || state.awaiting === awaiting) return;
 		awaiting = state.awaiting;
 		controller.updateActivity(awaiting ? "awaiting_input" : "working");
 	};
