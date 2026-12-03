@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { subagentIntegrationCheck } from "../ext/_shared/settings.ts";
 import { startupSettings } from "../ext/_shared/startup-settings.ts";
 
 describe("startupSettings", () => {
@@ -56,5 +57,25 @@ describe("startupSettings", () => {
 		const event = { type: "session_start", reason: "startup" } as const;
 		expect(startupSettings(event, ctx(false)).settings.getShellPath()).toBeUndefined();
 		expect(startupSettings(event, ctx(true)).settings.getShellPath()).toBe("/bin/project");
+	});
+
+	it.each([null, 12, "", " \t\n"])("warns and falls back to global for an invalid project check (%j)", (value) => {
+		writeGlobal(JSON.stringify({ subagents: { integrationCheck: "make check" } }));
+		mkdirSync(join(dir, ".pi"));
+		writeFileSync(join(dir, ".pi", "settings.json"), JSON.stringify({ subagents: { integrationCheck: value } }));
+		const event = { type: "session_start", reason: "startup" } as const;
+		const warn = vi.fn();
+		expect(subagentIntegrationCheck(startupSettings(event, ctx(false)).settings, warn)).toEqual({
+			command: "make check",
+			origin: "global",
+		});
+		expect(warn).not.toHaveBeenCalled();
+		expect(subagentIntegrationCheck(startupSettings(event, ctx(true)).settings, warn)).toEqual({
+			command: "make check",
+			origin: "global",
+		});
+		expect(warn).toHaveBeenCalledExactlyOnceWith(
+			"Project subagents.integrationCheck must be a non-empty shell command. Ignoring it.",
+		);
 	});
 });
