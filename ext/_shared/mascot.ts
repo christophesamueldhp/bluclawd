@@ -237,6 +237,14 @@ export const SEQUENCES = {
 	wave,
 } satisfies Record<string, MascotFrame[]>;
 
+const MOST_CROUCH_ROWS = Math.max(
+	...Object.values(SEQUENCES).flatMap((frames) => frames.map((frame) => frame.crouchRows)),
+);
+
+export function mascotRows(glyphs: Glyphs): number {
+	return (HEIGHT + Math.ceil(MOST_CROUCH_ROWS) * CROUCH_PIXELS) / CELL[glyphs].h;
+}
+
 export type SequenceName = keyof typeof SEQUENCES;
 
 export const ENTRANCES: SequenceName[] = ["skip", "jump", "look", "spin", "wave"];
