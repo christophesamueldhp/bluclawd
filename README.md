@@ -528,10 +528,11 @@ The model calls `subagent` in one of three forms.
   time. A failed, stopped or blocked step halts the chain. A review that finds defects has completed.
   Each step names a role or resumes an earlier step.
 
-A Pane run can have a soft token budget. Set `tokenBudget` to a positive integer in the role's YAML
-frontmatter, on a single `subagent` call, or on an individual `tasks` or `chain` entry. When the role
-and the call both set a budget, the smaller value applies. Each Generation starts with the full
-budget, including when you Resume a run. With no budget set, the run is unlimited.
+A Pane run or an RPC run can have a soft token budget, including a Nested run. Set `tokenBudget` to
+a positive integer in the role's YAML frontmatter, on a single `subagent` call, or on an individual
+`tasks` or `chain` entry. When the role and the call both set a budget, the smaller value applies.
+Each Generation starts with the full budget, including when you Resume a run. With no budget set,
+the run is unlimited.
 
 The budget counts reported tokens, including cache reads and writes and turns you type into the
 pane. A Forked run's copied transcript is outside the count. The run finishes the turn that reaches

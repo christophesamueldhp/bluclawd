@@ -27,21 +27,25 @@ export function resolveTokenBudget({ role, call }: { role?: number; call?: numbe
 }
 
 type BudgetSpec = Pick<RpcHostSpec, "generation" | "tokenBudget">;
+type BudgetRun = BudgetSpec & { runDir: string };
 type BudgetReport = { kind: "missing" } | { kind: "report"; text: string };
 
-export function registerTokenBudget(pi: ExtensionAPI, runDir: string, spec: BudgetSpec): () => boolean {
-	const { tokenBudget, generation } = spec;
+export function registerTokenBudget(pi: ExtensionAPI, resolveRun: () => BudgetRun | undefined): () => boolean {
+	let budget: Required<BudgetRun> | undefined;
 	let reporting = false;
-	if (tokenBudget === undefined) return () => false;
 	let afterEntry: string | undefined;
 	let announced = false;
 	pi.on("session_start", (_event, ctx) => {
+		const run = resolveRun();
+		if (run?.tokenBudget === undefined) return;
+		budget = { ...run, tokenBudget: run.tokenBudget };
 		afterEntry = ctx.sessionManager.getEntries().at(-1)?.id;
 	});
 	pi.on("input", (event) => {
 		if (reporting) return { action: "handled" };
-		if (announced) return;
+		if (!budget || announced) return;
 		announced = true;
+		const { tokenBudget } = budget;
 		const unit = tokenBudget === 1 ? "token" : "tokens";
 		return {
 			action: "transform",
@@ -57,7 +61,8 @@ export function registerTokenBudget(pi: ExtensionAPI, runDir: string, spec: Budg
 			if (event.toolResults.length > 0 || ctx.hasPendingMessages() || event.outcome === "error") ctx.abort();
 			return;
 		}
-		if (event.outcome !== "completed") return;
+		if (!budget || event.outcome !== "completed") return;
+		const { tokenBudget, runDir, generation } = budget;
 		if (sessionUsage(ctx.sessionManager.getEntries(), afterEntry).totalTokens < tokenBudget) return;
 		reporting = true;
 		sealRunInbox(runDir, generation);

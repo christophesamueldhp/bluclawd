@@ -371,8 +371,8 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 			work.toolEnded({ toolName: event.toolName, isError: event.isError, result: event.result });
 		if (event.type === "agent_settled") {
 			agentBusy = false;
-			if (event.aborted === true || stopped) work.end({ status: "stopped", error: "its work was stopped" });
-			else void work.settled();
+			if (stopped) work.end({ status: "stopped", error: "its work was stopped" });
+			else void work.settled(event.aborted === true);
 		}
 		if (
 			spec.orchestrates &&
