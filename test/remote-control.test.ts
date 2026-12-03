@@ -8,7 +8,7 @@ import type { InstanceSummary, ServerRequest } from "../daemon/ipc/protocol.ts";
 import { RemoteControl } from "../daemon/remote/control.ts";
 import { RemoteStore } from "../daemon/remote/pairing.ts";
 import type { PushResult, WebPushSubscription } from "../daemon/remote/webpush.ts";
-import type { ServerSupervisor } from "../daemon/supervisor.ts";
+import { EXTERNAL_TTL_MS, type ServerSupervisor } from "../daemon/supervisor.ts";
 import { Tmux } from "../daemon/tmux.ts";
 import { testRegistry } from "./helpers/registry.ts";
 import { validP256dh } from "./support/push.ts";
@@ -19,11 +19,11 @@ describe("remote control switch", () => {
 	let supervisor: ServerSupervisor;
 	let remote: RemoteControl | undefined;
 	const handle = <R extends ServerRequest>(request: R) => handleIpcRequest(supervisor, request, { remote });
-	const make = () =>
+	const make = (listInstances: () => InstanceSummary[] = () => []) =>
 		new RemoteControl({
 			store: new RemoteStore(join(dir, "remote.json")),
 			delivery: supervisor.delivery,
-			listInstances: () => [],
+			listInstances,
 			send: async () => true,
 			deleteInstance: () => false,
 			renameInstance: () => false,
@@ -330,6 +330,55 @@ describe("remote control switch", () => {
 		await handle({ type: "unregister", instanceId: "pane-1" });
 		await until(JSON.stringify({ sessionId: "pane-1", live: null }));
 		controller.abort();
+	});
+
+	it("ends a pane's live reply and report on the phone when the daemon finds its pane gone, as an unregister does", async () => {
+		let now = Date.now();
+		let gone = false;
+		await control.stop();
+		supervisor = testRegistry(dir, () => now, { hasSession: () => !gone, hangUpAsQuit: () => {} });
+		control = make(() => listSummaries(supervisor));
+		remote = control;
+		const sessionFile = join(dir, "s.jsonl");
+		writeFileSync(sessionFile, "");
+		await handle({ type: "register", instance: { id: "pane-1", cwd: "/p", pane: "pane-1", sessionFile } });
+		const row = supervisor.rowIdOf("pane-1");
+		const on = await control.handle({ type: "remote", action: "on", port: 0 });
+		if (on.type !== "remote_result" || !on.code) throw new Error("not listening");
+		const base = `http://127.0.0.1:${on.port}`;
+		const paired = await fetch(`${base}/api/pair`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ code: on.code, deviceName: "iPhone" }),
+		});
+		const { token } = (await paired.json()) as { token: string };
+		const controller = new AbortController();
+		const res = await fetch(`${base}/api/events?session=${row}`, {
+			headers: { authorization: `Bearer ${token}` },
+			signal: controller.signal,
+		});
+		const reader = res.body!.getReader();
+		let received = "";
+		const until = async (needle: string) => {
+			while (!received.includes(needle)) received += new TextDecoder().decode((await reader.read()).value);
+		};
+		await until(": connected");
+		await handle({ type: "remote_report", instanceId: "pane-1", report: { models: [] } });
+		const live = { text: "Working on it", tools: [] };
+		await handle({ type: "remote_live", instanceId: "pane-1", live });
+		await until(JSON.stringify({ sessionId: row, live }));
+		gone = true;
+		now += EXTERNAL_TTL_MS + 1;
+		supervisor.listExternalInstances();
+		expect(listSummaries(supervisor).find(({ id }) => id === row)?.status).toBe("stopped");
+		const ended = until(JSON.stringify({ sessionId: row, live: null }));
+		const cleared = await Promise.race([
+			ended.then(() => true),
+			new Promise((resolve) => setTimeout(resolve, 2000, false)),
+		]);
+		controller.abort();
+		expect(cleared).toBe(true);
+		expect(control.hasReport(row)).toBe(false);
 	});
 
 	it("keeps each pane's latest report for the phone, and signals each one to the phones that have it open", async () => {

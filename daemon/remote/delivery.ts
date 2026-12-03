@@ -24,6 +24,8 @@ function expired(delivery: Delivery, now: number): boolean {
 
 export class PromptDelivery {
 	settledByPaneGoing: ((rowId: string) => void) | undefined;
+	/** Its row's listed pane ended, told or found gone, so what that pane last streamed is over. */
+	listedPaneEnded: ((rowId: string) => void) | undefined;
 	readonly lifetime = randomUUID();
 	private readonly now: () => number;
 	private readonly prompts = new Map<string, Delivery>();
@@ -71,6 +73,7 @@ export class PromptDelivery {
 	}
 
 	ended(rowId: string, pane: string, reason: EndReason | undefined, wasListedPane: boolean): void {
+		if (wasListedPane) this.listedPaneEnded?.(rowId);
 		const queued = wasListedPane ? this.takeInbox(rowId) : new Set<string>();
 		this.settle(rowId, (id, d) => queued.has(id) || d.pane === pane, reason);
 	}
