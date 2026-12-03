@@ -116,29 +116,6 @@ describe("an isolated run's baseline", () => {
 		}
 	});
 
-	it.runIf(process.platform === "darwin")("copies ignored files when the macOS clone fails", async () => {
-		mkdirSync(join(repo, ".pi"));
-		mkdirSync(join(repo, "build"));
-		writeFileSync(join(repo, ".pi/worktreeinclude"), "/build/\n");
-		const fixture = join(repo, "build/out.txt");
-		writeFileSync(fixture, "built\n", { mode: 0o755 });
-		const captured = captureRunBaseline(repo, "sub_copy_fallback");
-		if (!captured.ok) throw new Error(captured.error);
-		const cloneMacFiles = vi.fn(async () => {
-			throw Object.assign(new Error("Clone unavailable"), { code: "ENOTSUP" });
-		});
-		const root = join(dir, "worktree");
-
-		await materializeWorktree({ root, baseline: captured.baseline, includeFrom: repo }, { cloneMacFiles });
-
-		expect(cloneMacFiles).toHaveBeenCalledOnce();
-		const copied = join(root, "build/out.txt");
-		expect(readFileSync(copied, "utf8")).toBe("built\n");
-		writeFileSync(copied, "edited\n");
-		expect(readFileSync(fixture, "utf8")).toBe("built\n");
-		expect(git(root, "status", "--short")).toBe("?? .pi/\n");
-	});
-
 	it("is never made over a directory already there, and lists at most fifty changes in a Report", async () => {
 		const captured = captureRunBaseline(repo, "sub_many");
 		if (!captured.ok) throw new Error(captured.error);

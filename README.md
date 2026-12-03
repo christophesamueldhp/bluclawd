@@ -581,9 +581,10 @@ The run's pi enforces its admitted tools on every call, including calls from `co
 - In a trusted project, add `.pi/worktreeinclude` at the repository root to provision ignored files
   in new run worktrees. Use Git ignore patterns such as `/node_modules/` and `/local.json`, one per
   line. Bluclawd clones matched files where the filesystem supports copy-on-write and uses a plain
-  copy otherwise. A nested run copies from its orchestrator run's worktree. The run's first message
-  names any include pattern that matched no ignored paths. Workspace cleanup removes the copies
-  with the worktree. They stay ignored by Git and Integration.
+  copy otherwise. On macOS, `cp -c` handles the fallback to a plain copy. A nested run copies from
+  its orchestrator run's worktree. The run's first message names any include pattern that matched
+  no ignored paths. Workspace cleanup removes the copies with the worktree. They stay ignored by
+  Git and Integration.
 
   **Secrets.** Listing a secret such as `.env` copies it into the worktree directory. The run's
   sandbox and its Default secret rules still apply when enabled.
