@@ -62,7 +62,7 @@ export interface RunPolicy {
 	rootOrchestrator?: Static<typeof rootOrchestratorSchema>;
 	tools: string[];
 	deny: RpcDenyRules[];
-	workspace?: { root: string; source: string; gitDir: string };
+	workspace?: { root: string; source: string; gitDir: string; includeFrom?: string };
 	shell?: { runId: string; runDir: string };
 	sandbox?: RunSandboxInputs;
 }
@@ -98,6 +98,7 @@ const runPolicySchema = Type.Object({
 		Type.Object({
 			root: Type.String(),
 			baseline: Type.Object({ source: Type.String(), gitDir: Type.String() }),
+			includeFrom: Type.Optional(Type.String()),
 		}),
 	),
 	shell: Type.Optional(Type.Object({ runId: Type.String(), runDir: Type.String() })),
@@ -117,7 +118,9 @@ function readRunPolicy(path: unknown): RunPolicy | undefined {
 			depth,
 			...(source === "fork" && { forked: true }),
 			rootOrchestrator,
-			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
+			...(workspace && {
+				workspace: { root: workspace.root, ...workspace.baseline, includeFrom: workspace.includeFrom },
+			}),
 			...(shell && { shell }),
 			...(sandbox && { sandbox }),
 		};

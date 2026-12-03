@@ -596,6 +596,13 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 			const target = readOnly ? realpathSync(ctx.cwd) : cwd;
 			const needsWorktree = !readOnly && (writer || shared === "isolated");
+			const includeFrom = !needsWorktree
+				? undefined
+				: workspace.root === orchestrator?.workspace?.root
+					? orchestrator.workspace.includeFrom
+					: workspace.trusted(workspace.root)
+						? workspace.root
+						: undefined;
 			if (
 				orchestrator &&
 				entry.kind === "launch" &&
@@ -691,7 +698,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				if (needsFirstWorktree) {
 					const captured = captureRunBaseline(target, current.runId);
 					if (!captured.ok) return cannotIsolate(captured.error);
-					isolated = { root: worktreePath(agentDir, current.runId), baseline: captured.baseline };
+					isolated = { root: worktreePath(agentDir, current.runId), baseline: captured.baseline, includeFrom };
 					runCwd = join(isolated.root, captured.cwd);
 				}
 				const abandonFirstWorktree = () => {
@@ -806,7 +813,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			} else if (needsWorktree) {
 				const captured = captureRunBaseline(cwd, runId);
 				if (!captured.ok) return cannotIsolate(captured.error);
-				isolated = { root: worktreePath(agentDir, runId), baseline: captured.baseline };
+				isolated = { root: worktreePath(agentDir, runId), baseline: captured.baseline, includeFrom };
 				runCwd = join(isolated.root, captured.cwd);
 			}
 			const refuseIsolated = (error: string): AdmissionResult => {
