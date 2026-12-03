@@ -82,3 +82,21 @@ export function subagentMaxDepth(sm: SettingsManager, warn: (message: string) =>
 	}
 	return DEFAULT_SUBAGENT_MAX_DEPTH;
 }
+
+export function subagentIntegrationCheck(
+	sm: SettingsManager,
+	warn: (message: string) => void,
+): { command: string; origin: "global" | "project" } | undefined {
+	const read = (settings: unknown, origin: "global" | "project") => {
+		const subagents = isPlainObject(settings) ? settings.subagents : undefined;
+		const command = isPlainObject(subagents) ? subagents.integrationCheck : undefined;
+		if (typeof command === "string" && command.trim()) return { command, origin };
+		if (command !== undefined) {
+			const scope = origin === "global" ? "Global" : "Project";
+			warn(`${scope} subagents.integrationCheck must be a non-empty shell command. Ignoring it.`);
+		}
+		return undefined;
+	};
+	const global = read(sm.getGlobalSettings(), "global");
+	return read(sm.getProjectSettings(), "project") ?? global;
+}
