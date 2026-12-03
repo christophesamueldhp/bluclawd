@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { PANE_ENV } from "../daemon/tmux.ts";
 import type { HeldWakeups } from "../daemon/wakeups.ts";
@@ -20,6 +21,15 @@ function wakeupEntries(sessionFile: string): string[] {
 		);
 }
 
+const HANGUP_UNHEARD_CLI = fileURLToPath(new URL("./fixtures/real-pi/hangup-unheard.ts", import.meta.url));
+
+const panePid = (real: RealPi, pane: string) =>
+	Number(
+		spawnSync("tmux", ["-S", real.tmux.socket, "display-message", "-p", "-t", `=${pane}:`, "#{pane_pid}"], {
+			encoding: "utf8",
+		}).stdout.trim(),
+	);
+
 const stopped = (real: RealPi, sessionFile: string) =>
 	waitFor(async () =>
 		expect((await real.rows()).find((row) => row.sessionFile === sessionFile)?.status).toBe("stopped"),
@@ -32,7 +42,7 @@ describe.skipIf(!hasTmux)("a pi that ends with a wake-up pending", () => {
 		pi = undefined;
 	});
 
-	async function scheduled() {
+	async function scheduled(cli = PI_CLI) {
 		const real = await startRealPi({
 			extensions: [...DEFAULT_EXTENSIONS, "background-bash"],
 			defaultTools: ["+schedule_wakeup"],
@@ -42,7 +52,7 @@ describe.skipIf(!hasTmux)("a pi that ends with a wake-up pending", () => {
 			{ tool: "schedule_wakeup", args: { prompt: "Check CI.", delay: 600 } },
 			{ text: "scheduled" },
 		]);
-		const pane = real.start(["--", "watch CI"]);
+		const pane = real.start(["--", "watch CI"], cli);
 		await real.waitForRequests("main", 2);
 		const sessionFile = await waitFor(async () => {
 			const file = (await real.rows()).find((row) => row.pane === pane)?.sessionFile;
@@ -63,11 +73,7 @@ describe.skipIf(!hasTmux)("a pi that ends with a wake-up pending", () => {
 
 	it("keeps it pending when its pi is sent SIGTERM, as a plain kill or a logout does", async () => {
 		const { real, pane, sessionFile } = await scheduled();
-		const pid = Number(
-			spawnSync("tmux", ["-S", real.tmux.socket, "display-message", "-p", "-t", `=${pane}:`, "#{pane_pid}"], {
-				encoding: "utf8",
-			}).stdout.trim(),
-		);
+		const pid = panePid(real, pane);
 
 		process.kill(pid, "SIGTERM");
 		await stopped(real, sessionFile);
@@ -115,6 +121,26 @@ describe.skipIf(!hasTmux)("a pi that ends with a wake-up pending", () => {
 
 		real.tmux.hangUpAsQuit(pane);
 		await waitFor(() => expect(wakeupEntries(sessionFile)).toEqual([WAKEUP_ENTRY, WAKEUP_END_ENTRY]));
+	});
+
+	async function endedBeforeItTakesTheHangUp(end: (real: RealPi, pane: string) => void) {
+		const { real, pane, sessionFile } = await scheduled(HANGUP_UNHEARD_CLI);
+		const pid = panePid(real, pane);
+		end(real, pane);
+		await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+		return wakeupEntries(sessionFile);
+	}
+
+	it("cancels it when bluclawd ends its pi as a quit, though pi ends on its closed terminal before it takes the hang-up", async () => {
+		const entries = await endedBeforeItTakesTheHangUp((real, pane) => real.tmux.hangUpAsQuit(pane));
+		expect(entries).toEqual([WAKEUP_ENTRY, WAKEUP_END_ENTRY]);
+	});
+
+	it("keeps it pending when a signal ends its pi, though pi ends on its closed terminal before it takes the hang-up", async () => {
+		const entries = await endedBeforeItTakesTheHangUp((real, pane) =>
+			spawnSync("tmux", ["-S", real.tmux.socket, "kill-session", "-t", `=${pane}`]),
+		);
+		expect(entries).toEqual([WAKEUP_ENTRY]);
 	});
 
 	it("cancels it when the user quits", async () => {
