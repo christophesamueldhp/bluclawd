@@ -26,6 +26,10 @@ To check a fixed commit in a temporary worktree, run `scripts/check-at.sh <commi
 
 A real-pi test fails at once on a tool error that its faux step does not mark `expectError: true`. To list every such error without failing, run the tests with `BLUCLAWD_LIST_TOOL_ERRORS=<file>`.
 
+### Tests a change can break
+
+To run them, run `scripts/test-related.sh [base] [vitest args...]`: `vitest related` on every file changed since `base` (default `main`). A real-pi test that loads an extension only through pi's `-e` path is not found this way.
+
 ### Flaky tests
 
 To reproduce a test that fails only under load, run `scripts/stress-test.sh <test file> [-t <name>]`. It runs vitest 16-wide and counts the failed runs, and the failed tests per title.
