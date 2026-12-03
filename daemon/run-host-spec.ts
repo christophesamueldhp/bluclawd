@@ -34,6 +34,7 @@ const rpcHostSpecSchema = Type.Object({
 	orchestrates: Type.Optional(Type.Literal(true)),
 	owner: Type.Optional(runOwnerSchema),
 	contained: Type.Optional(Type.Literal(true)),
+	worktreeProvisioned: Type.Optional(Type.Literal(true)),
 	pane: Type.Optional(Type.Object({ session: Type.String(), parent: Type.String() })),
 });
 
