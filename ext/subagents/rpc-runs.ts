@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -572,22 +572,41 @@ export async function executeRpcRun(
 		});
 		if (ready.ok) {
 			contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
-			if (!recovered) storeLaunch(launch.runDir, { ...spec, contained: true });
+			if (!recovered) {
+				spec = { ...spec, contained: true };
+				storeLaunch(launch.runDir, spec);
+			}
 		} else if (launch.tools.includes("bash")) {
 			return didNotStart(`its shell cannot be contained (${ready.reason})`);
 		}
 	}
 	const found = recovered ? generationState(launch.runDir, record.generation) : undefined;
 	const taken = found && "hostPid" in found ? found.hostPid : undefined;
+	const registered = Boolean(recovered && workspace && existsSync(workspace.root));
 	if (
 		workspace &&
 		(!launch.sessionFile || launch.worktreeMade === false) &&
 		!launch.worktreeMade &&
 		!taken &&
-		!(recovered && existsSync(workspace.root))
+		(!registered || (workspace.includeFrom && !spec.worktreeProvisioned))
 	) {
 		try {
-			await materializeWorktree(workspace);
+			const missing = await materializeWorktree(workspace, { registered });
+			if (missing.length) {
+				const notice = `\n\nNo ignored paths matched these .pi/worktreeinclude patterns: ${missing.map((pattern) => JSON.stringify(pattern)).join(", ")}.`;
+				if (spec.prompt === TASK_TYPED_IN_PANE) {
+					const instructions = join(launch.runDir, "instructions.md");
+					appendFileSync(instructions, notice);
+				} else {
+					const { fork } = spec;
+					spec = { ...spec, prompt: spec.prompt + notice };
+					if (fork?.full) spec.fork = { ...fork, full: { ...fork.full, task: fork.full.task + notice } };
+				}
+			}
+			if (workspace.includeFrom) {
+				spec = { ...spec, worktreeProvisioned: true };
+				storeLaunch(launch.runDir, spec);
+			}
 		} catch (error) {
 			if (launch.sessionFile) {
 				discardWorktree(workspace, { agentDir: launch.agentDir, runId: record.runId, runDir: launch.runDir });
