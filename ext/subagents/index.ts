@@ -94,7 +94,7 @@ const RPC_DELEGATION = [
 	"- For independent pieces, give them together as `tasks`. With multiple writers, each needs disjoint repository-relative `paths` without globs.",
 	"- For dependent steps, such as an edit and its review, give them as `chain`. They run in order in one worktree.",
 	"- An investigation or review whose intermediate output does not belong in your context.",
-	"No sequence of roles is required and no quota. Runs past the active limit queue; there is no need to fill every slot. Review only large or risky changes.",
+	"No sequence of roles is required. Runs past the active limit queue; there is no need to fill every slot. Review only large or risky changes.",
 	"",
 	"A run that only reads shares your checkout and needs no worktree. A writer gets a worktree from your checkout at launch; apply its or a completed chain's changes with `subagent_integrate` and a `check` command.",
 	"",

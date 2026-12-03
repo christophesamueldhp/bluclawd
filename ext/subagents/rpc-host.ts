@@ -8,7 +8,7 @@ import type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 import { hostSafeEnv, type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
-import { promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
+import { type GenerationRecord, promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
 import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import {
@@ -30,6 +30,7 @@ import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-re
 import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
+import { readBudgetReport } from "./token-budget.ts";
 
 export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
@@ -44,12 +45,13 @@ export interface RpcHostState {
 	sessionId?: string;
 	outcome?: PiSettlement;
 	reportSeq?: number;
+	budgetReached?: true;
 	exit?: { code: number | null; signal: string | null };
 	idle?: true;
 	notStarted?: string;
 }
 
-export type PaneChildState = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle"> & {
+export type PaneChildState = GenerationRecord & {
 	awaiting?: boolean;
 };
 
@@ -467,8 +469,9 @@ async function paneHost(
 	const exit = await exited;
 	await processes.reap();
 	const stored = seat.takeChild();
+	const budgetReached = stored.budgetReached ?? (readBudgetReport(stored.sessionFile, spec) ? true : undefined);
 	let failed: Pick<RpcHostState, "outcome" | "reportSeq"> = {};
-	if (stored.reportSeq === undefined && !stored.idle) {
+	if (stored.reportSeq === undefined && !stored.idle && !budgetReached) {
 		sealRunInbox(runDir, spec.generation);
 		const outcome: PiSettlement = stopped
 			? { status: "stopped", error: "its work was stopped" }
@@ -488,7 +491,7 @@ async function paneHost(
 			}),
 		};
 	}
-	seat.save({ ...failed, exit });
+	seat.save({ ...failed, budgetReached, exit });
 	const socket = process.env.TMUX?.split(",")[0];
 	if (!socket) return;
 	tryTmux(() =>

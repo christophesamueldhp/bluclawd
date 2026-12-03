@@ -61,6 +61,7 @@ import {
 	subagentRunDir,
 	writeAtomicPrivateFile,
 } from "./storage.ts";
+import { parseCallBudget } from "./token-budget.ts";
 
 const MAX_HANDOFF_REPORT_BYTES = 8 * 1024;
 
@@ -134,7 +135,9 @@ export async function runChain(
 	await Promise.all(
 		steps.map(async (step, i) => {
 			if ("resume" in step) {
-				const invalid = invalidTaskText(step.task) ?? invalidModelChoice(step);
+				const budget = parseCallBudget(step.tokenBudget);
+				const invalid =
+					invalidTaskText(step.task) ?? invalidModelChoice(step) ?? (budget.ok ? undefined : budget.error);
 				if (invalid) faults.push({ i, error: invalid });
 				return;
 			}
@@ -330,10 +333,11 @@ async function driveChain(
 		if (!resumed) return { ok: false, error: `${label(step.resume)} has no run to resume` };
 		plan.ran[i] = { runId: resumed.runId, generation: resumed.generation + 1 };
 		storePlan(planPath, plan);
-		const { model, thinkingLevel } = step;
+		const { model, thinkingLevel, tokenBudget } = step;
 		return deps.admission.resume(resumed, { from: "orchestrator", text: () => `${own}${handoff}` }, now, {
 			model,
 			thinkingLevel,
+			tokenBudget,
 			keepWorktree: true,
 		});
 	};

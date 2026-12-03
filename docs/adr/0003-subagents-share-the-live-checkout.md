@@ -13,6 +13,7 @@ Decided 2026-10-27 to 2026-10-28; the spec is GitHub issue #6.
 
 - **An isolated workspace per writing agent**: snapshots, a private tool host, patch export and apply, a scheduler with quotas. Built and then abandoned. The machinery was heavy. On macOS the sandbox cannot guarantee that a stopped writer's processes are gone (see ADR-0001), which the design required before applying a writer's patch.
 - **Child-specific quotas** (turns, tool calls, tokens, deadlines): rejected. An explicit stop replaces them.
+  [ADR-0017](0017-a-run-may-have-a-token-budget.md) supersedes this decision for token budgets.
 
 ## Consequences
 

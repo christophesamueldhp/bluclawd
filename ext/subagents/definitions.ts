@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { isTokenBudget } from "./token-budget.ts";
 
 export const SUBAGENT_THINKING_LEVELS = Object.freeze([
 	"off",
@@ -36,6 +37,7 @@ export interface AgentDefinition {
 	readonly disallowedTools?: readonly string[];
 	readonly model: SubagentModelSpec;
 	readonly thinkingLevel?: ThinkingLevel;
+	readonly tokenBudget?: number;
 	readonly instructions: string;
 	readonly source: AgentDefinitionSource;
 	readonly filePath?: string;
@@ -80,6 +82,7 @@ const SUPPORTED_FRONTMATTER_KEYS = new Set([
 	"disallowedTools",
 	"model",
 	"thinkingLevel",
+	"tokenBudget",
 ]);
 const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const RESERVED_NAME_PREFIXES = ["sub_", "bg_", "mon_", "agent_", "task_"];
@@ -149,7 +152,7 @@ function parseToolsField(
 
 type RoleFields = Pick<
 	AgentDefinition,
-	"name" | "description" | "tools" | "disallowedTools" | "model" | "thinkingLevel"
+	"name" | "description" | "tools" | "disallowedTools" | "model" | "thinkingLevel" | "tokenBudget"
 >;
 
 function validateRoleFields(
@@ -207,6 +210,10 @@ function validateRoleFields(
 		}
 		thinkingLevel = fields.thinkingLevel;
 	}
+	const { tokenBudget } = fields;
+	if (tokenBudget !== undefined && !isTokenBudget(tokenBudget)) {
+		return { ok: false, error: `Invalid "tokenBudget" ${where}: must be a positive integer.` };
+	}
 
 	return {
 		ok: true,
@@ -217,6 +224,7 @@ function validateRoleFields(
 			...(disallowed.tools === undefined ? {} : { disallowedTools: disallowed.tools }),
 			model,
 			thinkingLevel,
+			...(tokenBudget === undefined ? {} : { tokenBudget }),
 		},
 	};
 }

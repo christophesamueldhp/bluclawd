@@ -66,6 +66,7 @@ export interface SubagentRunRecord {
 	errorMessage?: string;
 	startFailure?: "pi-gone";
 	processCleanupUncertain?: true;
+	budgetReached?: true;
 	usage: SessionUsage;
 	backgroundDeliveryAttempted: boolean;
 	lastDeliveredSeq?: number;
@@ -100,6 +101,7 @@ export interface SubagentRunOutcome {
 	errorMessage?: string;
 	startFailure?: SubagentRunRecord["startFailure"];
 	processCleanupUncertain?: true;
+	budgetReached?: true;
 	transcriptPath?: string;
 	reportPath?: string;
 }
@@ -372,6 +374,7 @@ export class SubagentRunScheduler<C = unknown> {
 				errorMessage: undefined,
 				startFailure: undefined,
 				processCleanupUncertain: undefined,
+				budgetReached: undefined,
 				summaryText: undefined,
 				lastProgressText: undefined,
 				generation: managed.record.generation + 1,
@@ -556,6 +559,7 @@ export class SubagentRunScheduler<C = unknown> {
 		}
 		if (outcome.startFailure) managed.record.startFailure = outcome.startFailure;
 		if (outcome.processCleanupUncertain) managed.record.processCleanupUncertain = true;
+		if (outcome.budgetReached) managed.record.budgetReached = true;
 
 		let finalized: SubagentRunRecord = { ...structuredClone(managed.record), status: finalStatus };
 		const { onFinalize } = this;

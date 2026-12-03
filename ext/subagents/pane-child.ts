@@ -9,6 +9,7 @@ import { NESTED_WORK_EVENT } from "./nested-runtime.ts";
 import { noteRunError, ORCHESTRATOR_ABSENT_AFTER_MS, PANE_ENDED } from "./rpc-host.ts";
 import { paneApprovalCache, paneApprovalsUnanswerable, relayRunQuestion } from "./run-approvals.ts";
 import { bestEffort, tryTmux } from "./runs.ts";
+import { registerTokenBudget } from "./token-budget.ts";
 
 const SHOWN_CHECK_MS = 500;
 const OPEN_GRACE_MS = 2000;
@@ -155,13 +156,14 @@ export default function paneChild(pi: ExtensionAPI): void {
 	pi.on("session_before_fork", keep);
 
 	pi.on("input", (event) => {
-		if (event.source === "interactive") {
+		if (event.source === "interactive" && !reportingBudget()) {
 			working = true;
 			held = false;
 			work.send({ kind: "typed", text: event.text });
 		}
 		return { action: "continue" };
 	});
+	const reportingBudget = registerTokenBudget(pi, runDir, spec);
 
 	pi.on("message_end", (event) => work.messageEnded(event.message));
 	pi.on("tool_execution_end", (event) => work.toolEnded(event));
@@ -172,7 +174,7 @@ export default function paneChild(pi: ExtensionAPI): void {
 	pi.on("agent_settled", async (event, settled) => {
 		ctx = settled;
 		if (done) return;
-		if (event.aborted) {
+		if (event.aborted && !reportingBudget()) {
 			held = shown = true;
 			await slot?.suspend();
 			return;

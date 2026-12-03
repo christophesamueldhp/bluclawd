@@ -69,6 +69,9 @@ _Avoid_: stop, cancellation, deleting the session
 One launch or one Resume of a run. It records the pi installation of the user's session at the root of the tree so recovery can start the same pi.
 _Avoid_: generation for the orchestrator's session being reloaded or replaced
 
+**Token budget**:
+An optional soft limit on one Generation's reported tokens, including cache reads and writes. The smaller of the role's and the call's limits applies. At the limit, the run finishes its current turn and gets one final turn to write its Report without tools. A Resume starts with a fresh budget.
+
 **Pane run**:
 A run whose generation runs as an interactive pi in a pane of agent view's private tmux server, which the user can open and type in. The kind is chosen at launch, Resume, and recovery of a queued generation that never started. One run can be a pane run and later an RPC run. A run is named after the kind of its latest generation.
 _Avoid_: run in a pane, run in tmux (for a legacy run)

@@ -33,7 +33,7 @@ import {
 	runProcessesLeft,
 	workspaceDefinition,
 } from "./generation-state.ts";
-import type { BatchLaunchParams } from "./invocation.ts";
+import type { BatchLaunchParams, LaunchParams } from "./invocation.ts";
 import { PARENT_MESSAGE_ADDRESS } from "./messages.ts";
 import { resolveChildModelAndRuntime } from "./models.ts";
 import type { ParentScope, ParentScopeChecks } from "./parent-scope.ts";
@@ -83,6 +83,7 @@ import {
 } from "./runs.ts";
 import { chainPlanPath, ensureRunStorageDir, readChainPlan, writeAtomicPrivateFile } from "./storage.ts";
 import { legacyRunRefusal, type RunLaunch } from "./tmux-runs.ts";
+import { parseCallBudget, resolveTokenBudget } from "./token-budget.ts";
 
 export const MAX_TASK_INPUT_BYTES = 32 * 1024;
 const MODEL_DEFAULT_THINKING = "model default";
@@ -162,6 +163,7 @@ export type ResumeInstruction = { from: "orchestrator" | "user"; text: () => str
 export interface ResumeChanges {
 	model?: string;
 	thinkingLevel?: string;
+	tokenBudget?: LaunchParams["tokenBudget"];
 	keepWorktree?: true;
 }
 
@@ -406,6 +408,10 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 
 	const checkOnRpc = async (asked: LaunchEntry | ResumeEntry, ctx: AdmissionContext): Promise<Refusal | Passed> => {
 		const { scope, refuse, cannot } = asked;
+		const budget = parseCallBudget(
+			asked.kind === "launch" ? asked.launch.params.tokenBudget : asked.changes.tokenBudget,
+		);
+		if (!budget.ok) return refuse(budget.error);
 		const agentDir = deps.agentDir();
 		const orchestrator = deps.runPolicy?.();
 		if (deps.runPolicy && (orchestrator?.depth === undefined || !orchestrator.tools.includes(DELEGATE_TOOL))) {
@@ -730,10 +736,16 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				const abandonFirstWorktree = () => {
 					if (needsFirstWorktree && isolated) dropRunBaseline(isolated.baseline);
 				};
-				const priorSandbox = generationDefinition(runDir, current.generation)?.sandbox ?? admitted.sandbox;
+				const previous = generationDefinition(runDir, current.generation) ?? admitted;
+				const priorSandbox = previous.sandbox ?? admitted.sandbox;
+				const runTokenBudget =
+					budget.value === undefined
+						? previous.runTokenBudget
+						: resolveTokenBudget({ role: admitted.tokenBudget, call: budget.value });
 				const source = isolated?.baseline.source ?? target;
 				const held: RunDefinition = {
 					...narrowRunDefinition({ ...original, deny: runDenyForSandbox(original.deny, state) }, grantable, deny),
+					runTokenBudget,
 					depth,
 					rootOrchestrator,
 					sandbox: narrowRunSandboxInputs(
@@ -853,6 +865,7 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			};
 			const held: RunDefinition = {
 				...definition,
+				runTokenBudget: resolveTokenBudget({ role: definition.tokenBudget, call: budget.value }),
 				...(fork?.full?.lastCopiedEntry ? { forkedThrough: fork.full.lastCopiedEntry } : {}),
 				depth,
 				rootOrchestrator,

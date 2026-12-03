@@ -23,6 +23,7 @@ const rpcHostSpecSchema = Type.Object({
 	),
 	model: Type.Object({ provider: Type.String(), id: Type.String(), thinkingLevel: Type.String() }),
 	generation: Type.Integer({ minimum: 0 }),
+	tokenBudget: Type.Optional(Type.Integer({ minimum: 1 })),
 	sessionFile: Type.Optional(Type.String()),
 	fork: Type.Optional(
 		Type.Object({
