@@ -1,6 +1,6 @@
 import { backgroundAnsi, foregroundAnsi, parseColor } from "@earendil-works/pi-tui";
 
-type Pixel = "." | "#" | "o";
+type Pixel = "." | "#" | "o" | "s";
 
 export const SOURCE: readonly string[] = [
 	"........####........",
@@ -20,10 +20,57 @@ export const SOURCE: readonly string[] = [
 	"...##.##....##.##...",
 ];
 
+const THREE_QUARTER_RIGHT = [
+	".........####.......",
+	".........####.......",
+	"....ss##########....",
+	"....ss##########....",
+	"..sss##oo######oo#..",
+	"..sss##oo######oo#..",
+	"sssss###############",
+	"sssss###############",
+	"sssss###############",
+	"..sss#############..",
+	"..sss#############..",
+	"..sss#############..",
+	"...ss.##....##.##...",
+	"...ss.##....##.##...",
+	"...ss.##....##.##...",
+];
+
+const PROFILE_RIGHT = [
+	"...........####.....",
+	"...........####.....",
+	"......ss########....",
+	"......ss########....",
+	"....sss#######oo##..",
+	"....sss#######oo##..",
+	"....sss#############",
+	"....sss#############",
+	"....sss#############",
+	"....sss###########..",
+	"....sss###########..",
+	"....sss###########..",
+	"....ss.##..ss.##....",
+	"....ss.##..ss.##....",
+	"....ss.##..ss.##....",
+];
+
+function mirror(grid: readonly string[]): string[] {
+	return grid.map((row) => [...row].reverse().join(""));
+}
+
+const TURNS = {
+	"three-quarter-right": THREE_QUARTER_RIGHT,
+	"three-quarter-left": mirror(THREE_QUARTER_RIGHT),
+	"profile-right": PROFILE_RIGHT,
+	"profile-left": mirror(PROFILE_RIGHT),
+};
+
 export const BODY_COLOR = "#00c0e8";
 export const EYE_COLOR = "#1e1e1e";
 
-export type Pose = "default" | "look-left" | "look-right" | "arms-up" | "wave";
+export type Pose = "default" | "arms-up" | "wave" | keyof typeof TURNS;
 
 const EYE_ROWS = [4, 5];
 const LEFT_EYE_COLUMNS = [5, 6];
@@ -48,10 +95,10 @@ function raiseArm(grid: Pixel[][], columns: number[], rows: number): void {
 }
 
 export function poseGrid(pose: Pose, look?: "left" | "right"): string[] {
+	if (pose !== "default" && pose !== "arms-up" && pose !== "wave") return [...TURNS[pose]];
 	const grid = SOURCE.map((row) => row.split("") as Pixel[]);
-	const eyes = pose === "look-left" ? "left" : pose === "look-right" ? "right" : look;
-	if (eyes) {
-		const shift = eyes === "left" ? -LOOK_SHIFT : LOOK_SHIFT;
+	if (look) {
+		const shift = look === "left" ? -LOOK_SHIFT : LOOK_SHIFT;
 		for (const y of EYE_ROWS) for (const x of EYE_COLUMNS) grid[y]![x] = "#";
 		for (const y of EYE_ROWS) for (const x of EYE_COLUMNS) grid[y]![x + shift] = "o";
 	}
@@ -98,6 +145,7 @@ const CROUCH_PIXELS = CELL.octant.h;
 export const FRAME_MS = 60;
 
 const CLAWD_WIDTH = 9;
+const SKIP_SHIFT = (SWING_ROOM * CLAWD_WIDTH) / ART_WIDTH;
 
 function repeat(pose: Pose, crouchRows: number, count: number, x?: number): MascotFrame[] {
 	return Array.from({ length: count }, () => (x === undefined ? { pose, crouchRows } : { pose, crouchRows, x }));
@@ -157,23 +205,32 @@ const wave: MascotFrame[] = [
 
 export const SEQUENCES = {
 	jump,
-	look: [...repeat("look-right", 0, 5), ...repeat("look-left", 0, 5), ...repeat("default", 0, 1)],
+	look: [
+		...repeat("three-quarter-right", 0, 1),
+		...repeat("profile-right", 0, 3),
+		...repeat("three-quarter-right", 0, 1),
+		REST,
+		...repeat("three-quarter-left", 0, 1),
+		...repeat("profile-left", 0, 3),
+		...repeat("three-quarter-left", 0, 1),
+		REST,
+	],
 	spin: [
-		...repeat("look-left", 0, 2),
-		...repeat("look-right", 0, 2),
-		...repeat("look-left", 0, 2),
+		...repeat("profile-left", 0, 2),
+		...repeat("profile-right", 0, 2),
+		...repeat("profile-left", 0, 2),
 		...repeat("arms-up", 0, 3),
 		...repeat("default", 0, 1),
 	],
 	skip: [
-		...repeat("default", 1, 1, -CLAWD_WIDTH),
-		...repeat("arms-up", 0, 2, -6),
-		...repeat("default", 0, 1, -6),
-		...repeat("default", 1, 1, -6),
-		...repeat("arms-up", 0, 2, -3),
-		...repeat("default", 0, 1, -3),
-		...repeat("default", 1, 1, -3),
-		...repeat("arms-up", 0, 2, 0),
+		...repeat("default", 1, 1),
+		...repeat("arms-up", 0, 2, SKIP_SHIFT),
+		...repeat("default", 0, 1, SKIP_SHIFT),
+		...repeat("default", 1, 1, SKIP_SHIFT),
+		...repeat("arms-up", 0, 2),
+		...repeat("default", 0, 1),
+		...repeat("default", 1, 1),
+		...repeat("arms-up", 0, 2, SKIP_SHIFT),
 		...poof(0),
 		...repeat("default", 0, 1, 0),
 	],
@@ -247,20 +304,26 @@ export function glyphFor(glyphs: Glyphs, mask: number): string {
 	return glyphs === "octant" ? OCTANTS[mask]! : HALF_BLOCKS[mask]!;
 }
 
-const INK: Record<Exclude<Pixel, ".">, string> = {
-	"#": foregroundAnsi(parseColor(BODY_COLOR), "truecolor"),
-	o: foregroundAnsi(parseColor(EYE_COLOR), "truecolor"),
+function inkAnsi(color: string) {
+	const rgb = parseColor(color);
+	return { fg: foregroundAnsi(rgb, "truecolor"), bg: backgroundAnsi(rgb, "truecolor") };
+}
+
+const INK = {
+	"#": inkAnsi(BODY_COLOR),
+	o: inkAnsi(EYE_COLOR),
+	s: inkAnsi("#0088a8"),
 };
-const BODY_BACK = backgroundAnsi(parseColor(BODY_COLOR), "truecolor");
 
 export function frameCanvas(frame: MascotFrame, glyphs: Glyphs): Pixel[][] {
 	const sprite = widen(poseGrid(frame.pose, frame.look));
 	const cellWidth = CELL[glyphs].w;
 	const dx = Math.round(((frame.x ?? 0) / CLAWD_WIDTH) * (ART_WIDTH / cellWidth)) * cellWidth;
 	const dy = Math.round(frame.crouchRows * CROUCH_PIXELS);
-	const canvas: Pixel[][] = Array.from({ length: HEIGHT }, () => Array<Pixel>(WIDTH).fill("."));
+	const height = HEIGHT + Math.max(0, Math.ceil(dy / CROUCH_PIXELS)) * CROUCH_PIXELS;
+	const canvas: Pixel[][] = Array.from({ length: height }, () => Array<Pixel>(WIDTH).fill("."));
 	const put = (x: number, y: number, pixel: Pixel) => {
-		if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && pixel !== ".") canvas[y]![x] = pixel;
+		if (x >= 0 && x < WIDTH && y >= 0 && y < height && pixel !== ".") canvas[y]![x] = pixel;
 	};
 	for (const [y, row] of sprite.entries()) {
 		for (const [x, pixel] of [...row].entries()) put(x + dx, y + dy, pixel as Pixel);
@@ -272,7 +335,7 @@ export function frameCanvas(frame: MascotFrame, glyphs: Glyphs): Pixel[][] {
 export function cellValues(canvas: Pixel[][], glyphs: Glyphs): Set<Pixel>[][] {
 	const { w, h } = CELL[glyphs];
 	const rows: Set<Pixel>[][] = [];
-	for (let cy = 0; cy < HEIGHT / h; cy++) {
+	for (let cy = 0; cy < canvas.length / h; cy++) {
 		const row: Set<Pixel>[] = [];
 		for (let cx = 0; cx < WIDTH / w; cx++) {
 			const values = new Set<Pixel>();
@@ -288,19 +351,29 @@ export function renderMascot(frame: MascotFrame, glyphs: Glyphs, dim: (text: str
 	const canvas = frameCanvas(frame, glyphs);
 	const { w, h } = CELL[glyphs];
 	const lines: string[] = [];
-	for (let cy = 0; cy < HEIGHT / h; cy++) {
+	for (let cy = 0; cy < canvas.length / h; cy++) {
 		let line = "";
 		for (let cx = 0; cx < WIDTH / w; cx++) {
 			const pixels: Pixel[] = [];
 			for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) pixels.push(canvas[cy * h + y]![cx * w + x]!);
-			const ink: Pixel = pixels.includes("o") ? "o" : "#";
-			const mask = pixels.reduce((bits, pixel, bit) => (pixel === ink ? bits | (1 << bit) : bits), 0);
-			if (mask === 0) {
+			const opaque = pixels.filter((pixel) => pixel !== ".");
+			if (opaque.length === 0) {
 				line += " ";
 				continue;
 			}
-			const back = ink === "o" && pixels.includes("#") ? BODY_BACK : "\x1b[49m";
-			line += `${INK[ink]}${back}${glyphFor(glyphs, mask)}\x1b[0m`;
+			const ink = opaque.includes("o") ? "o" : opaque.includes("s") ? "s" : "#";
+			const otherInk = opaque.find((pixel) => pixel !== ink);
+			const transparent = opaque.length < pixels.length;
+			const fg =
+				transparent && otherInk && opaque.filter((pixel) => pixel === ink).length * 2 <= opaque.length
+					? otherInk
+					: ink;
+			const mask = pixels.reduce(
+				(bits, pixel, bit) => ((transparent ? pixel !== "." : pixel === fg) ? bits | (1 << bit) : bits),
+				0,
+			);
+			const back = !transparent && otherInk ? INK[otherInk].bg : "\x1b[49m";
+			line += `${INK[fg].fg}${back}${glyphFor(glyphs, mask)}\x1b[0m`;
 		}
 		lines.push(line);
 	}

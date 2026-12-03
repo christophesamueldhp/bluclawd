@@ -221,6 +221,8 @@ The welcome header is bluclawd's, with the mascot beside name, model and cwd. In
 fullscreen renderer the mascot plays an entrance animation each time pi is launched,
 picked at random from bluclawd's four (skip, jump, look, spin) and bluclawd's own
 hand wave; `"prefersReducedMotion": true` in settings turns it off.
+The mascot keeps all four legs visible throughout, including when it crouches or skips.
+In look and spin, it turns to show its shaded far side.
 
 For a quieter start, set `"quietStartup": "header"` in `~/.pi/agent/settings.json`. It hides
 pi's startup details (the `Model scope` line and the `[Context]`, `[Skills]` and `[Extensions]`
