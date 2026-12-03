@@ -110,6 +110,10 @@ export class RemoteControl {
 		this.deps = deps;
 		this.delivery = deps.delivery;
 		this.delivery.settledByPaneGoing = (rowId) => this.server?.status(rowId);
+		this.delivery.listedPaneEnded = (rowId) => {
+			this.reports.delete(rowId);
+			this.server?.live(rowId, null);
+		};
 		this.store = deps.store ?? new RemoteStore();
 		this.tmux = deps.tmux ?? new Tmux(undefined, undefined, { timeoutMs: TMUX_TIMEOUT_MS });
 		this.sendPush =
