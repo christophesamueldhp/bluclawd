@@ -712,8 +712,9 @@ model: inherit
 Review only the supplied targets. Cite path:line evidence.
 ```
 
-The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, and `thinkingLevel`. The obsolete
-`maxTurns` field is rejected with a remove-field diagnostic. The body is the run's added instructions.
+The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, `thinkingLevel`,
+and `tokenBudget`. The obsolete `maxTurns` field is rejected with a remove-field diagnostic. The
+body is the run's added instructions.
 Explicit models use `provider/model`. Virtual routers and model aliases are unsupported.
 
 The orchestrator can also pass an inline role.
