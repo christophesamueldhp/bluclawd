@@ -25,7 +25,7 @@ import { Type } from "typebox";
 import { processAlive } from "../../daemon/processes.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
-import { subagentIntegrationCheck } from "../_shared/settings.ts";
+import type { subagentIntegrationCheck } from "../_shared/settings.ts";
 import { evaluateToolCallDeny } from "../permissions/policy.ts";
 import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import { PROTECTED_PROJECT_PATHS } from "../sandbox/config.ts";
@@ -79,6 +79,7 @@ const INTEGRATE_ALL = "Integrate everything";
 
 export interface IntegrationDeps {
 	agentDir(): string;
+	configuredCheck(ctx: ExtensionContext): ReturnType<typeof subagentIntegrationCheck>;
 	scope(): ParentScope | undefined;
 	onBranch(entryId: string | undefined): boolean;
 	directory: Pick<RunDirectory, "find" | "list">;
@@ -130,26 +131,13 @@ function readIntegration(runDir: string): IntegrationRecord | undefined {
 }
 
 export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): void {
-	const warnedChecks = new Set<string>();
-	const configuredCheck = (ctx: ExtensionContext) => {
-		const settings = SettingsManager.create(ctx.cwd, deps.agentDir(), { projectTrusted: ctx.isProjectTrusted() });
-		return subagentIntegrationCheck(settings, (message) => {
-			if (warnedChecks.has(message)) return;
-			warnedChecks.add(message);
-			if (ctx.mode === "print" || ctx.mode === "json") process.stderr.write(`Warning: ${message}\n`);
-			else ctx.ui.notify(message, "warning");
-		});
-	};
-	pi.on("session_start", (_event, ctx) => {
-		configuredCheck(ctx);
-	});
 	pi.registerTool({
 		name: INTEGRATE_TOOL,
 		label: "Integrate subagent",
 		exposure: "model-only",
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		description:
-			"Integrate what a finished subagent that edits changed in its worktree, by name or run ID, or what a completed chain changed, by its ID (chain_…), into your checkout: only its own changes since its baseline are applied, onto your checkout as it is now, and every change made there meanwhile is kept. Nothing is staged, committed or pushed, and its worktree stays. Work that is still running, did not complete, or whose processes may still run is refused. On a conflict nothing is applied: resolve a routine one within what the user asked by editing your own file, then call again with that path in `keep`; a conflict whose resolution would change what the user or the run meant is for the user: ask them, and do not choose. After applying changes, Integration runs the configured check if the call omits `check`. Passing `check` requires an active bash tool and overrides the setting. The result reports the check's source, exit code and output. Applied changes stay if the check fails.",
+			"Integrate what a finished subagent that edits changed in its worktree, by name or run ID, or what a completed chain changed, by its ID (chain_…), into your checkout: only its own changes since its baseline are applied, onto your checkout as it is now, and every change made there meanwhile is kept. Nothing is staged, committed or pushed, and its worktree stays. Work that is still running, did not complete, or whose processes may still run is refused. On a conflict nothing is applied: resolve a routine one within what the user asked by editing your own file, then call again with that path in `keep`; a conflict whose resolution would change what the user or the run meant is for the user: ask them, and do not choose. `check` overrides configured validation and requires bash. Validation runs after applying changes, which stay if it fails.",
 		parameters: Type.Object(
 			{
 				agent: Type.String({ description: "The finished subagent's name or run ID (sub_…), or a chain's ID." }),
@@ -182,7 +170,7 @@ export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): vo
 			try {
 				const validate = (source: string) => {
 					const check: IntegrationCheck | undefined =
-						params.check === undefined ? configuredCheck(ctx) : { command: params.check, origin: "call" };
+						params.check === undefined ? deps.configuredCheck(ctx) : { command: params.check, origin: "call" };
 					return check?.command
 						? runCheck(check, source, deps, ctx, pi.getActiveTools().includes("bash"), signal)
 						: "Validation: none ran, so nothing validated the combined result. Run the project's checks, or call again with `check` next time.";
