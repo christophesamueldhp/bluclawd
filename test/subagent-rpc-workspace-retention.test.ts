@@ -148,7 +148,16 @@ describe.skipIf(!hasTmux)("the workspace of an RPC run that edits", () => {
 			real.script("main", [
 				{
 					tool: "subagent",
-					args: { tasks: ["done", "broke", "built"].map((name) => ({ agent: writer, name, task: "Edit." })) },
+					args: {
+						tasks: Object.entries({ done: "done.txt", broke: "broke.txt", built: "build" }).map(
+							([name, path]) => ({
+								agent: writer,
+								name,
+								task: "Edit.",
+								paths: [path],
+							}),
+						),
+					},
 				},
 				{ text: "batch settled" },
 				launch("halted"),

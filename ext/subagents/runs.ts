@@ -59,6 +59,7 @@ export interface SubagentRunRecord {
 	deliveryMode: SubagentDeliveryMode;
 	batch?: string;
 	chain?: string;
+	declaredPaths?: readonly string[];
 	status: SubagentLifecycleStatus;
 	stopReason?: string;
 	stopSource?: SubagentStopSource;
@@ -126,6 +127,7 @@ export interface AdmitSubagentRunRequest<C = unknown> {
 	deliveryMode: SubagentDeliveryMode;
 	batch?: string;
 	chain?: string;
+	declaredPaths?: readonly string[];
 	signal?: AbortSignal;
 	context?: C;
 }
@@ -296,6 +298,7 @@ export class SubagentRunScheduler<C = unknown> {
 			deliveryMode: request.deliveryMode,
 			...(request.batch ? { batch: request.batch } : {}),
 			...(request.chain ? { chain: request.chain } : {}),
+			...(request.declaredPaths ? { declaredPaths: request.declaredPaths } : {}),
 			status: "starting",
 			usage: createEmptySubagentUsage(),
 			backgroundDeliveryAttempted: false,

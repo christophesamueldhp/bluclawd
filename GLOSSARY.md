@@ -38,6 +38,9 @@ _Avoid_: rollback, deletion, stopping the wait
 Independent runs launched together by one orchestrator call, admitted all together or not at all. One member's failure leaves the others working. The batch settles once every member has, with one bounded account of every member's outcome and a reference to each full report; cancelling it cancels every member, working or queued.
 _Avoid_: chain (for runs that depend on each other), group
 
+**Declared paths**:
+The repository-relative files or directories a writer claims in a Batch. When a Batch has two or more writers, Admission requires disjoint declarations from every writer. Integration lists changes outside the declared paths and applies them under the usual rules.
+
 **Chain**:
 Dependent runs launched by one orchestrator call as ordered steps. Each starts only once the step before it completed, and it is given that step's report, never its transcript. When a step edits, every step works in one isolated workspace, one at a time; a later step continues an earlier one's context only by explicit resume. A failed, cancelled or blocked step halts the chain, and the steps after it never run; a review that reports defects has completed. Its output is integrated, if at all, after the whole sequence completes, or at the user's request after a halt, as it stands then.
 _Avoid_: pipeline, batch (for independent runs)

@@ -67,6 +67,14 @@ const writer = {
 	tools: ["read", "edit", "write"],
 };
 
+function startRepository(cwd: string): void {
+	mkdirSync(join(cwd, "src"));
+	writeFileSync(join(cwd, "src", "entry.txt"), "original\n");
+	git(cwd, "init", "-q");
+	git(cwd, "add", ".");
+	git(cwd, "commit", "-qm", "start");
+}
+
 async function startOrchestrator(): Promise<RealPi> {
 	vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
 	return startRealPi();
@@ -139,6 +147,145 @@ describe.skipIf(!hasTmux)("a tasks batch of RPC runs", () => {
 			"main.requests.jsonl",
 		]);
 	});
+
+	it("refuses writers whose declared paths overlap at the repository root", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		startRepository(real.cwd);
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: {
+					tasks: [
+						{ agent: writer, name: "directory", task: "Edit sources.", paths: ["./src/"] },
+						{ agent: writer, name: "file", task: "Edit an entry.", cwd: "src", paths: ["src/entry.txt"] },
+					],
+				},
+				expectError: true,
+			},
+			{ text: "Read the Admission result." },
+		]);
+		for (const name of ["directory", "file"]) real.script(name, [{ text: "Started." }]);
+
+		real.start(["--", "delegate"]);
+		const [, answered] = await real.waitForRequests("main", 2);
+		const [refusal] = toolResults(answered);
+		expect(refusal).toMatch(/^No task of the batch was started:/);
+		expect(refusal).toContain('tasks[0] ("directory")');
+		expect(refusal).toContain('tasks[1] ("file")');
+		expect(refusal).toContain('"src"');
+		expect(refusal).toContain('"src/entry.txt"');
+		expect(real.requests("directory")).toHaveLength(0);
+		expect(real.requests("file")).toHaveLength(0);
+		expect(records(real.agentDir)).toEqual([]);
+	});
+
+	it("requires each parallel writer to declare paths and rejects invalid declarations even for a lone writer", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		startRepository(real.cwd);
+		const first = { agent: writer, name: "first", task: "Edit a file.", paths: ["src/entry.txt"] };
+		const next = { agent: writer, name: "next", task: "Edit another file." };
+		const invalid = ["", "src/*.txt", join(real.cwd, "src"), "../outside.txt"];
+		const call = (tasks: JsonObject[]) => ({ tool: "subagent", args: { tasks } });
+		real.script("main", [
+			{
+				calls: [
+					call([first, next]),
+					call([first, { ...next, paths: [] }]),
+					call([first, { ...next, paths: ["./src/../src/entry.txt"] }]),
+					...invalid.map((path) => call([{ ...first, paths: [path] }])),
+				],
+				expectError: true,
+			},
+			{ text: "Read the Admission results." },
+		]);
+		for (const name of ["first", "next"]) real.script(name, [{ text: "Started." }]);
+
+		real.start(["--", "delegate"]);
+		const [, answered] = await real.waitForRequests("main", 2);
+		const [missing, empty, equal, ...invalidResults] = toolResults(answered);
+		for (const refusal of [missing, empty]) {
+			expect(refusal).toMatch(/tasks\[1\] \("next"\): .*requires each writer to declare paths/);
+		}
+		expect(equal).toMatch(/"next".*"src\/entry\.txt" overlaps tasks\[0\] \("first"\).*"src\/entry\.txt"/);
+		for (const [i, path] of invalid.entries()) {
+			expect(invalidResults[i]).toContain(`Invalid declared path ${JSON.stringify(path)}`);
+		}
+		expect(real.requests("first")).toHaveLength(0);
+		expect(real.requests("next")).toHaveLength(0);
+		expect(records(real.agentDir)).toEqual([]);
+	});
+
+	it("compares declarations according to the repository's case rule", { timeout: piStartsTimeout(3) }, async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		startRepository(real.cwd);
+		const foldsCase = existsSync(join(real.cwd, "SRC", "ENTRY.TXT"));
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: {
+					tasks: [
+						{ agent: writer, name: "lower", task: "Write.", paths: ["src/entry.txt"] },
+						{ agent: writer, name: "upper", task: "Write.", paths: ["SRC/ENTRY.TXT"] },
+					],
+				},
+				...(foldsCase && { expectError: true }),
+			},
+			{ text: "Read the Admission result." },
+		]);
+		for (const name of ["lower", "upper"]) real.script(name, [{ text: "Started." }]);
+
+		real.start(["--", "delegate"]);
+		const [, answered] = await real.waitForRequests("main", 2);
+		const [result] = toolResults(answered);
+		if (foldsCase) {
+			expect(result).toMatch(/"upper".*"SRC\/ENTRY\.TXT" overlaps tasks\[0\] \("lower"\).*"src\/entry\.txt"/);
+			expect(records(real.agentDir)).toEqual([]);
+		} else {
+			expect(result).toMatch(/2 tasks, 2 completed, 0 failed, 0 cancelled\./);
+		}
+	});
+
+	it(
+		"admits writers with disjoint paths and reports and integrates changes outside the declared paths",
+		{ timeout: piStartsTimeout(3) },
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			startRepository(real.cwd);
+			real.script("main", [
+				{
+					tool: "subagent",
+					args: {
+						tasks: [
+							{ agent: writer, name: "source", task: "Edit sources.", paths: ["./src/"] },
+							{ agent: writer, name: "docs", task: "Edit docs.", paths: ["docs"] },
+						],
+					},
+				},
+				{ tool: "subagent_integrate", args: { agent: "source", preview: true } },
+				{ tool: "subagent_integrate", args: { agent: "source" } },
+				{ text: "Read the Integration result." },
+			]);
+			real.script("source", [
+				{ tool: "write", args: { path: "src/entry.txt", content: "edited\n" } },
+				{ tool: "write", args: { path: "src-other.txt", content: "outside\n" } },
+				{ text: "Edited both files." },
+			]);
+			real.script("docs", [{ text: "Docs complete." }]);
+
+			real.start(["--", "delegate"]);
+			const [, admitted, previewed, integrated] = await real.waitForRequests("main", 4);
+			expect(toolResults(admitted)[0]).toMatch(/2 tasks, 2 completed, 0 failed, 0 cancelled\./);
+			for (const request of [previewed, integrated]) {
+				expect(toolResults(request).at(-1)).toMatch(/^Outside the declared paths: src-other\.txt$/m);
+			}
+			expect(readFileSync(join(real.cwd, "src", "entry.txt"), "utf8")).toBe("edited\n");
+			expect(readFileSync(join(real.cwd, "src-other.txt"), "utf8")).toBe("outside\n");
+		},
+	);
 
 	it(
 		"runs a foreground batch side by side within the shared capacity, each task as it chose, and returns one aggregate once all settle",

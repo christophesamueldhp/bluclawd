@@ -250,6 +250,14 @@ async function integrate(
 		const changes = await treeChanges(source, baseline.gitDir, base, runTree);
 		if (changes.length === 0) return result(`Nothing to integrate: ${label} changed nothing since its baseline.`);
 		const foldsCase = workingDirectoryFoldsCase(source);
+		const comparable = (path: string) => (foldsCase ? path.toLowerCase() : path);
+		const declared = target.runs[0]?.record.declaredPaths?.map(comparable) ?? [];
+		const outside = declared.length
+			? changes.map(({ path }) => path).filter((path) => !declared.some((root) => within(root, comparable(path))))
+			: [];
+		const declaredPathsSection = outside.length
+			? [`Outside the declared paths: ${listChanges(outside.map(escapedPath), "none")}`]
+			: [];
 		const protectedPaths = new Map<string, string>();
 		for (const { path } of changes) {
 			const root = protectedRoot(path, foldsCase);
@@ -275,7 +283,7 @@ async function integrate(
 			if (choice === INTEGRATE_REST) {
 				skippedProtected = true;
 				if (protectedPaths.size === changes.length)
-					return result(`Nothing to integrate from ${label}.\n${skipped}`);
+					return result([`Nothing to integrate from ${label}.`, skipped, ...declaredPathsSection].join("\n"));
 				after = await omitProtectedPaths(workspace, base, runTree, [...new Set(protectedPaths.values())]);
 			}
 		}
@@ -337,6 +345,7 @@ async function integrate(
 				[
 					`Preview of integrating ${label} into ${source}; nothing was applied.`,
 					ownChanges,
+					...declaredPathsSection,
 					meanwhile,
 					...(protectedPaths.size ? [`Protected paths requiring approval: ${protectedList.join(", ")}`] : []),
 					...(problems.length ? conflictText : ["It would apply cleanly."]),
@@ -361,6 +370,7 @@ async function integrate(
 				[
 					`Not integrated: nothing of ${label} was applied, and your checkout ${source} is as it was.`,
 					ownChanges,
+					...declaredPathsSection,
 					meanwhile,
 					...(skippedProtected ? [skipped] : []),
 					...conflictText,
@@ -407,6 +417,7 @@ async function integrate(
 		return result(
 			[
 				`Integration: applied ${listChanges(applied, "nothing new (your checkout held its changes already)")} to ${source}, onto your checkout as it is now. Nothing was staged, committed or pushed.`,
+				...declaredPathsSection,
 				`Merged with your changes since its ${earlier ? "last Integration" : "baseline"}: ${listChanges(
 					theirsMeanwhile.filter((path) => paths.includes(path) && !keep.has(path)),
 					"none",

@@ -96,6 +96,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 					tokenBudget: run.tokenBudget,
 					tools: run.tools,
 					disallowedTools: run.disallowedTools,
+					paths: Type.Optional(Type.Array(Type.String())),
 				},
 				{ additionalProperties: false },
 			),
@@ -137,6 +138,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 
 export type LaunchParams = Static<typeof RUN_PARAMETERS>;
 export type SubagentCallParams = Static<typeof SUBAGENT_TOOL_PARAMETERS>;
+export type BatchLaunchParams = LaunchParams & Pick<NonNullable<SubagentCallParams["tasks"]>[number], "paths">;
 
 export type ChainStep =
 	| { readonly run: LaunchParams & { agent: NonNullable<LaunchParams["agent"]> } }
@@ -144,7 +146,7 @@ export type ChainStep =
 
 export type SubagentInvocation =
 	| { readonly ok: true; readonly run: LaunchParams }
-	| { readonly ok: true; readonly tasks: LaunchParams[] }
+	| { readonly ok: true; readonly tasks: BatchLaunchParams[] }
 	| { readonly ok: true; readonly chain: ChainStep[] }
 	| { readonly ok: false; readonly error: string };
 
