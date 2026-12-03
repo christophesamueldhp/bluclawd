@@ -316,6 +316,27 @@ describe("Task 1 (M1) — Agent definitions and bundled roles", () => {
 		});
 	});
 
+	it.each([
+		["12", { ok: true, definition: { tokenBudget: 12 } }],
+		...["0", "-2", "1.5", '"12"', "true", "null"].map(
+			(value) =>
+				[
+					value,
+					{ ok: false, error: expect.stringMatching(/Invalid "tokenBudget".*must be a positive integer/) },
+				] as const,
+		),
+	] as const)("validates a role with tokenBudget: %s", (value, expected) => {
+		const cwd = makeTempDir("budget-cwd");
+		const agentDir = makeTempDir("budget-agent");
+		const agents = join(agentDir, "agents");
+		mkdirSync(agents);
+		writeFileSync(
+			join(agents, "scout.md"),
+			`---\nname: scout\ndescription: Scout.\ntokenBudget: ${value}\n---\nLook around.`,
+		);
+		expect(resolveAgentDefinition(discoverAgentDefinitions({ cwd, agentDir }), "scout")).toMatchObject(expected);
+	});
+
 	it("freezes discovered definitions so mid-run file edits do not mutate active definitions until reload", () => {
 		const cwd = makeTempDir("freeze-cwd");
 		const agentDir = makeTempDir("freeze-agent");

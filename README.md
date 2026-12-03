@@ -522,6 +522,16 @@ The model calls `subagent` in one of three forms.
   time. A failed, stopped or blocked step halts the chain. A review that finds defects has completed.
   Each step names a role or resumes an earlier step.
 
+A Pane run can have a soft token budget. Set `tokenBudget` to a positive integer in the role's YAML
+frontmatter, on a single `subagent` call, or on an individual `tasks` or `chain` entry. When the role
+and the call both set a budget, the smaller value applies. Each Generation starts with the full
+budget, including when you Resume a run. With no budget set, the run is unlimited.
+
+The budget counts reported tokens, including cache reads and writes and turns you type into the
+pane. A Forked run's copied transcript is outside the count. The run finishes the turn that reaches
+the limit, then gets one more turn to write its Report without tools. Both turns can spend tokens
+beyond the limit. The Report's first line shows the final count and the limit.
+
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
 conversation of the session or run that launched it. On Anthropic, a full fork lets the first
 request reuse the orchestrator's prompt cache. Pi announces the new working directory for an

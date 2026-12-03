@@ -58,6 +58,8 @@ const RUN_PARAMETERS = Type.Object({
 			description: `Thinking level for this run (${SUBAGENT_THINKING_LEVELS.join(", ")}), or "inherit" for the parent level. Overrides the role.`,
 		}),
 	),
+	// Pi coerces typed arguments before Admission, including numeric strings and booleans.
+	tokenBudget: Type.Optional(Type.Unknown({ description: "Positive integer token budget for this generation." })),
 	background: Type.Optional(
 		Type.Boolean({
 			description:
@@ -66,7 +68,17 @@ const RUN_PARAMETERS = Type.Object({
 	),
 });
 
-const TASK_ENTRY_KEYS = ["agent", "task", "name", "cwd", "model", "thinkingLevel", "tools", "disallowedTools"] as const;
+const TASK_ENTRY_KEYS = [
+	"agent",
+	"task",
+	"name",
+	"cwd",
+	"model",
+	"thinkingLevel",
+	"tools",
+	"disallowedTools",
+	"tokenBudget",
+] as const;
 const run = RUN_PARAMETERS.properties;
 
 export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
@@ -82,6 +94,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 					cwd: run.cwd,
 					model: run.model,
 					thinkingLevel: run.thinkingLevel,
+					tokenBudget: run.tokenBudget,
 					tools: run.tools,
 					disallowedTools: run.disallowedTools,
 				},
@@ -110,6 +123,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 					cwd: run.cwd,
 					model: run.model,
 					thinkingLevel: run.thinkingLevel,
+					tokenBudget: run.tokenBudget,
 				},
 				{ additionalProperties: false },
 			),
@@ -127,7 +141,7 @@ export type SubagentCallParams = Static<typeof SUBAGENT_TOOL_PARAMETERS>;
 
 export type ChainStep =
 	| { readonly run: LaunchParams & { agent: NonNullable<LaunchParams["agent"]> } }
-	| { readonly resume: number; readonly task: string; readonly model?: string; readonly thinkingLevel?: string };
+	| ({ readonly resume: number } & Readonly<Pick<LaunchParams, "task" | "model" | "thinkingLevel" | "tokenBudget">>);
 
 export type SubagentInvocation =
 	| { readonly ok: true; readonly run: LaunchParams }
@@ -193,8 +207,14 @@ export function subagentInvocation(params: SubagentCallParams): SubagentInvocati
 				error: `chain[${i}]: a step that resumes an earlier one goes on with its role, name and cwd, and its ${fields} ${differing.length > 1 ? "differ" : "differs"} from chain[${target}]'s ("${resume}"): leave out ${fields}.`,
 			};
 		}
-		const { task, model, thinkingLevel } = step;
-		steps.push({ resume: target, task, ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) });
+		const { task, model, thinkingLevel, tokenBudget } = step;
+		steps.push({
+			resume: target,
+			task,
+			...(model ? { model } : {}),
+			...(thinkingLevel ? { thinkingLevel } : {}),
+			...(tokenBudget !== undefined ? { tokenBudget } : {}),
+		});
 	}
 	return { ok: true, chain: steps };
 }

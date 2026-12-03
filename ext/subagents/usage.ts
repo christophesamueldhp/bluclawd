@@ -49,9 +49,10 @@ export function addSubagentUsage(target: SessionUsage, delta: Partial<SessionUsa
  * A session's usage so far, as pi's own totals count it, over every entry of the session, not only its branch. Tokens that
  * came with no price leave the cost unknown rather than $0, because pi cannot tell a free model from one it has no price for.
  */
-export function sessionUsage(entries: readonly SessionEntry[]): SessionUsage {
+export function sessionUsage(entries: readonly SessionEntry[], afterEntry?: string): SessionUsage {
 	const totals = createEmptySubagentUsage();
-	for (const entry of entries) {
+	const start = afterEntry === undefined ? 0 : entries.findIndex(({ id }) => id === afterEntry) + 1;
+	for (const entry of entries.slice(start)) {
 		let counted: Usage | undefined;
 		if (entry.type === "usage") counted = entry.usage;
 		else if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult"))

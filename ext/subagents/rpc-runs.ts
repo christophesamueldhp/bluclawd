@@ -138,6 +138,7 @@ export interface RpcLaunch {
 export interface RunDefinition extends AgentDefinition {
 	depth?: number;
 	forkedThrough?: string;
+	runTokenBudget?: number;
 	rootOrchestrator?: RunPolicy["rootOrchestrator"];
 	tools: string[];
 	deny: RpcDenyRules[];
@@ -483,6 +484,7 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 				: (fork?.context ?? "") + task,
 		model: { provider: launch.provider, id: launch.modelId, thinkingLevel: launch.thinkingLevel },
 		generation: record.generation,
+		...(launch.definition.runTokenBudget === undefined ? {} : { tokenBudget: launch.definition.runTokenBudget }),
 		...(launch.sessionFile ? { sessionFile: launch.sessionFile } : {}),
 		...(launch.parentPane
 			? { pane: { session: runPaneSession(record.runId, record.generation), parent: launch.parentPane } }
@@ -728,9 +730,7 @@ export async function executeRpcRun(
 	}
 	relay();
 	const entries = state?.sessionFile ? sessionFileEntries(state.sessionFile) : undefined;
-	const forkedThrough = launch.definition.forkedThrough;
-	const copiedThrough = forkedThrough ? entries?.findIndex((entry) => entry.id === forkedThrough) : undefined;
-	const usage = entries && sessionUsage(entries.slice((copiedThrough ?? -1) + 1));
+	const usage = entries && sessionUsage(entries, launch.definition.forkedThrough);
 	if (usage) {
 		controller.updateUsage(usage);
 		deps.usage(state?.sessionId ?? record.runId, usage);
@@ -781,6 +781,16 @@ export async function executeRpcRun(
 				summaryText: "",
 				errorMessage: `Its work was stopped, and nothing of it runs any more; no Report was stored.${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
+				budgetReached: state?.budgetReached,
+			};
+		}
+		if (exited?.budgetReached) {
+			return {
+				status: "failed",
+				summaryText: "",
+				errorMessage: `The run reached its token budget, but no Report was stored.${workspaceNote}`,
+				transcriptPath: exited.sessionFile,
+				budgetReached: true,
 			};
 		}
 		if (!recovered) {
@@ -861,6 +871,7 @@ export async function executeRpcRun(
 		status: signal.aborted && !settledWithoutError(outcome) ? "cancelled" : "closed",
 		summaryText: confirmedReport.text,
 		transcriptPath: exited.sessionFile,
+		budgetReached: exited.budgetReached,
 		...(cleanupUncertain
 			? { processCleanupUncertain: true, errorMessage: `${PROCESS_CLEANUP_UNCERTAIN}${workspaceNote}` }
 			: settledWithoutError(outcome)
