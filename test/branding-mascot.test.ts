@@ -273,7 +273,7 @@ describe("renderMascot", () => {
 		for (const [name, frames] of Object.entries(SEQUENCES)) {
 			for (const [i, frame] of frames.entries()) {
 				const grid = decodeMascot(frame, glyphs).map((row) => row.join(""));
-				const last = grid.findLastIndex((row) => /[^.]/.test(row));
+				const last = grid.map((row) => /[^.]/.test(row)).lastIndexOf(true);
 				expect(legs(grid.slice(0, last + 1)), `${name}[${i}]`).toEqual([
 					[2, 2, 2, 2],
 					[2, 2, 2, 2],
