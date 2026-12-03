@@ -628,13 +628,14 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 			}
 			const target = readOnly ? realpathSync(ctx.cwd) : cwd;
 			const needsWorktree = !readOnly && (writer || shared === "isolated");
-			const includeFrom = !needsWorktree
-				? undefined
-				: workspace.root === orchestrator?.workspace?.root
-					? orchestrator.workspace.includeFrom
-					: workspace.trusted(workspace.root)
-						? workspace.root
-						: undefined;
+			let includeFrom: string | undefined;
+			if (needsWorktree) {
+				if (workspace.root === orchestrator?.workspace?.root) {
+					includeFrom = orchestrator.workspace.includeFrom;
+				} else if (workspace.trusted(workspace.root)) {
+					includeFrom = workspace.root;
+				}
+			}
 			if (
 				orchestrator &&
 				entry.kind === "launch" &&

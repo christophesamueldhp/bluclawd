@@ -537,7 +537,8 @@ the run is unlimited.
 The budget counts reported tokens, including cache reads and writes and turns you type into the
 pane. A Forked run's copied transcript is outside the count. The run finishes the turn that reaches
 the limit, then gets one more turn to write its Report without tools. Both turns can spend tokens
-beyond the limit. The Report's first line shows the final count and the limit.
+beyond the limit. If the run stores a Report, its first line shows the final count and the limit,
+and the run carries the `budget` tag.
 
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
 conversation of the session or run that launched it. On Anthropic, a full fork lets the first
@@ -578,13 +579,13 @@ The run's pi enforces its admitted tools on every call, including calls from `co
   orchestrator run's worktree in the same repository.
   Admission refuses a writer outside a Git repository with a commit.
 - In a trusted project, add `.pi/worktreeinclude` at the repository root to provision ignored files
-  in new Run worktrees. Use Git ignore patterns such as `/node_modules/` and `/local.json`, one per
+  in new run worktrees. Use Git ignore patterns such as `/node_modules/` and `/local.json`, one per
   line. Bluclawd clones matched files where the filesystem supports copy-on-write and uses a plain
-  copy otherwise. A nested Run copies from its parent's worktree. The Run's first message names any
-  include pattern that matched no ignored paths. Workspace cleanup removes the copies with the
-  worktree. They stay ignored by Git and Integration.
+  copy otherwise. A nested run copies from its orchestrator run's worktree. The run's first message
+  names any include pattern that matched no ignored paths. Workspace cleanup removes the copies
+  with the worktree. They stay ignored by Git and Integration.
 
-  **Secrets.** Listing a secret such as `.env` copies it into the worktree directory. The Run's
+  **Secrets.** Listing a secret such as `.env` copies it into the worktree directory. The run's
   sandbox and its Default secret rules still apply when enabled.
 - At Admission and each Resume, a run captures its orchestrator's live sandbox state and profile for
   that generation. The workspace and custom profiles limit writes to the run's worktree and private
@@ -667,10 +668,10 @@ The orchestrator uses these tools for its own runs.
   or a trusted project's `.pi/settings.json`. The trusted project value takes priority over the
   global value. An invalid value produces a warning and is ignored. Integration runs the configured
   check from the checkout root after applying changes, even when the orchestrator has no `bash` tool.
-  An explicit `check` overrides the setting and requires an active `bash` tool. Checks use the
-  orchestrator's Sandbox when enabled and time out after 10 minutes. The result names the command
-  and its source (`call`, `project`, or `global`) and reports its exit status and output. Applied
-  changes stay if the check fails.
+  An explicit `check` must be a non-empty shell command. It overrides the setting and requires an
+  active `bash` tool. Checks use the orchestrator's Sandbox when enabled and time out after 10 minutes.
+  The result names the command and its source (`call`, `project`, or `global`) and reports its exit
+  status and output. Applied changes stay if the check fails.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.

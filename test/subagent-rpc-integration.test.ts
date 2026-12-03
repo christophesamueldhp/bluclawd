@@ -933,6 +933,32 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 		expect(applied).toContain("Its output:\nnew");
 	});
 
+	it("refuses blank call checks before applying changes", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		repository(real.cwd, { "a.txt": SEVEN });
+		setGlobalCheck(real, "cat n.txt");
+		const retry = join(real.cwd, "..", "retry.go");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Write." } },
+			{ tool: "subagent_integrate", args: { agent: "w", check: "" }, expectError: true },
+			{ tool: "subagent_integrate", args: { agent: "w", check: " \t" }, expectError: true },
+			{ tool: "subagent_integrate", args: { agent: "w" }, until: retry },
+			{ text: "Done." },
+		]);
+		real.script("w", [{ tool: "write", args: { path: "n.txt", content: "new\n" } }, { text: "Wrote." }]);
+		real.start(["--", "delegate"]);
+
+		const main = await real.waitForRequests("main", 4);
+		const [, empty, whitespace] = toolResults(main[3]);
+		expect(empty).toContain('"check" must be a non-empty shell command');
+		expect(whitespace).toContain('"check" must be a non-empty shell command');
+		expect(existsSync(join(real.cwd, "n.txt"))).toBe(false);
+		writeFileSync(retry, "");
+		const done = await real.waitForRequests("main", 5);
+		expect(toolResults(done[4]).at(-1)).toContain("Validation: `cat n.txt` exited with code 0");
+	});
+
 	it.each([
 		{ origin: "project", trust: "--approve", check: "printf project", output: "project" },
 		{ origin: "global", trust: "--no-approve", check: "printf global", output: "global" },

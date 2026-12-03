@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { BLOCKING_PROMPT_KINDS } from "../agent-view/self-registration.ts";
 import { promptsFirst, startGeneration } from "./generation-protocol.ts";
@@ -155,15 +155,22 @@ export default function paneChild(pi: ExtensionAPI): void {
 	pi.on("session_before_switch", keep);
 	pi.on("session_before_fork", keep);
 
-	pi.on("input", (event) => {
-		if (event.source === "interactive" && !reportingBudget()) {
+	let firstInputNotice = spec.paneInputNotice;
+	pi.on("input", recordPaneInput);
+	const reportingBudget = registerTokenBudget(pi, runDir, spec);
+
+	function recordPaneInput(event: InputEvent): InputEventResult | undefined {
+		if (reportingBudget()) return;
+		if (event.source === "interactive") {
 			working = true;
 			held = false;
 			work.send({ kind: "typed", text: event.text });
 		}
-		return { action: "continue" };
-	});
-	const reportingBudget = registerTokenBudget(pi, runDir, spec);
+		if (firstInputNotice === undefined) return;
+		const text = event.text + firstInputNotice;
+		firstInputNotice = undefined;
+		return { action: "transform", text };
+	}
 
 	pi.on("message_end", (event) => work.messageEnded(event.message));
 	pi.on("tool_execution_end", (event) => work.toolEnded(event));
