@@ -17,6 +17,7 @@ import { commandBlock } from "../_shared/command-block.ts";
 import { focusedComponent, isPromptEditor } from "../_shared/focus.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { pistatuslineDrawsFooter } from "../_shared/pistatusline.ts";
+import { atExitAfterQuit } from "../_shared/quit-at-exit.ts";
 import {
 	DEFAULT_SUBAGENT_MAX_DEPTH,
 	hasProjectPaneSetting,
@@ -38,7 +39,7 @@ import {
 } from "./definitions.ts";
 import type { RunEntry } from "./directory.ts";
 import { generationSlot } from "./generation-slot.ts";
-import { generationDefinition } from "./generation-state.ts";
+import { generationDefinition, runProcessesLeft } from "./generation-state.ts";
 import { createGenerations, type ParentNotice } from "./generations.ts";
 import { type IntegrationDeps, registerIntegration } from "./integration.ts";
 import { SUBAGENT_TOOL_PARAMETERS, subagentInvocation } from "./invocation.ts";
@@ -61,9 +62,10 @@ import { DELEGATE_TOOL, daemonRunSlots } from "./rpc-runs.ts";
 import { orchestratorExtensions } from "./run-extensions.ts";
 import { createRunIntervention, RUN_CONVERSATION_ENTRY } from "./run-intervention.ts";
 import { messageAsRun } from "./run-messages.ts";
+import { stopRpcHost } from "./run-processes.ts";
 import { sandboxOffRunNames } from "./run-sandbox-inputs.ts";
 import { nestedRuns } from "./run-tree.ts";
-import { bestEffort, formatRunLabel, isLegacyRun } from "./runs.ts";
+import { bestEffort, formatRunLabel, isLegacyRun, isTerminalSubagentStatus } from "./runs.ts";
 import { CallsUnderWay, settleRun } from "./settling.ts";
 import { stopTarget } from "./stopping.ts";
 import { appendSubagentMessageRecord, subagentRunDir } from "./storage.ts";
@@ -158,6 +160,17 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		const warnedAboutProjectPanes = new Set<string>();
 		let catalog: AgentDefinitionCatalog | undefined;
 		let unpublish: (() => void) | undefined;
+		let offQuitAtExit: (() => void) | undefined;
+		/** The synchronous start of a quit's session_shutdown: each run's stop is recorded and its host told to end. */
+		const closeRunsAtExit = () => {
+			calls.stopAll();
+			parentScope.shutdown();
+			for (const run of scheduler.listRuns()) {
+				if (isTerminalSubagentStatus(run.status)) continue;
+				const left = runProcessesLeft(subagentRunDir(resolveAgentDir(), run.parentSessionId, run.runId));
+				if (left?.host) stopRpcHost(left.group);
+			}
+		};
 		const now = options.now ?? Date.now;
 		let panelTui: Pick<TUI, "requestRender" | "hasOverlay" | "terminal"> | undefined;
 		let panel: ReturnType<typeof createPanel> | undefined;
@@ -557,6 +570,8 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				ctx,
 				eligiblePane,
 			);
+			offQuitAtExit?.();
+			if (!options.runPolicy && !launchedBy) offQuitAtExit = atExitAfterQuit(closeRunsAtExit);
 
 			unpublish?.();
 			const unpublishPanel = publishSubagentPanel(
@@ -686,6 +701,8 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		});
 
 		pi.on("session_shutdown", async (event) => {
+			offQuitAtExit?.();
+			offQuitAtExit = undefined;
 			if (event.reason === "reload") {
 				parentScope.release();
 				handOff.abort();

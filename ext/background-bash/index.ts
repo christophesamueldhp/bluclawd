@@ -24,6 +24,7 @@ import { agentTasks, isAgentTaskId, isStillRunning, subscribeAgentTasks } from "
 import { commandBlock } from "../_shared/command-block.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { toolOffNoticeOnce } from "../_shared/notice-once.ts";
+import { atExitAfterQuit } from "../_shared/quit-at-exit.ts";
 import { rewindNavigation } from "../_shared/rewind-navigation.ts";
 import { startupSettings } from "../_shared/startup-settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
@@ -156,27 +157,6 @@ async function killedBySignal(): Promise<boolean> {
 	if (!signals.received) return false;
 	const pane = Tmux.currentPane();
 	return !(pane && takeEndedAsQuit(pane));
-}
-
-/**
- * Runs `cancel` if this pi exits from a pane bluclawd hung up as a quit without session_shutdown having taken the quit.
- * pi exits at once on the EIO of its closed terminal, which can come before it takes the hang-up (#69).
- */
-const quitAtExit = sharedRef<{ watching: boolean; cancel?: () => void }>("backgroundBash.quitAtExit", {
-	watching: false,
-}).get();
-function atExitAfterQuit(cancel: () => void): () => void {
-	if (!quitAtExit.watching) {
-		quitAtExit.watching = true;
-		process.on("exit", () => {
-			const pane = Tmux.currentPane();
-			if (quitAtExit.cancel && pane && takeEndedAsQuit(pane)) quitAtExit.cancel();
-		});
-	}
-	quitAtExit.cancel = cancel;
-	return () => {
-		if (quitAtExit.cancel === cancel) quitAtExit.cancel = undefined;
-	};
 }
 
 const backgroundBash: InlineExtension = {
