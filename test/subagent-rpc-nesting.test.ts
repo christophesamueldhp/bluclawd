@@ -70,6 +70,39 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 		real = undefined;
 	});
 
+	it("refuses overlapping writer declarations in a nested Batch", { timeout: piStartsTimeout(2) }, async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const pi = await startRealPi();
+		real = pi;
+		startRepository(pi.cwd);
+		const writer = { ...relay, tools: [...relay.tools, "write"] };
+		pi.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "lead", task: "Delegate edits." } },
+			{ text: "Received the Report." },
+		]);
+		pi.script("lead", [
+			{
+				tool: "subagent",
+				args: {
+					tasks: [
+						{ agent: writer, name: "folder", task: "Edit the folder.", paths: ["src"] },
+						{ agent: writer, name: "entry", task: "Edit a file.", paths: ["src/entry.txt"] },
+					],
+				},
+				expectError: true,
+			},
+			{ text: "Read the Admission result." },
+		]);
+		for (const name of ["folder", "entry"]) pi.script(name, [{ text: "Started." }]);
+
+		pi.start(["--", "delegate"]);
+		const [, answered] = await pi.waitForRequests("lead", 2);
+		const refusal = conversation(answered).find(({ role }) => role === "toolResult")?.text;
+		expect(refusal).toMatch(/"entry".*"src\/entry\.txt" overlaps tasks\[0\] \("folder"\).*"src"/);
+		await pi.waitForRequests("main", 2);
+		for (const name of ["folder", "entry"]) expect(pi.requests(name)).toHaveLength(0);
+	});
+
 	it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
 		"names unconfined nested runs when the root turns on the sandbox",
 		{ timeout: piStartsTimeout(3) },

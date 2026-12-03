@@ -516,6 +516,12 @@ The model calls `subagent` in one of three forms.
 - `{ "tasks": [{ "agent": "…", "task": "…" }, …] }`: a batch run side by side. One combined report
   (at most 16 KiB) comes once all have finished; a manifest lists every member's status, Report and
   transcript as they settle. A member may be a fork. A member that fails leaves its siblings working.
+  In a batch with two or more writers, each writer must give `paths` with files or directories
+  relative to its repository root. Admission refuses the entire batch if a writer omits its
+  declaration or if two writers claim the same path or a directory and a path inside it. Path
+  comparisons follow the filesystem's case rule. Use paths inside the repository without globs.
+  Paths are optional for readers and for a lone writer. Integration lists changes outside a
+  writer's declared paths in its preview and result and applies them under the usual rules.
 - `{ "chain": [{ "agent": "general-purpose", "name": "w", "task": "…" }, { "agent": "reviewer", "task": "…" }, { "resume": "w", "task": "…" }] }`:
   steps one after another. Each step receives the previous step's Report. The orchestrator can find
   transcript paths in the chain manifest. When a step edits, all steps work in one worktree, one at a

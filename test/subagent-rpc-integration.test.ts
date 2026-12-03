@@ -568,8 +568,8 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 				tool: "subagent",
 				args: {
 					tasks: [
-						{ agent: writer, name: "left", task: "Edit line 2." },
-						{ agent: writer, name: "right", task: "Edit line 6." },
+						{ agent: writer, name: "left", task: "Edit line 2.", paths: ["a.txt"] },
+						{ agent: writer, name: "right", task: "Edit line 6.", paths: ["right.txt"] },
 					],
 				},
 			},
@@ -600,6 +600,7 @@ describe.skipIf(!hasTmux)("integrating an RPC run's changes", () => {
 			expect(text).toMatch(/^Integration: applied M a\.txt to /m);
 			expect(text).toMatch(/^Run: completed/m);
 		}
+		expect(results.filter((text) => text.includes("Outside the declared paths: a.txt"))).toHaveLength(1);
 		const passed = results.filter((text) => text.includes(`\`${check}\` exited with code 0`));
 		const failed = results.filter((text) => text.includes(`\`${check}\` exited with code 1`));
 		expect([passed.length, failed.length]).toEqual([1, 1]);
