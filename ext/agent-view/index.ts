@@ -24,10 +24,12 @@ import {
 	runParent,
 	Tmux,
 } from "../../daemon/tmux.ts";
+import { tellDaemonAfterExit } from "../_shared/after-exit.ts";
 import { agentTasks, isStillRunning, subscribeAgentTasks } from "../_shared/agent-tasks.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../_shared/builtin-commands.ts";
 import { sharedRef } from "../_shared/global-state.ts";
 import { holdTui } from "../_shared/hold-tui.ts";
+import { atExitAfterQuit } from "../_shared/quit-at-exit.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
 import { setSharedTheme, theme } from "../_shared/theme.ts";
 import { timed, timedCall } from "../_shared/timing.ts";
@@ -203,6 +205,7 @@ const agentView: InlineExtension = {
 	name: "agent-view",
 	factory: (pi) => {
 		let registration: SelfRegistration | undefined;
+		let offQuitAtExit: (() => void) | undefined;
 		let activity = new ForegroundActivity();
 		let offSubagents: (() => void) | undefined;
 		let stopUi: (() => void) | undefined;
@@ -417,6 +420,12 @@ const agentView: InlineExtension = {
 						() => pi.events.emit("bluclawd:daemon-reconnected", true),
 					);
 					registration.start();
+					const { id } = registration;
+					offQuitAtExit?.();
+					offQuitAtExit = atExitAfterQuit(() => {
+						const outgoing = captureOutgoing(ctx);
+						tellDaemonAfterExit([{ unregister: id, reason: "quit" }, ...(outgoing ? [{ save: outgoing }] : [])]);
+					});
 				}
 				offSubagents?.();
 				offSubagents = subscribeAgentTasks(subagentsChanged);
@@ -587,6 +596,8 @@ const agentView: InlineExtension = {
 		pi.on("ui_prompt_start", track);
 		pi.on("ui_prompt_end", track);
 		pi.on("session_shutdown", async (event, ctx) => {
+			offQuitAtExit?.();
+			offQuitAtExit = undefined;
 			const plan = shutdownPlan(event, ctx.sessionManager.getSessionFile());
 			const stopping = registration?.stop({ unregister: plan.unregister, reason: event.reason });
 			if (plan.await) await stopping;

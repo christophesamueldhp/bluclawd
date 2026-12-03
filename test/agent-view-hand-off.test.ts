@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { currentDaemonBuildId } from "../daemon/orchestrator-client.ts";
 
-const HELPER = join(import.meta.dirname, "..", "ext", "agent-view", "hand-off.ts");
+const HELPER = join(import.meta.dirname, "..", "ext", "_shared", "after-exit.ts");
 
 async function fakeDaemon(
 	dir: string,
@@ -25,7 +25,7 @@ async function fakeDaemon(
 	return { server, requests };
 }
 
-describe("hand-off.ts run as the exit helper", () => {
+describe("after-exit.ts run as the exit helper", () => {
 	let dir: string | undefined;
 	let server: Server | undefined;
 
@@ -35,7 +35,7 @@ describe("hand-off.ts run as the exit helper", () => {
 	});
 
 	async function runHelper(
-		working: boolean,
+		steps: unknown[],
 		buildId = currentDaemonBuildId(),
 	): Promise<Array<Record<string, unknown>>> {
 		dir = await mkdtemp(join(tmpdir(), "handoff-"));
@@ -43,8 +43,7 @@ describe("hand-off.ts run as the exit helper", () => {
 		server = daemon.server;
 		const gone = spawn(process.execPath, ["-e", ""]);
 		await new Promise((resolve) => gone.once("exit", resolve));
-		const outgoing = { cwd: "/p", sessionFile: "/p/s.jsonl", working };
-		const helper = spawn(process.execPath, [HELPER, String(gone.pid), JSON.stringify(outgoing)], {
+		const helper = spawn(process.execPath, [HELPER, String(gone.pid), JSON.stringify(steps)], {
 			env: { ...process.env, PI_SERVER_DIR: dir },
 			stdio: "ignore",
 		});
@@ -54,14 +53,30 @@ describe("hand-off.ts run as the exit helper", () => {
 
 	it("saves the session as a row without starting it, whether or not a turn was running", async () => {
 		for (const working of [false, true]) {
-			const requests = await runHelper(working);
+			const requests = await runHelper([{ save: { cwd: "/p", sessionFile: "/p/s.jsonl", working } }]);
 			expect(requests).toContainEqual({ type: "save", cwd: "/p", sessionFile: "/p/s.jsonl" });
 			server?.close();
 		}
 	});
 
+	it("tells a quit's unregister, save and collaboration leave in order", async () => {
+		const requests = await runHelper([
+			{ unregister: "i1", reason: "quit" },
+			{ save: { cwd: "/p", sessionFile: "/p/s.jsonl" } },
+			{ leaveCollaboration: "s1" },
+		]);
+		expect(requests.filter(({ type }) => ["unregister", "save", "collaboration"].includes(String(type)))).toEqual([
+			expect.objectContaining({ type: "unregister", instanceId: "i1", reason: "quit" }),
+			expect.objectContaining({ type: "save", cwd: "/p", sessionFile: "/p/s.jsonl" }),
+			expect.objectContaining({ type: "collaboration", sessionId: "s1", action: "leave" }),
+		]);
+	});
+
 	it("saves the row to a newer daemon without asking it to shut down", async () => {
-		const requests = await runHelper(false, `${Date.UTC(2099, 0, 1)}|1.5.2`);
+		const requests = await runHelper(
+			[{ save: { cwd: "/p", sessionFile: "/p/s.jsonl" } }],
+			`${Date.UTC(2099, 0, 1)}|1.5.2`,
+		);
 		expect(requests).toContainEqual({ type: "save", cwd: "/p", sessionFile: "/p/s.jsonl" });
 		expect(requests).not.toContainEqual(expect.objectContaining({ type: "shutdown" }));
 	});

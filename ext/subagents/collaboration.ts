@@ -3,6 +3,8 @@ import { Type } from "typebox";
 import type { Collaboration, CollaboratorMessageKind } from "../../daemon/collaborations.ts";
 import type { SessionMessage } from "../../daemon/ipc/protocol.ts";
 import { OrchestratorClient } from "../../daemon/orchestrator-client.ts";
+import { tellDaemonAfterExit } from "../_shared/after-exit.ts";
+import { atExitAfterQuit } from "../_shared/quit-at-exit.ts";
 import { NOT_APPROVAL } from "./messages.ts";
 import { appendSubagentMessageRecord } from "./storage.ts";
 
@@ -50,6 +52,7 @@ export function collaborateAsParent(pi: ExtensionAPI, deps: { agentDir: () => st
 	const client = () => new OrchestratorClient();
 	let sessionId: string | undefined;
 	let known: Collaboration | undefined;
+	let offQuitAtExit: (() => void) | undefined;
 	let told: { id: string; revision: number } | undefined;
 	let inArrivalOrder = Promise.resolve();
 
@@ -145,9 +148,15 @@ export function collaborateAsParent(pi: ExtensionAPI, deps: { agentDir: () => st
 				showTool(collaboration !== undefined);
 			})
 			.catch(() => {});
+		offQuitAtExit?.();
+		offQuitAtExit = atExitAfterQuit(() => {
+			if (known && sessionId === self) tellDaemonAfterExit([{ leaveCollaboration: self }]);
+		});
 	});
 
 	pi.on("session_shutdown", async (event) => {
+		offQuitAtExit?.();
+		offQuitAtExit = undefined;
 		const self = sessionId;
 		const keepsMembership = event.reason === "reload";
 		if (!self || keepsMembership || !known) return;

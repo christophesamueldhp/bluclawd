@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { OrchestratorClient } from "../daemon/orchestrator-client.ts";
 import { processAlive } from "../daemon/processes.ts";
+import { EXTERNAL_TTL_MS } from "../daemon/supervisor.ts";
 import { fixturePiCli, hasTmux, PI_CLI, type RealPi, startRealPi } from "./helpers/real-pi.ts";
 import { runNamed, storedHost } from "./helpers/run-files.ts";
 import { waitFor } from "./helpers/wait-for.ts";
@@ -27,6 +29,14 @@ const panePid = (real: RealPi, pane: string) =>
 		}).stdout.trim(),
 	);
 
+async function quit(real: RealPi, pane: string): Promise<void> {
+	const pid = panePid(real, pane);
+	real.tmux.hangUpAsQuit(pane);
+	await waitFor(() => expect(processAlive(pid)).toBe(false));
+}
+
+const unheard = (real: RealPi) => hangupUnheardPi(join(real.agentDir, "..", "unheard-pi"));
+
 describe.skipIf(!hasTmux)("a quit of the user's session", () => {
 	let pi: RealPi | undefined;
 	afterEach(async () => {
@@ -45,9 +55,7 @@ describe.skipIf(!hasTmux)("a quit of the user's session", () => {
 		const pane = real.start(["--", "delegate"], cli?.(real));
 		await real.waitForRequests("look", 1);
 		const { hostPid } = storedHost(runNamed(real.agentDir, "look").runDir);
-		const pid = panePid(real, pane);
-		real.tmux.hangUpAsQuit(pane);
-		await waitFor(() => expect(processAlive(pid)).toBe(false));
+		await quit(real, pane);
 		return { real, hostPid };
 	}
 
@@ -64,6 +72,57 @@ describe.skipIf(!hasTmux)("a quit of the user's session", () => {
 	});
 
 	it("closes its runs, though its pi ends on its closed terminal before it takes the hang-up", async () => {
-		await closed(await quitWithARunWorking((real) => hangupUnheardPi(join(real.agentDir, "..", "unheard-pi"))));
+		await closed(await quitWithARunWorking(unheard));
+	});
+});
+
+describe.skipIf(!hasTmux)("a quit whose pi ends on its closed terminal before it takes the hang-up", () => {
+	let pi: RealPi | undefined;
+	afterEach(async () => {
+		await pi?.stop();
+		pi = undefined;
+	});
+
+	async function started(...names: string[]) {
+		const real = await startRealPi();
+		pi = real;
+		const pane: Record<string, string> = {};
+		for (const [index, name] of names.entries()) {
+			real.script(name, [{ text: "ready" }]);
+			pane[name] = real.start(["--name", name, "--", "hello"], index === 0 ? unheard(real) : undefined);
+			await real.waitForRequests(name, 1);
+		}
+		const session = (name: string) =>
+			waitFor(async () => {
+				const id = (await real.rows()).find((row) => row.label === name && row.status === "online")?.sessionId;
+				if (!id) throw new Error(`${name} is not listed live yet`);
+				return id;
+			});
+		return { real, pane, session };
+	}
+
+	it("stops its row at once, as its unregister does, not once its heartbeat lapses", async () => {
+		const { real, pane, session } = await started("alpha");
+		const alpha = await session("alpha");
+		await quit(real, pane.alpha);
+		await waitFor(
+			async () => expect((await real.rows()).find((row) => row.sessionId === alpha)?.status).toBe("stopped"),
+			{ timeout: EXTERNAL_TTL_MS / 2 },
+		);
+	});
+
+	it("leaves its collaboration, which ends with the last but one", async () => {
+		const { real, pane, session } = await started("alpha", "beta");
+		const beta = await session("beta");
+		real.tmux.sendKeys(pane.alpha, ["/collaborate beta: Fix the HERON parser", "Enter"]);
+		await waitFor(() =>
+			expect(real.tmux.capture(pane.alpha, 60).join("\n")).toContain("Collaboration opened with beta"),
+		);
+		await quit(real, pane.alpha);
+		await waitFor(async () =>
+			expect(
+				(await new OrchestratorClient().collaboration({ sessionId: beta, action: "get" })).collaboration,
+			).toBeUndefined(),
+		);
 	});
 });
