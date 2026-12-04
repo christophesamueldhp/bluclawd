@@ -28,7 +28,7 @@ A real-pi test fails at once on a tool error that its faux step does not mark `e
 
 ### Push
 
-Push with `scripts/push.sh <remote> <branch>`. It runs the checks on HEAD before git connects, and the pre-push hook skips a commit that passed them; a plain `git push` leaves the connection idle through the suite until HTTPS drops it.
+Push with `scripts/push.sh <remote> <branch>`. It runs the checks on HEAD before git connects, and the pre-push hook skips a commit that passed them; a plain `git push` leaves the connection idle through the suite until HTTPS drops it. When tests fail, the check reruns only the failures, once, after `scripts/wait-for-quiet.sh`. The commit passes if every failure passes again, and their titles go in its pass record, `<git common dir>/bluclawd-checked/<sha>`. A failure that reproduces fails the check, and so do more than 50 failures (`BLUCLAWD_RERUN_LIMIT`). The reports are kept in `.vitest/pre-push-last-run*.json`.
 
 ### Tests a change can break
 
