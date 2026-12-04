@@ -1,70 +1,40 @@
 import { isDeepStrictEqual } from "node:util";
 import { type Static, Type } from "typebox";
-import { SUBAGENT_THINKING_LEVELS } from "./definitions.ts";
 
 const RUN_PARAMETERS = Type.Object({
 	agent: Type.Optional(
 		Type.Union([
-			Type.String({
-				description: "Saved subagent role name (for example 'explorer' or 'reviewer').",
-			}),
+			Type.String(),
 			Type.Object(
 				{
-					name: Type.String({ description: "Run-local role name; never saved." }),
-					description: Type.String({ description: "One-line purpose of this role." }),
-					instructions: Type.String({ description: "System instructions for the child." }),
+					name: Type.String(),
+					description: Type.String(),
+					instructions: Type.String(),
 					tools: Type.Optional(Type.Array(Type.String())),
-					disallowedTools: Type.Optional(
-						Type.Array(Type.String(), { description: "Tools to remove from this role." }),
-					),
-					model: Type.Optional(Type.String({ description: '"inherit" or "provider/model".' })),
-					thinkingLevel: Type.Optional(Type.String({ description: "Default thinking level for this role." })),
+					disallowedTools: Type.Optional(Type.Array(Type.String())),
+					model: Type.Optional(Type.String()),
+					thinkingLevel: Type.Optional(Type.String()),
 				},
-				{ additionalProperties: false, description: "Inline role used only for this run." },
+				{ additionalProperties: false },
 			),
 		]),
 	),
-	tools: Type.Optional(Type.Array(Type.String(), { description: "Tools a forked run can use, drawn from yours." })),
-	disallowedTools: Type.Optional(Type.Array(Type.String(), { description: "Tools to remove from a forked run." })),
-	name: Type.Optional(
-		Type.String({
-			description: 'Unique among open runs (lowercase letters, digits, "-", "_"). Default "<role>-<n>".',
-		}),
-	),
-	task: Type.String({
-		description: "Self-contained task with file paths, symbols or diff context (max 32 KiB).",
-	}),
-	cwd: Type.Optional(
-		Type.String({
-			description:
-				"Directory the run works in: absolute, or relative to yours. Defaults to yours. Its project roles are found from there up to its repository root.",
-		}),
-	),
+	tools: Type.Optional(Type.Array(Type.String())),
+	disallowedTools: Type.Optional(Type.Array(Type.String())),
+	name: Type.Optional(Type.String()),
+	task: Type.String(),
+	cwd: Type.Optional(Type.String()),
 	agentScope: Type.Optional(
 		Type.Union([Type.Literal("user"), Type.Literal("project"), Type.Literal("both")], {
 			description:
-				'Which saved roles `agent` may name: "user" (yours and the bundled ones), "project" (the project\'s), or "both" (the default). Project roles need the user\'s trust in their project either way.',
+				'Saved roles: "user" includes bundled roles. "both" is default. Project roles require project trust.',
 		}),
 	),
-	model: Type.Optional(
-		Type.String({
-			description:
-				'Model for this run: "provider/model" from subagent_models, or "inherit" for the parent model. Overrides the role.',
-		}),
-	),
-	thinkingLevel: Type.Optional(
-		Type.String({
-			description: `Thinking level for this run (${SUBAGENT_THINKING_LEVELS.join(", ")}), or "inherit" for the parent level. Overrides the role.`,
-		}),
-	),
+	model: Type.Optional(Type.String()),
+	thinkingLevel: Type.Optional(Type.String()),
 	// Pi coerces typed arguments before Admission, including numeric strings and booleans.
-	tokenBudget: Type.Optional(Type.Unknown({ description: "Positive integer limit per generation." })),
-	background: Type.Optional(
-		Type.Boolean({
-			description:
-				"When true, launch in the background and deliver the completed report back to this session branch. Only when you have independent work to do meanwhile.",
-		}),
-	),
+	tokenBudget: Type.Optional(Type.Unknown()),
+	background: Type.Optional(Type.Boolean()),
 });
 
 const TASK_ENTRY_KEYS = [
@@ -102,8 +72,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 			),
 			{
 				minItems: 1,
-				description:
-					"Run independent roles or forks in parallel, in place of agent and task. Returns one report after all finish unless background.",
+				description: "Batch of roles or forks in place of top-level agent and task. One Report after all settle.",
 			},
 		),
 	),
@@ -115,7 +84,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 					resume: Type.Optional(
 						Type.String({
 							description:
-								"In place of agent, name and cwd: the name of an earlier step of this chain, which goes on in its own session, with its context, role and workspace.",
+								"Name of an earlier step. Keeps its session, context, role and workspace. Omit agent, name and cwd.",
 						}),
 					),
 					task: run.task,
@@ -130,7 +99,7 @@ export const SUBAGENT_TOOL_PARAMETERS = Type.Object({
 			{
 				minItems: 1,
 				description:
-					"Dependent steps to run one after another, in place of agent and task: each starts once the one before it completed, given that step's Report. When a step edits, every step works in one isolated worktree, one at a time. A failed, cancelled or blocked step halts the chain; a review that finds defects has completed. The call waits for the whole chain (unless background) and returns one combined report.",
+					"Steps in place of top-level agent and task. Each starts after the previous step completes and gets its Report. Failure, cancellation or a blocker halts the Chain. A review that finds defects counts as completed. One combined Report on settlement.",
 			},
 		),
 	),

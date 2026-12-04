@@ -47,11 +47,11 @@ describe("schema and prompt", () => {
 		const { tool } = makeTool(fakeOps().ops);
 		const props = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;
 		expect(Object.keys(props)).toEqual(["command", "timeout", "description", "run_in_background"]);
-		expect(props.timeout.description).toBe("Timeout in seconds (optional, default 120, max 600)");
+		expect(props.timeout.description).toBe("Seconds, default 120, max 600.");
 		expect(props.run_in_background.description).toBeUndefined();
-		expect(props.description.description).toMatch(/^Clear, concise description of what this command does/);
+		expect(props.description.description).toMatch(/^Describe the command's effect for the user/);
 		expect(tool.promptGuidelines).toContain(
-			"`run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. No `&` needed.",
+			"`run_in_background` detaches across turns and wakes you on exit. No `&` needed.",
 		);
 		expect(tool.description).toMatch(/ Optionally provide a timeout in seconds\.$/);
 		expect(JSON.stringify([tool.description, tool.promptGuidelines, tool.parameters])).not.toMatch(/milli|\bms\b/i);
@@ -69,7 +69,7 @@ describe("schema and prompt", () => {
 		vi.stubEnv("BASH_DEFAULT_TIMEOUT_MS", "900000");
 		const { tool } = makeTool(fakeOps().ops);
 		const props = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;
-		expect(props.timeout.description).toBe("Timeout in seconds (optional, default 900, max 900)");
+		expect(props.timeout.description).toBe("Seconds, default 900, max 900.");
 	});
 });
 

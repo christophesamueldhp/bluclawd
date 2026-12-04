@@ -38,6 +38,7 @@ import {
 	type AgentDefinitionCatalog,
 	discoverAgentDefinitions,
 	formatAgentRoutingDescriptions,
+	SUBAGENT_THINKING_LEVELS,
 } from "./definitions.ts";
 import type { RunEntry } from "./directory.ts";
 import { generationSlot } from "./generation-slot.ts";
@@ -85,20 +86,19 @@ const relaysGiven = sharedRef("subagentRelaysGiven", new Set<string>()).get();
 export const ENDED_SHOWN_MS = 30_000;
 const MAX_STATUS_RUNS = 30;
 const timedTmux = (): Tmux => new Tmux(undefined, undefined, { timeoutMs: 2000 });
-const SUBAGENT_DESCRIPTION_LEAD = "Delegate a task to a child agent";
+const SUBAGENT_DESCRIPTION_LEAD = "Delegate a task to a Run";
 const RPC_DELEGATION = [
 	`${SUBAGENT_DESCRIPTION_LEAD} with its own tools. Runs can delegate within the depth limit.`,
+	"Do small work yourself, such as lookups and one-file edits. Delegate when it helps, for example when an investigation or review would add too much intermediate output.",
+	"- For independent pieces, give them together as `tasks`. Multiple writers need disjoint repository-relative `paths` without globs.",
+	"- For dependent steps (e.g. edit, review), give them as `chain`. If any step edits, all share one isolated worktree in order.",
+	"No sequence of roles is required. Runs beyond the active limit queue. There is no need to fill every slot. Review only large or risky changes.",
+	"A run that only reads shares your checkout and needs no worktree. Writers get a worktree from your checkout at launch. Apply a writer's or completed Chain's changes with `subagent_integrate` and a `check` command.",
 	"",
-	"Set `agent` to launch a role from the brief. Omit it to fork your conversation, model and thinking level. Narrow a fork with `tools` or `disallowedTools`. Forks can launch roles only.",
-	"Do small work yourself: a lookup, a one-file edit. Delegate only when it helps:",
-	"- For independent pieces, give them together as `tasks`. With multiple writers, each needs disjoint repository-relative `paths` without globs.",
-	"- For dependent steps, such as an edit and its review, give them as `chain`. They run in order in one worktree.",
-	"- An investigation or review whose intermediate output does not belong in your context.",
-	"No sequence of roles is required. Runs past the active limit queue; there is no need to fill every slot. Review only large or risky changes.",
-	"",
-	"A run that only reads shares your checkout and needs no worktree. A writer gets a worktree from your checkout at launch; apply its or a completed chain's changes with `subagent_integrate` and a `check` command.",
-	"",
-	"Keep each task, and any inline role, short and self-contained: the goal, the files or area, and what to report. A brief states the objective, the output format, the boundaries and what done is. Do not paste the conversation or large file contents; name paths instead.",
+	"Choose `agent` to suit the brief. Use a saved role name or an inline role for this Run only, with a local name, one-line description and system instructions. Its `tools` select tools and `disallowedTools` remove them. Omit `agent` to fork your conversation, model and thinking level. Use `tools` (from yours) or `disallowedTools` to narrow a fork. Forked Runs can launch roles only.",
+	"Keep `task` (max 32 KiB) and inline roles short and self-contained. Give the goal, scope, constraints, output format and completion criteria. Do not paste the conversation or large file contents. Refer to paths, symbols or diffs.",
+	'Use a unique `name` among open Runs with lowercase letters, digits, "-" or "_". Default "<role>-<n>". `cwd` is absolute or relative to yours and defaults to yours.',
+	`Use "provider/model" from subagent_models for \`model\` and ${SUBAGENT_THINKING_LEVELS.join(", ")} for \`thinkingLevel\`. Both accept "inherit" for yours. Run settings override role defaults. \`tokenBudget\` is a positive integer limit per Generation.`,
 ];
 
 export interface SubagentExtensionOptions {
@@ -120,16 +120,16 @@ function buildBaseSubagentDescription(catalog?: AgentDefinitionCatalog, oneShot 
 		...(process.platform === "darwin" || process.platform === "linux"
 			? []
 			: [
-					`Runs get no shell on ${process.platform}: general-purpose edits files without running commands, and a role naming bash is refused.`,
+					`Runs get no shell on ${process.platform}. General-purpose can edit files, and roles naming bash are refused.`,
 					"",
 				]),
 		...(oneShot
 			? ["Background runs are unavailable in this one-shot mode: omit `background`.", ""]
 			: [
-					"Run in the foreground (the default) when your next step needs the result. Set `background: true` only when you have independent work to do meanwhile.",
+					"Use the foreground (the default) when your next step needs the Report. Set `background: true` only when you have independent work. The completed Report returns to this session branch.",
 					"",
 				]),
-		"Available subagent roles, as found from your directory (a run given a `cwd` of its own finds roles from there):",
+		"Available roles from your directory. Project role lookup starts at the Run's `cwd` and goes up to its repository root.",
 		rolesSection,
 	].join("\n");
 }
@@ -751,7 +751,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				openWorldHint: false,
 			},
 			description:
-				"Send a message to a working subagent by name or run ID (sub_…): it gets it at its next safe point, as information for its work. A message continues no finished subagent: subagent_resume does. The receipt says accepted, unavailable, or invalidated, never handled.",
+				"Send information to a working Run at its next safe point. The receipt only says accepted, unavailable or invalidated. Use subagent_resume to continue finished Runs.",
 			parameters: SUBAGENT_MESSAGE_PARAMETERS,
 			execute: async (_toolCallId, params) => {
 				const scope = parentScope.current();
@@ -788,11 +788,11 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			exposure: "model-only",
 			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 			description:
-				"Resume a finished subagent by name or run ID with your next instruction: it continues in the background in its own saved session, with its earlier context, the role and permissions it was launched with (never more than you have now) and its own workspace. It keeps its model and thinking level unless you set them. Its report is delivered when it finishes. A message does not resume a finished subagent; for fresh context, launch a new one.",
+				"Resume a finished Run in the background. It keeps its session, context, role, workspace and original access capped by yours. Override model or thinking level if needed. The Report arrives on completion. Launch a new Run for fresh context.",
 			parameters: Type.Object(
 				{
-					agent: Type.String({ description: "The finished subagent's name or run ID (sub_…)." }),
-					task: Type.String({ description: "Its next instruction, self-contained." }),
+					agent: Type.String({ description: "Run name or ID (sub_…)." }),
+					task: Type.String({ description: "Self-contained next instruction." }),
 					model: Type.Optional(
 						Type.String({ description: '"provider/model" from subagent_models, or "inherit" for yours.' }),
 					),
@@ -827,9 +827,9 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			exposure: "model-only",
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 			description:
-				"Show your open subagents: status (queued, running or stopping), task and elapsed time. Use it to judge whether a child is stuck; stop it with subagent_stop.",
+				"Show open Runs' status (queued, running or stopping), assignment and elapsed time. Diagnose stuck Runs and stop them with subagent_stop.",
 			parameters: Type.Object(
-				{ agent: Type.Optional(Type.String({ description: "A subagent name or run ID; omit for all." })) },
+				{ agent: Type.Optional(Type.String({ description: "Run name or ID. Omit for all." })) },
 				{ additionalProperties: false },
 			),
 			execute: async (_toolCallId, params) => {
@@ -861,9 +861,11 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			exposure: "model-only",
 			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 			description:
-				'Stop a subagent by name or run ID, every member of a batch or chain by its ID (batch_… or chain_…), or every one with "all". Stop cancels queued and running work, including nested runs, and reports if process cleanup is uncertain. Their sessions, Reports and files are kept. Only subagent_resume continues a stopped run.',
+				"Cancel queued and running work, including Nested Runs and all members of a selected Batch or Chain. Reports uncertain process cleanup. Keeps sessions, Reports and files. Only subagent_resume continues a stopped Run.",
 			parameters: Type.Object(
-				{ agent: Type.String({ description: 'A subagent name or run ID, a batch or chain ID, or "all".' }) },
+				{
+					agent: Type.String({ description: 'Run name or ID, Batch ID (batch_…), Chain ID (chain_…), or "all".' }),
+				},
 				{ additionalProperties: false },
 			),
 			execute: async (_toolCallId, params, signal) =>
@@ -881,9 +883,9 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 				openWorldHint: false,
 			},
 			description:
-				"List models a subagent can run with: provider/model identity, auth status, supported thinking levels, and execution support. Pass the result's provider/id as the subagent `model`.",
+				"List Run models with auth, supported thinking levels and execution support. Pass the returned provider/id as `model`.",
 			parameters: Type.Object({
-				provider: Type.Optional(Type.String({ description: "Only list models from this provider." })),
+				provider: Type.Optional(Type.String()),
 			}),
 			execute: async (_toolCallId, params, _signal, _onUpdate, toolCtx) => {
 				const ctx = toolCtx ?? parentScope.context();

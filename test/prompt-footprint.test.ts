@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ALL_TOOLS, capturePrefixes, capturePrompt } from "../scripts/prompt-footprint.ts";
 
 const PROFILES = { "the default profile": {}, "all tools declared": ALL_TOOLS };
-const CEILINGS = { "the default profile": 16_168, "all tools declared": 22_490 };
+const CEILINGS = { "the default profile": 11_007, "all tools declared": 15_759 };
 
 const RUN_CEILINGS = { explorer: 2_789, "general-purpose": 3_862, reviewer: 2_989 };
 
@@ -72,6 +72,13 @@ describe("Prompt footprint", () => {
 		expect(description).toContain("Do not paste the conversation or large file contents");
 		expect(description).not.toContain("last write wins");
 		expect(description).not.toContain("Tightly coupled sequential steps");
+	});
+
+	it("tells the orchestrator what Integration reports about the check", async () => {
+		const { tools } = await capturePrompt();
+		expect(tools.find((tool) => tool.name === "subagent_integrate")?.description).toContain(
+			"reports the check's source, exit code and output",
+		);
 	});
 
 	it.each(Object.entries(RUN_CEILINGS))("a run of %s stays at or under its ceiling", async (role, ceiling) => {

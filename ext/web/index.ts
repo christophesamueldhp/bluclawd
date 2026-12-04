@@ -103,24 +103,21 @@ export default function web(pi: ExtensionAPI) {
 		label: "Web search",
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 		description:
-			"Search the web. Returns ranked pages with excerpts, and with OpenAI also a short cited answer. Exa suits finding docs, code and specific pages; OpenAI suits a question that wants a synthesized answer with citations. Omit provider to use the user's choice. Read a result in full with webfetch.",
+			"Find ranked pages with excerpts. Use Exa for docs, code or specific pages. OpenAI also gives a short synthesized answer with citations. Omit provider for the user's choice. Read full pages with webfetch.",
 		parameters: Type.Object(
 			{
 				query: Type.String({
-					description: "A natural-language description of the pages you want, not a bag of keywords.",
+					description: "Describe the pages you want in natural language, not as keywords.",
 				}),
 				objective: Type.String({
 					maxLength: 4096,
-					description:
-						"Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them.",
+					description: "Which documents to prioritize or exclude, and what facts or figures to extract.",
 				}),
 				provider: Type.Optional(Type.Union([Type.Literal("exa"), Type.Literal("openai")])),
-				numResults: Type.Optional(
-					Type.Integer({ minimum: 1, maximum: 10, description: "How many pages to return (default 5)." }),
-				),
+				numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: "Default 5." })),
 				domains: Type.Optional(
 					Type.Array(Type.String(), {
-						description: 'Only search these domains; prefix one with "-" to exclude it instead.',
+						description: 'Limit to these domains. Prefix with "-" to exclude.',
 					}),
 				),
 			},
@@ -162,10 +159,10 @@ export default function web(pi: ExtensionAPI) {
 		label: "Web fetch",
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 		description:
-			"Read known web pages through Exa. Pass a query to get only the passages relevant to it; omit it for each page's text, up to 10,000 characters. A URL that fails is reported on its own.",
+			"Read pages via Exa. Use query for relevant passages or omit it for page text (up to 10,000 characters each). Reports failures per URL.",
 		parameters: Type.Object(
 			{
-				urls: Type.Array(Type.String(), { minItems: 1, maxItems: 10, description: "The pages to read." }),
+				urls: Type.Array(Type.String(), { minItems: 1, maxItems: 10 }),
 				query: Type.Optional(Type.String()),
 			},
 			{ additionalProperties: false },

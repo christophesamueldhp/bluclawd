@@ -44,8 +44,8 @@ describe("The orchestrator's Waiting", () => {
 			]);
 			await session.prompt("Delegate something.", { expandPromptTemplates: false });
 
-			expect(description).toContain("foreground (the default) when your next step needs the result");
-			expect(description).toContain("`background: true` only when you have independent work to do meanwhile");
+			expect(description).toContain("foreground (the default) when your next step needs the Report");
+			expect(description).toContain("`background: true` only when you have independent work");
 			for (const mechanic of [
 				"Do not redo or touch delegated work",
 				"by reflex",
