@@ -26,10 +26,48 @@ describe("/help", () => {
 		expect(await helpText(["rewind"])).not.toContain("← ←");
 	});
 
-	it("names no other extension's shortcut, and points at /hotkeys for them all", async () => {
+	it("lists the exit words, trust shortcut, deny setting, and subagent tool under Input", async () => {
 		const text = await helpText([]);
-		expect(text).not.toContain("Alt+M");
-		expect(text).toContain("/hotkeys");
+		const input = text.split(/\n *\n/).find((section) => section.trimStart().startsWith("Input"));
+		expect(input).toMatch(/exit, \/exit, quit, :q, :q!, :wq, :wq! +quit pi or detach/);
+		expect(input).toMatch(/Alt\+M +cycle defaultProjectTrust/);
+		expect(input).toMatch(/permissions\.deny +block matching tool calls/);
+		expect(input).toMatch(/subagent +the model's tool for launching runs/);
+		expect(input).toContain("/hotkeys");
+	});
+
+	it("groups built-in and extension commands and keeps unlisted commands under Other", async () => {
+		const text = await helpText([
+			"sandbox",
+			"prompt-assist",
+			"web",
+			"memory",
+			"collaborate",
+			"clean-workspace",
+			"agent-view",
+			"agent-view-private",
+			"local-command",
+		]);
+		const sections = text
+			.replace(/ +$/gm, "")
+			.split("\n\n")
+			.map((section) => section.trim());
+		const expected = {
+			"Code & review": ["/clean-workspace"],
+			"Permissions & safety": ["/sandbox"],
+			"Extensions & integrations": ["/prompt-assist", "/web", "/memory", "/collaborate"],
+			"Info & diagnostics": ["/bug"],
+		};
+		for (const [heading, names] of Object.entries(expected)) {
+			const section = sections.find((section) => section.startsWith(`${heading}\n`));
+			const commands = section
+				?.split("\n")
+				.slice(1)
+				.map((line) => line.trim().split(/\s+/, 1)[0]);
+			expect(commands, heading).toEqual(expect.arrayContaining(names));
+		}
+		expect(sections.find((section) => section.startsWith("Other\n"))).toMatch(/^Other *\n +\/local-command$/);
+		expect(text).not.toContain("/agent-view");
 	});
 });
 

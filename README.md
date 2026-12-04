@@ -201,7 +201,7 @@ bluclawd adds these names and behaviours on top of pi's own commands:
 | `/status`, `/context` | `/status`: model, auth, project trust; `/context`: context window usage (session file, messages, tokens and cost stay in pi's `/session`) |
 | `/theme` | bluclawd's theme picker: Auto (match terminal), Dark / Light mode, their colorblind-friendly and ANSI-only variants (bluclawd's six palettes, with the bluclawd mascot cyan as accent), then every other pi theme; the focused theme previews live over a `demo.js` diff, Enter saves it, Esc restores the saved one. `/theme <name>` sets one directly |
 | `exit`, `/exit`, `quit`, `:q`, `:q!`, `:wq`, `:wq!` alone at the prompt | case-insensitive in every interactive session. They quit pi outside tmux. In tmux they end a normal session or detach from a background session (see [Session switching](#session-switching)) |
-| `/help` | all of the above, grouped |
+| `/help` | input shortcuts, deny rules and the `subagent` tool, plus grouped commands, prompt templates and skills |
 
 Ctrl+B moves only the current session's foreground shells to the background.
 
