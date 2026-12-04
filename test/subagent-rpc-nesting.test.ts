@@ -1,15 +1,17 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { processAlive } from "../daemon/processes.ts";
-import { runPaneSession } from "../daemon/run-queue.ts";
+import { runPaneSession, runQueueKey } from "../daemon/run-queue.ts";
 import {
 	conversation,
 	DEFAULT_EXTENSIONS,
 	FAUX,
 	hasTmux,
+	PI_CLI,
 	type RealPi,
 	startRealPi,
 	toolNames,
@@ -61,6 +63,19 @@ function setCapacity(real: RealPi, maxActive: number): void {
 	const path = join(real.agentDir, "settings.json");
 	const settings = JSON.parse(readFileSync(path, "utf8"));
 	writeFileSync(path, JSON.stringify({ ...settings, subagents: { ...settings.subagents, maxActive } }));
+}
+
+async function waitForQueuedRun(pi: RealPi, name: string): Promise<void> {
+	await waitFor(async () => {
+		const { record } = runNamed(pi.agentDir, name);
+		const key = runQueueKey(record.runId, record.generation);
+		expect(await pi.client.claimRunNow(key, record.parentSessionId)).toMatchObject({
+			granted: false,
+			claimed: true,
+			active: 1,
+			capacity: 1,
+		});
+	});
 }
 
 describe.skipIf(!hasTmux)("nested runs", () => {
@@ -207,6 +222,64 @@ describe.skipIf(!hasTmux)("nested runs", () => {
 			}
 		},
 	);
+
+	it("keeps a print session alive until a queued run can return its Report", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const pi = await startRealPi();
+		real = pi;
+		setCapacity(pi, 1);
+		expect(await pi.client.claimRunNow("occupied", "another-session")).toMatchObject({ granted: true });
+		pi.script("main", [
+			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Find the answer." } },
+			{ text: "Received the Report." },
+		]);
+		pi.script("look", [{ text: "Found quartz." }]);
+		const stop = new AbortController();
+		const printed = promisify(execFile)(
+			process.execPath,
+			[PI_CLI, "--model", "faux/faux-1", "-p", "--", "delegate"],
+			{
+				cwd: pi.cwd,
+				signal: stop.signal,
+			},
+		);
+		printed.child.stdin?.end();
+		void printed.catch(() => {});
+		try {
+			await waitForQueuedRun(pi, "look");
+			const beforeRelease = await Promise.race([printed.then(({ stdout }) => ({ stdout })), nothingWithin(1000)]);
+			expect(beforeRelease, "pi exited before the daemon granted a slot").toBeUndefined();
+			expect(pi.requests("look")).toHaveLength(0);
+
+			await pi.client.releaseRun("occupied");
+			const [, reply] = await pi.waitForRequests("main", 2);
+			expect(conversation(reply).find(({ role }) => role === "toolResult")?.text).toContain("Found quartz.");
+			expect((await printed).stdout).toContain("Received the Report.");
+		} finally {
+			stop.abort();
+			await printed.catch(() => {});
+			await pi.client.releaseRun("occupied");
+		}
+	});
+
+	it("quits an interactive session while its run claim is queued", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const pi = await startRealPi();
+		real = pi;
+		setCapacity(pi, 1);
+		expect(await pi.client.claimRunNow("occupied", "another-session")).toMatchObject({ granted: true });
+		pi.script("main", [
+			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Look.", background: true } },
+			{ text: "Waiting for the queued run." },
+		]);
+		const pane = pi.start(["--", "delegate"]);
+		await waitForQueuedRun(pi, "look");
+		await waitFor(() => expect(pi.tmux.capture(pane, 80).join("\n")).toContain("Waiting for the queued run."));
+		pi.tmux.sendKeys(pane, ["/quit", "Enter"]);
+		await waitFor(() => expect(pi.tmux.hasSession(pane)).toBe(false), { timeout: 5_000 });
+		expect(runNamed(pi.agentDir, "look").record.status).toBe("cancelled");
+		expect(pi.requests("look")).toHaveLength(0);
+	});
 
 	it.each([false, true])(
 		"finishes a nested run at capacity one with background=%s",
