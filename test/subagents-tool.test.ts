@@ -471,7 +471,7 @@ describe("Live finding — background availability in the subagent description",
 				},
 			]);
 			await session.prompt("Look at your tools.", { expandPromptTemplates: false });
-			expect(description).toContain("Available subagent roles, as found from your directory");
+			expect(description).toContain("Available roles from your directory");
 			expect(description.includes("Background runs are unavailable in this one-shot mode")).toBe(oneShot);
 		} finally {
 			session.dispose();

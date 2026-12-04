@@ -136,28 +136,25 @@ export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): vo
 		exposure: "model-only",
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		description:
-			"Integrate what a finished subagent that edits changed in its worktree, by name or run ID, or what a completed chain changed, by its ID (chain_…), into your checkout: only its own changes since its baseline are applied, onto your checkout as it is now, and every change made there meanwhile is kept. Nothing is staged, committed or pushed, and its worktree stays. Work that is still running, did not complete, or whose processes may still run is refused. On a conflict nothing is applied: resolve a routine one within what the user asked by editing your own file, then call again with that path in `keep`; a conflict whose resolution would change what the user or the run meant is for the user: ask them, and do not choose. `check` overrides configured validation and requires bash. Validation runs after applying changes, which stay if it fails.",
+			"Apply a completed writer's or Chain's changes since its baseline, preserving intervening edits and its worktree without staging, committing or pushing. All processes must have exited. Only `halted` allows incomplete work. A conflict blocks the entire application. Resolve routine conflicts within the user's request in your checkout, then retry with those paths in `keep`. Ask the user to resolve conflicts that would change their intent or the Run's. `check` requires bash and overrides the configured check. The check runs after applying changes. Integration reports the check's source, exit code and output. Changes stay if it fails.",
 		parameters: Type.Object(
 			{
-				agent: Type.String({ description: "The finished subagent's name or run ID (sub_…), or a chain's ID." }),
-				preview: Type.Optional(
-					Type.Boolean({ description: "Show its changes and what would conflict; apply nothing." }),
-				),
+				agent: Type.String({ description: "Run name or ID (sub_…), or Chain ID (chain_…)." }),
+				preview: Type.Optional(Type.Boolean({ description: "Show changes and conflicts without applying." })),
 				keep: Type.Optional(
 					Type.Array(Type.String(), {
 						description:
-							"Paths, relative to the checkout's root, to leave as they are in your checkout: conflicts you resolved there.",
+							"Conflicts you resolved in your checkout, by repository-relative path. Keep those files.",
 					}),
 				),
 				check: Type.Optional(
 					Type.String({
-						description: "A shell command to validate the combined result, run in the checkout's root.",
+						description: "Shell command to check the combined changes, from the checkout root.",
 					}),
 				),
 				halted: Type.Optional(
 					Type.Boolean({
-						description:
-							"Apply a halted chain's worktree as it is, only when the user asked for it despite the halt.",
+						description: "Apply a halted Chain as it stands, only at the user's request.",
 					}),
 				),
 			},

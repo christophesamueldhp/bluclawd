@@ -25,9 +25,7 @@ import {
 } from "./monitor-events.ts";
 import type { ShellStartRecord } from "./orphan-shells.ts";
 
-const DESCRIPTION_TEXT = `Clear, concise description of what this command does, in active voice and plain words. Do not echo the command's text, its flags, or file paths: the user reads this description, often without seeing the command. Never use words like "complex" or "risk".
-
-5-10 words for a simple command (git status → "Show working tree status"); more context for one that is harder to parse at a glance (git reset --hard origin/main → "Discard all local changes and match remote main").`;
+const DESCRIPTION_TEXT = `Describe the command's effect for the user in plain, active language. Omit command text, flags, paths and words like "complex" or "risk". Use 5 to 10 words for simple commands, such as "Show working tree status" for git status. Give harder commands more context.`;
 
 /**
  * Declared here because pi's schema is not exported.
@@ -111,7 +109,7 @@ export function createBackgroundBashTool(options: BackgroundBashOptions): ToolDe
 		command: base.parameters.properties.command,
 		timeout: Type.Optional(
 			Type.Number({
-				description: `Timeout in seconds (optional, default ${defaultTimeoutMs() / 1000}, max ${maxTimeoutMs() / 1000})`,
+				description: `Seconds, default ${defaultTimeoutMs() / 1000}, max ${maxTimeoutMs() / 1000}.`,
 			}),
 		),
 		description: Type.Optional(Type.String({ description: DESCRIPTION_TEXT })),
@@ -127,11 +125,7 @@ export function createBackgroundBashTool(options: BackgroundBashOptions): ToolDe
 		...base,
 		promptGuidelines: [
 			...(base.promptGuidelines ?? []),
-			...(disabled
-				? []
-				: [
-						"`run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. No `&` needed.",
-					]),
+			...(disabled ? [] : ["`run_in_background` detaches across turns and wakes you on exit. No `&` needed."]),
 		],
 		parameters,
 		outputSchema,

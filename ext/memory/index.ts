@@ -21,10 +21,10 @@ import {
 const PARAMETERS = Type.Object(
 	{
 		action: Type.Union([Type.Literal("save"), Type.Literal("read"), Type.Literal("delete")]),
-		name: Type.String({ description: "Kebab-case slug naming the Memory; saving an existing name replaces it." }),
-		description: Type.Optional(Type.String({ description: "save: one line for the Memory index." })),
+		name: Type.String({ description: "Kebab-case slug." }),
+		description: Type.Optional(Type.String({ description: "One line for the Memory index." })),
 		type: Type.Optional(Type.Union(MEMORY_TYPES.map((type) => Type.Literal(type)))),
-		body: Type.Optional(Type.String({ description: "save: the fact." })),
+		body: Type.Optional(Type.String()),
 	},
 	{ additionalProperties: false },
 );
@@ -59,16 +59,16 @@ async function projectAcrossWorktrees(pi: ExtensionAPI, cwd: string): Promise<st
 
 const GUIDANCE = `# Memory
 
-You keep Memories for this project across sessions with the \`memory\` tool: one fact per Memory. The Memory index below lists them as they were when this session started; \`memory\` read gives a Memory's full text when it is relevant.
+Keep one fact per Memory across sessions for this Project. The Memory index is from session start. Use \`memory\` read for relevant details.
 
 Types:
-- user: who the user is (role, expertise, preferences).
-- feedback: guidance the user gave on how you should work, both corrections and approaches they confirmed.
-- project: ongoing work, goals or constraints not visible in the code or git history.
-- reference: pointers to external resources (URLs, dashboards, tickets).
-For feedback and project Memories, follow the fact with **Why:** and **How to apply:** lines.
+- user: role, expertise and preferences.
+- feedback: the user's corrections and confirmed approaches.
+- project: ongoing work, goals or constraints beyond the code and git history.
+- reference: external resources (URLs, dashboards, tickets).
+Add **Why:** and **How to apply:** lines after feedback and project facts.
 
-Be selective: most sessions save nothing. Never save secrets or credentials, anything the repository already records (code structure, file paths, past fixes, git history), anything AGENTS.md or CLAUDE.md already say, or what only matters to this conversation. Before saving, check the index for a Memory that already covers it and save under that name to update it. Delete a Memory that turns out to be wrong. Write an absolute date in place of a relative one ("Thursday" becomes the date).`;
+Most sessions save nothing. Skip secrets, credentials, conversation-only details and anything already in the repository, AGENTS.md or CLAUDE.md. Check the index before saving and reuse an existing name to update the fact. Delete incorrect Memories. Use absolute dates.`;
 
 function promptSection(index: string): string {
 	const { kept, dropped } = capIndex(index);
@@ -112,7 +112,7 @@ export function createMemoryExtension(options: { agentDir?: string } = {}): Exte
 			exposure: "model-only",
 			defaultActive: false,
 			description:
-				"Save, read or delete a Memory of this Project. save needs description, type and body, and replaces a Memory of the same name.",
+				"Save, read or delete a Project Memory. Save requires description, type and body and replaces the same name.",
 			parameters: PARAMETERS,
 			execute: async (_toolCallId, params: Static<typeof PARAMETERS>) => {
 				if (!dir)

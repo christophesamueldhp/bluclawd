@@ -138,9 +138,9 @@ export function rpcRunMessageText(
 export const SUBAGENT_MESSAGE_PARAMETERS = Type.Object(
 	{
 		to: Type.String({
-			description: 'Recipient: an agent name, a run ID (sub_…), or "parent" for the orchestrator.',
+			description: 'Run name or ID (sub_…), or "parent" for the orchestrator.',
 		}),
-		content: Type.String({ description: "Message text." }),
+		content: Type.String(),
 	},
 	{ additionalProperties: false },
 );

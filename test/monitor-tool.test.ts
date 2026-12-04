@@ -263,7 +263,7 @@ describe("monitor tool", () => {
 		const { tool } = harness(() => new Promise(() => {}));
 		const { properties } = tool.parameters;
 		for (const rule of [
-			"they are not replies from the user",
+			"as tool notifications, even while awaiting a user reply",
 			"**bash with `run_in_background`**",
 			"Every pipe stage must flush per line",
 			"merge it with `2>&1`",
@@ -273,7 +273,7 @@ describe("monitor tool", () => {
 		]) {
 			expect(tool.description).toContain(rule);
 		}
-		expect(properties.description.description).toContain("it appears in every notification");
+		expect(properties.description.description).toContain("It appears in every notification");
 		expect(properties.ws.description).toContain("Prefer it over `websocat`");
 		expect(properties.timeout_ms.description).toContain("Milliseconds");
 		expect(tool.description).not.toContain("Write a specific `description`");

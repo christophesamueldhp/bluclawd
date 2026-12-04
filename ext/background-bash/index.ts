@@ -235,17 +235,14 @@ const backgroundBash: InlineExtension = {
 				label: "ScheduleWakeup",
 				defaultActive: false,
 				description: [
-					"- Schedules a turn of your own: once it is due, you get a notice with the prompt you give here and start a turn",
-					"- Give exactly one of delay (seconds from now) or at (a local 24-hour clock time, HH:MM; its next occurrence)",
-					"- It must fall due between 1 minute and 24 hours from now; one due while you are working waits for your next turn",
-					"- Returns the wake-up's task id; cancel it with task_stop",
-					"- One-shot: to check again later, schedule the next one when you wake",
-					"- Use it to come back to something you are waiting on: CI, a deploy, a follow-up",
+					"Schedule one turn for a follow-up, such as CI or a deploy. When due, the notice supplies your prompt and starts a turn once you're free.",
+					"Give exactly one of delay or at, due in 1 minute to 24 hours.",
+					"Cancel by returned task ID with task_stop. To check again, schedule another wake-up when you wake.",
 				].join("\n"),
 				parameters: Type.Object({
-					prompt: Type.String({ description: "What to do when it is due, written for yourself" }),
-					delay: Type.Optional(Type.Number({ description: "Seconds from now, 60 to 86400" })),
-					at: Type.Optional(Type.String({ description: "A local 24-hour clock time, HH:MM, e.g. 14:05" })),
+					prompt: Type.String({ description: "Instruction for your future turn." }),
+					delay: Type.Optional(Type.Number({ description: "Seconds from now." })),
+					at: Type.Optional(Type.String({ description: "Next local HH:MM (24-hour clock)." })),
 				}),
 				execute: async (_toolCallId, params) => {
 					const wakeup = sessionWakeups.schedule(params);
@@ -257,14 +254,9 @@ const backgroundBash: InlineExtension = {
 		pi.registerTool({
 			name: "task_stop",
 			label: "TaskStop",
-			description: [
-				"- Stops a running background task by its ID",
-				"- Takes a task_id parameter identifying the task to stop",
-				"- Returns a success or failure status",
-				"- Use this tool when you need to terminate a long-running task",
-			].join("\n"),
+			description: "Stop a background task by ID. Reports success or failure.",
 			parameters: Type.Object({
-				task_id: Type.Optional(Type.String({ description: "The ID of the background task to stop" })),
+				task_id: Type.Optional(Type.String()),
 			}),
 			execute: async (_toolCallId, params, _signal, _onUpdate, toolCtx) => {
 				const id = blankAsAbsent(params.task_id) ?? blankAsAbsent(legacyShellId(params)) ?? "";

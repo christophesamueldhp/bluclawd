@@ -32,20 +32,17 @@ const DEFAULT_RATE_LIMIT = { capacity: 10, refillMs: 2000, maxSuppressMs: 30_000
 
 const minutes = (ms: number) => `${Math.round(ms / 60_000)} minutes`;
 
-const MONITOR_DESCRIPTION = `Start a background monitor: each stdout line of a long-running command is an event. You keep working and events arrive in the chat as notifications; they are not replies from the user, even if one lands while you're waiting for the user to answer a question.
+const MONITOR_DESCRIPTION = `Watch in the background and keep working. Events arrive in chat as tool notifications, even while awaiting a user reply.
 
-Pick by how many notifications you need:
-- **One** ("tell me when the build finishes") → not monitor: **bash with \`run_in_background\`** and a command that exits when the condition is true, e.g. \`until grep -q "Ready in" dev.log; do sleep 0.5; done\`. An unbounded command (\`tail -f\`, \`while true\`) stays armed until the timeout, and \`tail -f log | grep -m 1 ...\` hangs too once the log goes quiet.
-- **One per occurrence** → monitor, with an unbounded command (\`tail -f app.log | grep --line-buffered "ERROR"\`) or a poll loop that prints each new result and exits at a known end (e.g. one line per finished CI check, \`break\` when none is pending).
+- For one notice use **bash with \`run_in_background\`**. Exit when the condition holds, e.g. \`until grep -q "Ready in" dev.log; do sleep 0.5; done\`. Unbounded commands stay armed until timeout. Even \`tail -f log | grep -m 1 ...\` hangs when the log goes quiet.
+- For each occurrence use monitor with a filtered stream (\`tail -f app.log | grep --line-buffered "ERROR"\`) or a poll loop that emits each new result and exits at a known end, e.g. one line per finished CI check, then \`break\` once none is pending.
+- Every pipe stage must flush per line. Use \`grep --line-buffered\` and \`awk\` with \`fflush()\`. Avoid \`| head -N\`, which waits for N lines.
+- Each stdout line is an event. Read stderr in the output file with read. For a command you run directly, merge it with \`2>&1\` so failures reach the filter.
+- Poll loops handle transient errors (\`curl ... || true\`) and sleep at least 30s for remote APIs or 0.5 to 1s locally.
+- **Silence is not success.** The filter must match every terminal state. Match success and \`Traceback|Error|FAILED|Killed|OOM\`, or emit on \`succeeded|failed|cancelled|timeout\` when polling. Before arming, check whether a crash would emit. Widen the filter if unsure.
+- Each event adds a message. Never pipe raw logs. Excess events stop the watch. Re-arm with a tighter filter.
 
-Script rules:
-- Every pipe stage must flush per line or matches sit in its buffer unseen: \`grep\` needs \`--line-buffered\`, \`awk\` needs \`fflush()\`; \`| head -N\` delivers nothing until N lines accumulate.
-- Only stdout is the event stream; stderr goes to the output file (readable via read). For a command you run directly, merge it with \`2>&1\` so its failures reach your filter.
-- Poll loops: handle transient failures (\`curl ... || true\`), and sleep 30s+ for remote APIs, 0.5-1s for local checks.
-- **Silence is not success.** The filter must match every terminal state, not just the happy path: \`grep -E --line-buffered "Traceback|Error|FAILED|Killed|OOM"\` beside the success marker, and a poll loop emits on \`succeeded|failed|cancelled|timeout\`. Before arming, ask: if this process crashed right now, would my filter emit anything? If unsure, widen it.
-- Stay selective all the same: every line is a conversation message. Never pipe raw logs. A monitor that produces too many events is stopped automatically; restart it with a tighter filter.
-
-The script runs in the same shell environment as bash. Exit ends the watch and reports its exit code. Every monitor expires after \`timeout_ms\` (default ${minutes(DEFAULT_TIMEOUT_MS)}, at most ${minutes(CAP_TIMEOUT_MS)}): it is killed and you get one notice with the event count. Re-arm it if you still need the watch; for a long watch set \`timeout_ms\` to the maximum and re-arm on each expiry, and widen the filter if an expiry with no events was unexpected. Use task_stop to cancel early.`;
+Commands use bash's environment. Exit ends the watch and reports the code. Every monitor expires after \`timeout_ms\` (default ${minutes(DEFAULT_TIMEOUT_MS)}, at most ${minutes(CAP_TIMEOUT_MS)}), killing it and sending one notice with the event count. Re-arm when needed. For a long watch, use the maximum and re-arm on expiry. Widen the filter after an unexpected silent expiry. Use task_stop to cancel early.`;
 
 const monitorSchema = Type.Object({
 	command: Type.Optional(Type.String({ description: "Shell command or script." })),
@@ -57,13 +54,12 @@ const monitorSchema = Type.Object({
 			},
 			{
 				description:
-					"In place of `command`, a WebSocket to watch: each text frame is one event (a multiline frame stays one), a binary frame is reported as `[binary frame, N bytes]`, and its close ends the watch with the close code. Subscribe to a filtered feed where one exists. Prefer it over `websocat`; use a command when frames need shell tools first.",
+					"WebSocket instead of command. One event per text frame, including multiline frames. Binary frames show `[binary frame, N bytes]`. Close ends the watch with its code. Use a filtered feed if available. Prefer it over `websocat` unless frames need shell tools first.",
 			},
 		),
 	),
 	description: Type.String({
-		description:
-			'What you are monitoring, specific: it appears in every notification ("errors in deploy.log", not "watching logs").',
+		description: 'Use a specific label such as "errors in deploy.log". It appears in every notification.',
 	}),
 	// Optional, not required-with-a-default, because pi validates arguments but never applies
 	// schema defaults, so a required field would make omitting it an error rather than
@@ -73,7 +69,7 @@ const monitorSchema = Type.Object({
 			minimum: 1000,
 			maximum: MAX_TIMEOUT_MS,
 			default: DEFAULT_TIMEOUT_MS,
-			description: `Milliseconds; above ${CAP_TIMEOUT_MS} it is capped to ${CAP_TIMEOUT_MS}.`,
+			description: `Milliseconds, capped at ${CAP_TIMEOUT_MS}.`,
 		}),
 	),
 });
@@ -151,7 +147,7 @@ export function createMonitorTool(deps: MonitorToolDeps): ToolDefinition<typeof 
 		label: "monitor",
 		defaultActive: false,
 		description: MONITOR_DESCRIPTION,
-		promptSnippet: "Watch a long-running command or a WebSocket and get each output line or frame as an event",
+		promptSnippet: "Watch a command or WebSocket for events",
 		parameters: monitorSchema,
 		async execute(toolCallId, params: MonitorParams, _signal, _onUpdate, ctx) {
 			const source = monitorSource(params);
