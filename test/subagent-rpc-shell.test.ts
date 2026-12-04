@@ -25,6 +25,8 @@ import { waitFor } from "./helpers/wait-for.ts";
 
 const contained = process.platform === "darwin" || process.platform === "linux";
 const DETACHED_LINGERER = fileURLToPath(new URL("./fixtures/real-pi/detached-lingerer.ts", import.meta.url));
+const LATE_DETACHED_LINGERER = fileURLToPath(new URL("./fixtures/real-pi/late-detached-lingerer.ts", import.meta.url));
+const SLOW_PROCESS_SAMPLING = new URL("./fixtures/real-pi/slow-process-sampling.mjs", import.meta.url).href;
 const NO_PROCESS_TABLE = fileURLToPath(new URL("./fixtures/real-pi/no-process-table.ts", import.meta.url));
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
@@ -130,6 +132,64 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 			}
 		},
 	);
+
+	it.each([
+		["ends a detached helper started in a short pane run's final turn", false],
+		["reports cleanup uncertainty when a pane host misses the capture deadline", true],
+	])("%s", async (_scenario, lateCapture) => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, LATE_DETACHED_LINGERER].join(":"));
+		const real = await startRealPi({ extensions: ["agent-view", "subagents", "sandbox"], runsInPanes: true });
+		pi = real;
+		const settings = join(real.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ ...readJson(settings), sandbox: { enabled: false } }));
+		git(real.cwd, "init", "-q");
+		git(real.cwd, "commit", "--allow-empty", "-qm", "fixture");
+		const launch = join(real.agentDir, "launch-worker");
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: { agent: "general-purpose", name: "worker", task: "Write a short Report." },
+				until: launch,
+			},
+			{ text: "Done." },
+		]);
+		real.script("worker", [{ text: "Finished." }]);
+		real.start(["--", "delegate"]);
+		await real.waitForRequests("main", 1);
+		expect(
+			spawnSync("tmux", [
+				"-S",
+				real.tmux.socket,
+				"set-environment",
+				"-g",
+				"NODE_OPTIONS",
+				`--import=${SLOW_PROCESS_SAMPLING}${lateCapture ? "?delay-final" : ""}`,
+			]).status,
+		).toBe(0);
+		writeFileSync(launch, "");
+		await real.waitForRequests("worker", 1);
+		expect(recordOf(real, "worker").kind).toBe("pane");
+		const pidPath = join(worktreeOf(real, "worker"), "lingerer.pid");
+		try {
+			const pid = await waitFor(() => {
+				const written = Number(readFileSync(pidPath, "utf8"));
+				expect(written).toBeGreaterThan(1);
+				return written;
+			});
+			const [, reply] = await real.waitForRequests("main", 2);
+			const report = toolResults(reply).at(-1);
+			expect(report).toContain("Outcome: completed");
+			if (lateCapture) {
+				expect(report).toContain("Process cleanup is uncertain");
+			} else {
+				expect(report).toContain("there is nothing to close.");
+				expect(processAlive(pid)).toBe(false);
+			}
+		} finally {
+			const pid = existsSync(pidPath) ? Number(readFileSync(pidPath, "utf8")) : NaN;
+			if (pid > 1 && processAlive(pid)) process.kill(pid, "SIGKILL");
+		}
+	});
 
 	it.each(["Report", "Stop"])("reports process cleanup uncertainty in %s when the walk fails", async (delivery) => {
 		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", [FAUX, NO_PROCESS_TABLE].join(":"));

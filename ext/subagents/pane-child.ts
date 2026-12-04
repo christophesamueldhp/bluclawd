@@ -1,18 +1,22 @@
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
+import { PS_TIMEOUT_MS } from "../../daemon/processes.ts";
 import { PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { BLOCKING_PROMPT_KINDS } from "../agent-view/self-registration.ts";
 import { promptsFirst, startGeneration } from "./generation-protocol.ts";
 import { generationSlot } from "./generation-slot.ts";
-import { claimGeneration, type HostSeat } from "./generation-state.ts";
+import { claimGeneration, generationUsesProcessReaper, type HostSeat } from "./generation-state.ts";
 import { NESTED_WORK_EVENT } from "./nested-runtime.ts";
 import { noteRunError, ORCHESTRATOR_ABSENT_AFTER_MS, PANE_ENDED } from "./rpc-host.ts";
 import { paneApprovalCache, paneApprovalsUnanswerable, relayRunQuestion } from "./run-approvals.ts";
+import { noteProcessCleanupUncertain } from "./run-process-reaper.ts";
+import { until } from "./run-processes.ts";
 import { bestEffort, tryTmux } from "./runs.ts";
 import { registerTokenBudget } from "./token-budget.ts";
 
 const SHOWN_CHECK_MS = 500;
 const OPEN_GRACE_MS = 2000;
+const PROCESS_CAPTURE_WAIT_MS = 2 * PS_TIMEOUT_MS + 250;
 
 function seatOf(runDir: string): HostSeat | string {
 	const host = Number(process.env[RUN_HOST_ENV]);
@@ -62,6 +66,17 @@ export default function paneChild(pi: ExtensionAPI): void {
 	let shown = false;
 	const openedAt = Date.now();
 	let checks: ReturnType<typeof setInterval> | undefined;
+	const reaping = generationUsesProcessReaper(runDir, spec.generation);
+	let processCapture: Promise<void> | undefined;
+	const waitForProcessCapture = () => {
+		if (!reaping) return;
+		processCapture ??= until(seat.processCaptureDone, AbortSignal.timeout(PROCESS_CAPTURE_WAIT_MS)).then(
+			(captured) => {
+				if (!captured) bestEffort(() => noteProcessCleanupUncertain(runDir, spec.generation));
+			},
+		);
+		return processCapture;
+	};
 
 	const work = startGeneration({
 		runDir,
@@ -85,11 +100,12 @@ export default function paneChild(pi: ExtensionAPI): void {
 			availableModels: async () => ctx?.modelRegistry.getAvailable() ?? [],
 		},
 		save: seat.saveChild,
-		ended: () => {
+		ended: async () => {
 			done = true;
 			clearInterval(checks);
 			awaiting = false;
 			seat.saveChild({ awaiting });
+			await waitForProcessCapture();
 			if (!shuttingDown) ctx?.shutdown();
 		},
 	});
@@ -205,8 +221,9 @@ export default function paneChild(pi: ExtensionAPI): void {
 	process.on("SIGHUP", () => {
 		paneEnded = true;
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async () => {
 		shuttingDown = true;
 		work.end(working ? { status: "stopped", error: paneEnded ? PANE_ENDED : "its work was stopped" } : undefined);
+		await waitForProcessCapture();
 	});
 }

@@ -970,8 +970,9 @@ It is read when a session starts, so `/reload` after editing:
   can stay up between commands. A detached process can escape cleanup if it leaves the process
   tree before the reaper sees it, for example by calling `setsid` and double-forking. If a process
   the reaper found survives `SIGKILL` or a process scan fails, the Report or Stop result says
-  process cleanup is uncertain and Bluclawd keeps the worktree. Stop can return once the host
-  has ended. The daemon frees the slot when the host's process group is gone.
+  process cleanup is uncertain and Bluclawd keeps the worktree. A pane run waits briefly for its
+  host to scan before exiting. If the wait expires, the Report says cleanup is uncertain. Stop can
+  return once the host has ended. The daemon frees the slot when the host's process group is gone.
 - With the sandbox on, when a command ends (it exits, is stopped, times out, or its session ends),
   its descendants end too, detached or double-forked ones included. On Linux the PID namespace
   guarantees it. On macOS Seatbelt does not limit process lifetime, so a best-effort reaper

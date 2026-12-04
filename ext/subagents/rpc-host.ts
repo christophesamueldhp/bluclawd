@@ -9,7 +9,7 @@ import { hostSafeEnv, type RunHostLaunch, runQueueKey } from "../../daemon/run-q
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
 import { type GenerationRecord, promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
-import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
+import { claimGeneration, generationUsesProcessReaper, type HostSeat, runOwnerAlive } from "./generation-state.ts";
 import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import {
 	APPROVAL_CHECK_MS,
@@ -27,8 +27,8 @@ import {
 } from "./run-approvals.ts";
 import { sealRunInbox } from "./run-mailbox.ts";
 import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-reaper.ts";
-import { STOP_GRACE_MS } from "./run-processes.ts";
-import { type PiSettlement, tryTmux } from "./runs.ts";
+import { STOP_GRACE_MS, until } from "./run-processes.ts";
+import { bestEffort, type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
 import { RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
 
@@ -46,6 +46,7 @@ export interface RpcHostState {
 	outcome?: PiSettlement;
 	reportSeq?: number;
 	budgetReached?: true;
+	processCaptureDone?: true;
 	exit?: { code: number | null; signal: string | null };
 	idle?: true;
 	notStarted?: string;
@@ -176,13 +177,13 @@ function setSessionCwd({ cwd, sessionFile }: RpcHostSpec): void {
 }
 
 function generationProcesses(runDir: string, generation: number, child: ChildProcess) {
-	const off = generationDefinition(runDir, generation)?.sandbox?.state?.kind === "off";
-	const reaper = off ? watchRunProcesses(child) : undefined;
+	const reaper = generationUsesProcessReaper(runDir, generation) ? watchRunProcesses(child) : undefined;
 	const signal = async (requested: NodeJS.Signals) => {
 		if (reaper) await reaper.capture();
 		child.kill(requested);
 	};
 	return {
+		watching: reaper !== undefined,
 		stop(requested: NodeJS.Signals) {
 			void signal(requested);
 			setTimeout(() => void signal("SIGKILL"), STOP_GRACE_MS).unref();
@@ -468,7 +469,17 @@ async function paneHost(
 		sealRunInbox(runDir, spec.generation);
 		processes?.stop("SIGTERM");
 	});
+	const childExited = new AbortController();
+	const capture = processes.watching
+		? until(seat.childSettled, childExited.signal).then(async (settled) => {
+				if (!settled || childExited.signal.aborted) return;
+				await processes.capture();
+				bestEffort(() => seat.save({ processCaptureDone: true }));
+			})
+		: undefined;
 	const exit = await exited;
+	childExited.abort();
+	await capture;
 	await processes.reap();
 	const stored = seat.takeChild();
 	const settled = exit.code === 0 && stored.outcome !== undefined;
