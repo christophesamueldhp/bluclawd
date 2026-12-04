@@ -204,7 +204,8 @@ The daemon's `server.sock` and tmux's
 adds that directory and the default one, by real path, to `denyUnixSockets` and to the denied
 `credentials.files`; no setting removes them. On macOS a command cannot connect to either socket,
 even with `allowAllUnixSockets` or an `allowUnixSockets` entry above the directory, such as `~`
-or `~/.pi`. It also cannot read the directory, whatever `allowRead` names. On Linux one socket path
+or `~/.pi`. With filesystem protection on (`filesystem.disabled` off), the server directory's read
+deny takes precedence over `allowRead`. On Linux one socket path
 cannot be denied, and hiding the directory holds only for one that exists when a command starts.
 A command run on Linux before the daemon made its directory, which the daemon does on the first `←`,
 could list it, read it and connect to both sockets. So on Linux the sandbox does not start with

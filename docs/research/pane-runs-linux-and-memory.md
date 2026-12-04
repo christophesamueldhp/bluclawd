@@ -5,6 +5,9 @@ This records the faux-model checks of pane runs (ADR-0013) that #345 left open: 
 ## Results
 
 - **On Linux as shipped, 5 of the 10 tests in `subagent-pane-runs` fail or hang, from one cause.** tmux 3.4 (Ubuntu 24.04) refuses line 7 of the private server's config, `set -g extended-keys-format csi-u`, an option tmux 3.4 does not have. tmux 3.6b on macOS has it. tmux shows that error to the first client that attaches, in view mode over the pane. Until the user leaves view mode with `q`, every key goes to view mode, not pi. A `send-keys` of `/` opens view mode's search prompt and never returns, which hangs a test for good. Every other line of the config still applies. Filed as #397, described under [Open](#open).
+
+  **Revised 2026-12-04:** #397 fixed this error with `set -gq extended-keys-format csi-u`, which suppresses the error if tmux lacks the option.
+
 - **Linux, with that error out of the way, behaves as on macOS.** With the error dismissed as a user would, or with the line deleted in the container's copy, opening an `explorer` and a `reviewer` run from the panel switches the client to the run's pane, ← switches it back, and both Reports arrive. All 26 pane-run tests pass with the line deleted.
 - **Pane size is the same on both.** It is 80x24 while no client shows the pane, then the size of the client that opens it, 120x40 here, which it keeps after ←.
 - **In memory, a pane run's host and pi took a median of 313.9 MiB of RSS and an RPC run's 272.2 MiB, about 42 MiB more.** These are macOS figures on faux with `explorer`, 8 samples each. All of it is in the run's pi: 156.8 MiB in a pane against 116.8 MiB on RPC. The host is about 156 MiB in both. That is round 2, taken at a load of 5 to 18. Round 1, at a load of up to 92, was too noisy to quote. Linux in the container agrees, with +32 MiB in pi and the host equal.
@@ -227,6 +230,9 @@ The host is the same size for both kinds. The pane run's pi had more RSS than th
   - **Body:** tmux 3.4, Ubuntu 24.04's, refuses `set -g extended-keys-format csi-u` in the private server's config (`daemon/tmux.ts`). The rest of the config applies. tmux shows the error (`tmux.conf:7: invalid option: extended-keys-format`) to the first client that attaches, in view mode over the pane. Until the user presses `q`, keys go to view mode, not pi; a `send-keys` of `/` opens view mode's search and never returns. 5 of the 10 tests in `test/subagent-pane-runs.test.ts` fail or hang there; all pass with the line removed. Evidence and repro: `docs/research/pane-runs-linux-and-memory.md`, "Why: tmux 3.4 and `extended-keys-format`".
   - **Acceptance:** on tmux 3.4, the first terminal to attach shows pi, not view mode; `test/subagent-pane-runs.test.ts` passes in an Ubuntu 24.04 container; macOS keeps `csi-u`.
   - **Not shown, to settle in the issue:** whether pi reads modified keys (such as Shift+Enter) in tmux 3.4's default extended-key format; whether the real `pi` launch shows the error (expected, as it starts the server the same way, but not run); tmux versions other than 3.4 and 3.6b; whether the README should state a minimum tmux version (none is documented).
+
+    **Revised 2026-12-04:** The [README](../../README.md#session-switching) now lists tmux 3.3 as the minimum for agent view.
+
 - Optional: re-measure memory on an idle machine (see [Reading the two rounds](#reading-the-two-rounds)).
 - The real-provider check stays with #359.
 

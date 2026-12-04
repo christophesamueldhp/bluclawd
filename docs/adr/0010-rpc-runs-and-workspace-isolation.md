@@ -1,5 +1,7 @@
 # Run subagents through pi RPC with workspace isolation
 
+**Revised 2026-12-04:** The RPC-only launch described in the decision and migration below ended with ADR-0013, which restored pane runs for eligible sessions.
+
 **Revised by ADR-0015.** Runs can delegate and integrate their own runs. The machine-wide queue
 defaults to 20 working runs, and Waiting runs release their slots. Role tools and the sandbox follow
 the immediate orchestrator. A read-only Resume uses the orchestrator's checkout. A writable Resume

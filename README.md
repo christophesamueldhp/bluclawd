@@ -829,9 +829,10 @@ A file rule also blocks a bash command that names a matching path,
 such as `cat ~/.ssh/id_rsa` or `cd secret && cat key`, except where the command only writes
 it. An output redirect target is never read, so a `Read` rule lets `echo x >> .env`
 and `echo x > .env` through, a `Write` rule only `>>`, and an `Edit` rule neither
-(`echo x > .git/config` is an `Edit` rule's). `Read(**/.env*)` with `Write(**/.env*)`
-keeps `.env` unread and whole while `>>` still appends to it, except under the
-Linux [sandbox](#sandbox), which refuses it. `powershell` is
+(`echo x > .git/config` is an `Edit` rule's). With the sandbox off, `Read(**/.env*)`
+and `Write(**/.env*)` block reads and truncation of `.env` and allow `>>`. With
+[sandbox](#sandbox) filesystem protection on, a `Write` rule also blocks `>>`.
+For this `Write` rule on Linux, use a literal path such as `Write(.env)`. `powershell` is
 judged as bash, and a `grep` over a folder drops the lines it found in a denied
 file. Deny rules
 match text, not behavior. A command that builds the path or name at run time
