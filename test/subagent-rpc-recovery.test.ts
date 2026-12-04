@@ -496,11 +496,17 @@ describe.skipIf(!hasTmux)("recovering RPC runs", () => {
 			await real.waitForRequests("main", 2);
 			const sessionFile = await sessionFileOf(real, pane);
 			const lingerer = Number(readFileSync(join(real.cwd, "lingerer.pid"), "utf8"));
+			const { hostPid } = hostOf(real, "work");
 
-			real.tmux.sendKeys(pane, ["stop work", "Enter"]);
-			await waitFor(() => expect(recordOf(real, "work").status).toBe("stopping"));
-			crash(real, pane);
-			expect(alive(lingerer)).toBe(true);
+			process.kill(hostPid, "SIGSTOP");
+			try {
+				real.tmux.sendKeys(pane, ["stop work", "Enter"]);
+				await waitFor(() => expect(recordOf(real, "work").status).toBe("stopping"));
+				crash(real, pane);
+				expect(alive(lingerer)).toBe(true);
+			} finally {
+				process.kill(hostPid, "SIGCONT");
+			}
 
 			real.start(["--session", sessionFile]);
 			await waitFor(() =>
