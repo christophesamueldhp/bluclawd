@@ -60,6 +60,9 @@ export function generationDefinition(runDir: string, generation: number): RunDef
 	return valid ? definition : undefined;
 }
 
+export const generationUsesProcessReaper = (runDir: string, generation: number): boolean =>
+	generationDefinition(runDir, generation)?.sandbox?.state?.kind === "off";
+
 export function workspaceDefinition(
 	runDir: string,
 	through: number,
@@ -222,6 +225,8 @@ export interface HostSeat {
 	readonly spec: RpcHostSpec;
 	save(patch: Partial<Omit<RpcHostState, "hostPid" | "generation">>): void;
 	saveChild(patch: PaneChildState): void;
+	childSettled(): boolean;
+	processCaptureDone(): boolean;
 	takeChild(): ChildRecord;
 	paneParent(): string | undefined;
 }
@@ -260,6 +265,14 @@ export function claimGeneration(runDir: string, hostPid = process.pid): HostSeat
 		saveChild: (patch) => {
 			Object.assign(child, patch);
 			writeAtomicPrivateFile(childPath(runDir), JSON.stringify(child));
+		},
+		childSettled: () => {
+			const child = readChild(runDir);
+			return child?.outcome !== undefined || child?.idle === true;
+		},
+		processCaptureDone: () => {
+			const host = readState(runDir);
+			return host?.hostPid === hostPid && host.generation === generation && host.processCaptureDone === true;
 		},
 		takeChild: () => {
 			const { awaiting: _awaiting, ...record } = readChild(runDir) ?? {};
