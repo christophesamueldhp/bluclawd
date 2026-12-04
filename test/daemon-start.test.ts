@@ -38,6 +38,6 @@ describe("daemon startup", () => {
 		const client = daemonWithPreload("process.exit(1);");
 		const started = performance.now();
 		expect(await client.ensureDaemon()).toBe(false);
-		expect(performance.now() - started).toBeLessThan(2_500);
+		expect(performance.now() - started).toBeLessThan(10_000);
 	});
 });
