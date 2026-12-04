@@ -30,23 +30,29 @@ const CATEGORY_OF: Record<string, CategoryTitle> = {
 	theme: "App",
 
 	rewind: "Code & review",
+	"clean-workspace": "Code & review",
 
 	model: "Model & output",
 	"scoped-models": "Model & output",
 	llama: "Model & output",
 
 	trust: "Permissions & safety",
+	sandbox: "Permissions & safety",
 
-	"agent-view": "Session",
 	"remote-control": "Session",
 	accounts: "Extensions & integrations",
 	login: "Extensions & integrations",
 	logout: "Extensions & integrations",
+	"prompt-assist": "Extensions & integrations",
+	web: "Extensions & integrations",
+	memory: "Extensions & integrations",
+	collaborate: "Extensions & integrations",
 
 	status: "Info & diagnostics",
 	context: "Info & diagnostics",
 	tasks: "Info & diagnostics",
 	changelog: "Info & diagnostics",
+	bug: "Info & diagnostics",
 	keybindings: "Info & diagnostics",
 	help: "Info & diagnostics",
 

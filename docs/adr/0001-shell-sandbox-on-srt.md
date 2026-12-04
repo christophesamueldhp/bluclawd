@@ -1,5 +1,7 @@
 # The model's shell commands run in Anthropic's sandbox runtime (srt)
 
+**Revised 2026-12-04:** "Once per host per session" below is per host and port: the sandbox remembers answers to network prompts for each host and port in the session (`ext/sandbox/index.ts`).
+
 The sandbox also confines pi's file tools as described in [ADR-0016](0016-the-sandbox-confines-file-tools.md).
 
 Deny rules match the text of a call, so they cannot stop a command that reads a secret without naming it, such as `grep -r KEY .`. bluclawd therefore wraps the model's `bash` and `monitor` in `@anthropic-ai/sandbox-runtime` (srt), the library behind Claude Code's sandbox. On macOS it uses Seatbelt and on Linux/WSL2 bubblewrap, with a localhost proxy for network filtering. The sandbox is opt-in through global settings only, so a repository cannot loosen it. If it cannot start, it fails closed, and a host no rule covers is asked about once per host per session.

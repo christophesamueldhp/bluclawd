@@ -1,5 +1,7 @@
 # The daemon socket is unauthenticated; sandboxed shells are kept off it
 
+**Revised 2026-12-04:** "The shell cannot read that directory" below no longer holds in every case. With `filesystem.disabled` on, `srt` drops the read deny for the server directory. The sandbox still blocks connections to bluclawd's own Unix sockets.
+
 The daemon's socket takes any request from any client that can connect, and several of its requests end in code running outside the sandbox: `run_queue launch` starts pi from a spec the client wrote, `wakeups` and `remote` carry an argv, `send` types into a pane's pi (a `!` line included), and the daemon's tmux socket takes `send-keys`. We keep it that way and close the one path that matters. The orchestrator's sandboxed shell can never reach bluclawd's own sockets, whatever the user's Unix-socket settings allow (#317). The sandbox profile denies the server directory's sockets after every allow, and the shell cannot read that directory.
 
 The only client this defends against is a sandboxed shell. With the sandbox off, the orchestrator's shell already runs anything; a run's shell and its codemode scripts open no Unix socket; any other process of the same user can run code without the daemon, and the server directory is owner-only. Sockets bluclawd does not own, such as the user's tmux or Docker, stay under the user's settings.

@@ -1,5 +1,7 @@
 # bluclawd ships its own web tools, replacing pi-web-access
 
+**Revised 2026-12-04:** "Keeps it out of the environment the agent's shell commands inherit" below holds only with the sandbox on. With the sandbox off, shell commands inherit the fallback `EXA_API_KEY` from pi's environment. The sandbox removes it from the shell environment (`ext/sandbox/runtime.ts`).
+
 bluclawd registers two web tools, `websearch` and `webfetch`, and the user drops the pi-web-access package. Their names are the ones bluclawd's permission rules already govern (`WebSearch(...)`, `WebFetch(...)`), so the user's deny rules apply to them; pi-web-access's `web_search` and `fetch_content` escaped those rules. Search goes to one of two search providers: Exa, with the user's API key, or OpenAI, through the ChatGPT/Codex login pi already holds. That login works whatever model the session chats with. Fetching always goes through Exa's contents endpoint.
 
 Decided 2026-10-30; the spec is GitHub issue #102.

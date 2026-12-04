@@ -252,7 +252,7 @@ describe("sequences", () => {
 		expect([Math.min(...reach), Math.max(...reach)]).toEqual([18, 22]);
 	});
 
-	it("port bluclawd's frame counts and end at rest", () => {
+	it("have the expected frame counts and end at rest", () => {
 		expect(Object.fromEntries(Object.entries(SEQUENCES).map(([name, frames]) => [name, frames.length]))).toEqual({
 			jump: 12,
 			look: 12,

@@ -9,7 +9,7 @@ Two kinds of evidence are recorded here. The deterministic results come from the
 Every arm runs the parent as `pi --mode rpc -ne`, with the same `--model` and `--thinking`. Only the extensions differ.
 
 - **stock**: no extensions. `-ne` also turns off pi's built-in `mcp`, `codemode` and `tool-search`.
-- **bluclawd**: only bluclawd's `subagents` extension. Runs go through pi's RPC, the default since #311, under its delegation guidance. The rest of the package is not loaded, including permissions, sandbox and agent view. Those extensions add their own tools and prompt text, so whole-package figures would be higher than these.
+- **bluclawd**: only bluclawd's `subagents` extension. The orchestrator runs in RPC mode, so its runs are RPC runs under bluclawd's delegation guidance. The rest of the package is not loaded, including permissions, sandbox and agent view. Those extensions add their own tools and prompt text, so whole-package figures would be higher than these.
 - **example** (live only): pi's example extension `examples/extensions/subagent`. pi ships it as an example; it is not built-in behavior. Its sample roles are installed with their pinned `model:` lines removed, so its children run on the model under evaluation. Its children are unnamed and share one faux script, so it cannot run on the scripted model.
 - **before** and **after**: two bluclawd checkouts, each given on the command line with `--before <dir>` and `--after <dir>`. Each arm loads the four extensions that register tools from its own checkout: `background-bash`, `subagents`, `web` and `memory`, the list `scripts/prompt-footprint.ts` measures. Sandbox and permissions are not loaded, so a failure measured comes from the tools' text, not from policy. Both arms run the same pi and the same prompts, so they differ only by the checkouts. A checkout must have its dependencies installed. The runner refuses one without the four extensions or `node_modules` before any model call.
 
@@ -101,6 +101,9 @@ node scripts/eval-delegation.ts --live --models <provider/id>[,<provider/id>...]
 Recorded on 2026-11-11 with `npx vitest run test/subagents-delegation-eval.test.ts --silent=false`:
 
 - **Revision**: `620da94`, after #311 made RPC runs the default and rewrote the tool descriptions. It replaces the first record, taken on `d6e8cee` behind `BLUCLAWD_RPC_RUNS=1`. Since then each bluclawd trial takes about 100 to 200 more estimated tokens, from #311's tool descriptions. Wall times moved within noise. Peak process counts moved by a few, which sampling explains (see **peak procs**).
+
+  **Revised 2026-12-04:** ADR-0013 restored pane runs as the default for eligible sessions in agent view.
+
 - **Versions**: pi 1.5.2 (all host packages), Node 26.8.1, macOS 27.2 on arm64.
 - **Machine**: shared, with a 1-minute load average between 4 and 10 during the run.
 - **Trials**: 2 per scenario and arm.
