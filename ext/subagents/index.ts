@@ -86,7 +86,7 @@ const relaysGiven = sharedRef("subagentRelaysGiven", new Set<string>()).get();
 export const ENDED_SHOWN_MS = 30_000;
 const MAX_STATUS_RUNS = 30;
 const timedTmux = (): Tmux => new Tmux(undefined, undefined, { timeoutMs: 2000 });
-const SUBAGENT_DESCRIPTION_LEAD = "Delegate a Run";
+const SUBAGENT_DESCRIPTION_LEAD = "Delegate a task to a Run";
 const RPC_DELEGATION = [
 	`${SUBAGENT_DESCRIPTION_LEAD} with its own tools. Runs can delegate within the depth limit.`,
 	"Do small work yourself, such as lookups and one-file edits. Delegate when it helps, for example when an investigation or review would add too much intermediate output.",

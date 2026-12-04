@@ -32,7 +32,7 @@ const DEFAULT_RATE_LIMIT = { capacity: 10, refillMs: 2000, maxSuppressMs: 30_000
 
 const minutes = (ms: number) => `${Math.round(ms / 60_000)} minutes`;
 
-const MONITOR_DESCRIPTION = `Watch in the background and keep working. Events arrive in chat as tool notifications, even while awaiting a user reply.
+const MONITOR_DESCRIPTION = `Watch in the background and keep working. Events arrive in chat as notifications. They are not replies from the user, even while you await one.
 
 - For one notice use **bash with \`run_in_background\`**. Exit when the condition holds, e.g. \`until grep -q "Ready in" dev.log; do sleep 0.5; done\`. Unbounded commands stay armed until timeout. Even \`tail -f log | grep -m 1 ...\` hangs when the log goes quiet.
 - For each occurrence use monitor with a filtered stream (\`tail -f app.log | grep --line-buffered "ERROR"\`) or a poll loop that emits each new result and exits at a known end, e.g. one line per finished CI check, then \`break\` once none is pending.

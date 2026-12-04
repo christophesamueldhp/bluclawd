@@ -263,7 +263,7 @@ describe("monitor tool", () => {
 		const { tool } = harness(() => new Promise(() => {}));
 		const { properties } = tool.parameters;
 		for (const rule of [
-			"as tool notifications, even while awaiting a user reply",
+			"They are not replies from the user",
 			"**bash with `run_in_background`**",
 			"Every pipe stage must flush per line",
 			"merge it with `2>&1`",

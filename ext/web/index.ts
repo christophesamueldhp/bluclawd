@@ -107,7 +107,7 @@ export default function web(pi: ExtensionAPI) {
 		parameters: Type.Object(
 			{
 				query: Type.String({
-					description: "Describe the pages you want in natural language.",
+					description: "Describe the pages you want in natural language, not as keywords.",
 				}),
 				objective: Type.String({
 					maxLength: 4096,

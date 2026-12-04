@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ALL_TOOLS, capturePrefixes, capturePrompt } from "../scripts/prompt-footprint.ts";
 
 const PROFILES = { "the default profile": {}, "all tools declared": ALL_TOOLS };
-const CEILINGS = { "the default profile": 10_930, "all tools declared": 15_659 };
+const CEILINGS = { "the default profile": 11_007, "all tools declared": 15_759 };
 
 const RUN_CEILINGS = { explorer: 2_789, "general-purpose": 3_862, reviewer: 2_989 };
 

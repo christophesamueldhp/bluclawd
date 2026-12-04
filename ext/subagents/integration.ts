@@ -136,7 +136,7 @@ export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): vo
 		exposure: "model-only",
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		description:
-			"Apply a completed writer's or Chain's changes since its baseline, preserving intervening edits and its worktree without staging, committing or pushing. All processes must have exited. Only `halted` allows incomplete work. A conflict blocks the entire application. Resolve routine conflicts within the user's request in your checkout, then retry with those paths in `keep`. Ask the user to resolve conflicts that would change their intent or the Run's. `check` requires bash and overrides the configured check. The check runs after applying changes. Integration reports the check's source, exit code and output. Changes stay if it fails.",
+			"Apply a completed writer's or Chain's own changes since its baseline onto your checkout as it is now, keeping edits made there meanwhile. Nothing is staged, committed or pushed, and its worktree stays. All processes must have exited. Only `halted` allows incomplete work. A conflict blocks the entire application. Resolve routine conflicts within the user's request in your checkout, then retry with those paths in `keep`. Ask the user to resolve conflicts that would change their intent or the Run's. `check` requires bash and overrides the configured check. The check runs after applying changes. Integration reports the check's source, exit code and output. Changes stay if it fails.",
 		parameters: Type.Object(
 			{
 				agent: Type.String({ description: "Run name or ID (sub_…), or Chain ID (chain_…)." }),
