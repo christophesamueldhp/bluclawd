@@ -4,7 +4,7 @@ import vibes from "../ext/vibes/index.ts";
 import { pickVibe, SPINNER_VERBS } from "../ext/vibes/vibes.ts";
 
 describe("SPINNER_VERBS", () => {
-	it("holds bluclawd's single-word verbs except Clauding (186), capitalised, without duplicates or ellipses", () => {
+	it("has 186 unique, capitalised single-word verbs and omits Clauding", () => {
 		expect(SPINNER_VERBS).toHaveLength(186);
 		expect(new Set(SPINNER_VERBS).size).toBe(186);
 		for (const verb of SPINNER_VERBS) expect(verb).toMatch(/^[A-Z][\p{L}'-]+$/u);
