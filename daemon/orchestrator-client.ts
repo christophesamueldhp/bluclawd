@@ -230,7 +230,7 @@ export class OrchestratorClient {
 			HELD_REQUEST_TIMEOUT_MS,
 			{
 				signal,
-				background: true,
+				background: false,
 			},
 		);
 		return res.granted === true;
