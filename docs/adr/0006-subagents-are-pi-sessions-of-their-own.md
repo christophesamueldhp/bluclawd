@@ -1,6 +1,6 @@
 # Subagents are pi sessions of their own
 
-**Revised 2026-12-04:** ADR-0013 restored pane runs for eligible sessions. ADR-0015 allows nested runs up to `subagents.maxDepth`.
+**Revised 2026-12-04:** "Every run runs on pi's RPC with no pane" below no longer holds. ADR-0013 restored pane runs for eligible sessions. ADR-0015 allows nested runs up to `subagents.maxDepth`.
 
 Superseded in part by ADR-0008. A run outlives its orchestrator's crash to finish its turn, and a reopened orchestrator takes its open runs over. Superseded by ADR-0010 for new runs. Since #311 every run runs on pi's RPC with no pane, and a run in tmux from before is only followed until it ends. Agent view's own sessions stay interactive pis in tmux.
 

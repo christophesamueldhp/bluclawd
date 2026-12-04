@@ -1,6 +1,6 @@
 # The model's shell commands run in Anthropic's sandbox runtime (srt)
 
-**Revised 2026-12-04:** The sandbox remembers answers to network prompts for each host and port in the session (`ext/sandbox/index.ts`).
+**Revised 2026-12-04:** "Once per host per session" below is per host and port: the sandbox remembers answers to network prompts for each host and port in the session (`ext/sandbox/index.ts`).
 
 The sandbox also confines pi's file tools as described in [ADR-0016](0016-the-sandbox-confines-file-tools.md).
 

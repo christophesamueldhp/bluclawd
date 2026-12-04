@@ -1,6 +1,6 @@
 # The user may message a run directly
 
-**Revised 2026-12-04:** Under ADR-0013, a pane run shows approval prompts in its own pane. Under ADR-0015, an RPC run relays approval requests to the user's session.
+**Revised 2026-12-04:** "A run now asks the user for approval in its own session" holds only for pane runs. Under ADR-0013, a pane run shows approval prompts in its own pane. Under ADR-0015, an RPC run relays approval requests to the user's session.
 
 Superseded in part by ADR-0006. A run now asks the user for approval in its own session.
 

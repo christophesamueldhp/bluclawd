@@ -210,7 +210,7 @@ The chosen set of models offered for scoped selection and quick cycling, identif
 _Avoid_: active models
 
 **Session model scope**:
-The Scoped models of one open session. Pi manages how the scope is kept across reopens and forks.
+The Scoped models of one open session. Pi manages how the scope is kept across reopens and forks. Changing it does not change the Default model scope or another open session's choices.
 
 **Default model scope**:
 The globally saved baseline of Scoped models for new sessions, unless a project-specific choice takes precedence. Saving it also applies the selection to the current session, without changing other open sessions.
