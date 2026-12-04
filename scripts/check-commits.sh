@@ -37,7 +37,7 @@ rerun_failures() {
 	else
 		return 1
 	fi
-	failed=$(node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log((r.numFailedTests ?? 0) + (r.numFailedTestSuites ?? 0))' "$report") || return 1
+	failed=$(node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const files = (r.testResults ?? []).filter((f) => f.status === "failed" && !(f.assertionResults ?? []).some((a) => a.status === "failed")); console.log((r.numFailedTests ?? 0) + files.length)' "$report") || return 1
 	if [ "$failed" -gt "$RERUN_LIMIT" ]; then
 		echo "check: $failed failures, more than $RERUN_LIMIT; not rerun" >&2
 		return 1
