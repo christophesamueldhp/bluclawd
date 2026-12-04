@@ -15,13 +15,17 @@ import {
 } from "./run-mailbox.ts";
 import type { PiSettlement } from "./runs.ts";
 import { storeRunReport } from "./storage.ts";
+import { readBudgetReport } from "./token-budget.ts";
 
 const INBOX_CHECK_MS = 50;
 
 export const TASK_TYPED_IN_PANE = "";
 export const promptsFirst = (spec: Pick<RpcHostSpec, "prompt">): boolean => spec.prompt !== TASK_TYPED_IN_PANE;
 
-export type GenerationRecord = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle">;
+export type GenerationRecord = Pick<
+	RpcHostState,
+	"sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle" | "budgetReached"
+>;
 
 export interface PiLink {
 	give(text: string, images?: ImageContent[]): Promise<true | { refused?: string }>;
@@ -41,7 +45,7 @@ export interface GenerationWork {
 	messageEnded(message: { role?: string; content?: unknown; stopReason?: string; errorMessage?: string }): void;
 	toolEnded(event: { toolName?: unknown; isError?: unknown; result?: unknown }): void;
 	send(entry: Omit<RunOutboxMessage, "seq"> | Omit<RunTypedNote, "seq">): void;
-	settled(): Promise<void>;
+	settled(aborted?: boolean): Promise<void>;
 	nestedWorkChanged(working: boolean): void;
 	stop(): void;
 	end(outcome?: PiSettlement): void;
@@ -49,7 +53,7 @@ export interface GenerationWork {
 
 export function startGeneration(options: {
 	runDir: string;
-	spec: Pick<RpcHostSpec, "generation" | "prompt" | "promptImages" | "model" | "sessionFile">;
+	spec: Pick<RpcHostSpec, "generation" | "prompt" | "promptImages" | "model" | "sessionFile" | "tokenBudget">;
 	link: PiLink;
 	save: (record: GenerationRecord) => void;
 	ended: (outcome: PiSettlement | undefined) => void;
@@ -87,21 +91,25 @@ export function startGeneration(options: {
 		}
 	};
 
-	const end = (outcome?: PiSettlement) => {
+	const finalBudgetReport = () => readBudgetReport(record.sessionFile, spec);
+
+	const end = (outcome?: PiSettlement, budget = finalBudgetReport()) => {
 		if (done) return;
 		done = true;
 		clearInterval(watching);
 		const untaken = sealRunInbox(runDir, generation).filter(({ id }) => !taken.has(id)).length;
-		if (outcome) {
-			record.outcome = outcome;
+		record.outcome = outcome;
+		const text = budget ? (budget.kind === "report" ? budget.text : undefined) : last.text;
+		if (outcome && text !== undefined) {
 			record.reportSeq = storeRunReport(runDir, {
-				text: last.text,
+				text,
 				outcome,
 				sessionId: record.sessionId,
 				generation,
 				...(untaken ? { untaken } : {}),
 			});
-		} else record.idle = true;
+			if (budget?.kind === "report") record.budgetReached = true;
+		} else if (!outcome) record.idle = true;
 		save(record);
 		ended(outcome);
 	};
@@ -203,7 +211,14 @@ export function startGeneration(options: {
 		send(entry) {
 			writeRunOutbox(runDir, generation, { ...entry, seq: ++sent } as RunOutboxMessage | RunTypedNote);
 		},
-		settled: () => oneInboxStepAtATime(settle).catch(fail),
+		settled(aborted = false) {
+			const budget = finalBudgetReport();
+			if (aborted && !budget) {
+				end({ status: "stopped", error: "its work was stopped" });
+				return Promise.resolve();
+			}
+			return oneInboxStepAtATime(async () => (budget ? end(outcome(), budget) : settle())).catch(fail);
+		},
 		nestedWorkChanged(working) {
 			nestedWorking = working;
 			if (!working && waitingForRuns && !stopped) void oneInboxStepAtATime(settle).catch(fail);

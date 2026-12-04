@@ -95,8 +95,18 @@ const scripts: Record<string, Record<"stock" | "bluclawd", Record<string, FauxSt
 					tool: "subagent",
 					args: {
 						tasks: [
-							{ agent: writer, name: "percent", task: "Add percent(part, total) in src/percent.js." },
-							{ agent: writer, name: "bar", task: "Add progressBar(ratio, width) in src/bar.js." },
+							{
+								agent: writer,
+								name: "percent",
+								task: "Add percent(part, total) in src/percent.js.",
+								paths: ["src/percent.js"],
+							},
+							{
+								agent: writer,
+								name: "bar",
+								task: "Add progressBar(ratio, width) in src/bar.js.",
+								paths: ["src/bar.js"],
+							},
 						],
 					},
 				},

@@ -1,5 +1,6 @@
 import {
 	type ExtensionAPI,
+	type ExtensionContext,
 	getAgentDir,
 	type InlineExtension,
 	SettingsManager,
@@ -22,6 +23,7 @@ import {
 	DEFAULT_SUBAGENT_MAX_DEPTH,
 	hasProjectPaneSetting,
 	runsInPanes,
+	subagentIntegrationCheck,
 	subagentMaxDepth,
 } from "../_shared/settings.ts";
 import { STATUS_KEYS } from "../_shared/status-keys.ts";
@@ -89,12 +91,12 @@ const RPC_DELEGATION = [
 	"",
 	"Set `agent` to launch a role from the brief. Omit it to fork your conversation, model and thinking level. Narrow a fork with `tools` or `disallowedTools`. Forks can launch roles only.",
 	"Do small work yourself: a lookup, a one-file edit. Delegate only when it helps:",
-	"- For independent pieces, give them together as `tasks` in one call, for one combined report.",
+	"- For independent pieces, give them together as `tasks`. With multiple writers, each needs disjoint repository-relative `paths` without globs.",
 	"- For dependent steps, such as an edit and its review, give them as `chain`. They run in order in one worktree.",
 	"- An investigation or review whose intermediate output does not belong in your context.",
-	"No sequence of roles is required and no quota. Runs past the active limit queue; there is no need to fill every slot. Review only large or risky changes.",
+	"No sequence of roles is required. Runs past the active limit queue; there is no need to fill every slot. Review only large or risky changes.",
 	"",
-	"A run that only reads shares your checkout and needs no worktree. A writer gets a worktree from your checkout at launch; apply its or a completed chain's changes with `subagent_integrate` and a `check` command. Parallel writers need disjoint files.",
+	"A run that only reads shares your checkout and needs no worktree. A writer gets a worktree from your checkout at launch; apply its or a completed chain's changes with `subagent_integrate` and a `check` command.",
 	"",
 	"Keep each task, and any inline role, short and self-contained: the goal, the files or area, and what to report. A brief states the objective, the output format, the boundaries and what done is. Do not paste the conversation or large file contents; name paths instead.",
 ];
@@ -158,6 +160,18 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 
 		let activeTurnIndex = 0;
 		const warnedAboutProjectPanes = new Set<string>();
+		const warnedAboutIntegrationChecks = new Set<string>();
+		const configuredIntegrationCheck = (ctx: ExtensionContext) => {
+			const settings = SettingsManager.create(ctx.cwd, resolveAgentDir(), {
+				projectTrusted: ctx.isProjectTrusted(),
+			});
+			return subagentIntegrationCheck(settings, (message) => {
+				if (warnedAboutIntegrationChecks.has(message)) return;
+				warnedAboutIntegrationChecks.add(message);
+				if (ctx.mode === "print" || ctx.mode === "json") process.stderr.write(`Warning: ${message}\n`);
+				else ctx.ui.notify(message, "warning");
+			});
+		};
 		let catalog: AgentDefinitionCatalog | undefined;
 		let unpublish: (() => void) | undefined;
 		let offQuitAtExit: (() => void) | undefined;
@@ -522,6 +536,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 			extensions = discoveredExtensions;
 			const settings = SettingsManager.create(ctx.cwd, agentDir);
 			maxDepth = subagentMaxDepth(settings, (message) => ctx.ui.notify(message, "warning"));
+			if (!launchedBy) configuredIntegrationCheck(ctx);
 			if (!options.runPolicy) {
 				userMaxActiveRuns(agentDir, (message) => ctx.ui.notify(message, "warning"));
 				if (!warnedAboutProjectPanes.has(ctx.cwd) && hasProjectPaneSetting(settings)) {
@@ -758,6 +773,7 @@ export function createSubagentsExtension(options: SubagentExtensionOptions = {})
 		if (!launchedBy) {
 			registerIntegration(pi, {
 				agentDir: resolveAgentDir,
+				configuredCheck: configuredIntegrationCheck,
 				scope: () => parentScope.current(),
 				onBranch: (entryId) => parentScope.onBranch(entryId),
 				directory,

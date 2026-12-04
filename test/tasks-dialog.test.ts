@@ -337,7 +337,7 @@ describe("/tasks dialog: finished runs", () => {
 	function source(me: string) {
 		const calls = { opened: [] as string[][], dismissed: [] as string[][] };
 		const done = [
-			{ ...agentTask(me, "sub_done", "completed"), startedAt: 2000 },
+			{ ...agentTask(me, "sub_done", "completed"), startedAt: 2000, budget: true as const },
 			{ ...agentTask(me, "sub_failed", "failed"), startedAt: 1000 },
 		];
 		unpublish = publishAgentTasks({
@@ -376,8 +376,9 @@ describe("/tasks dialog: finished runs", () => {
 		expect(out).toContain("    Local agents (1)\n");
 		expect(out).toMatch(/explorer: Task for sub_live +faux\/faux-1 · running/);
 		expect(out).toContain("\n\n    Done (2)\n");
-		expect(out).toMatch(/explorer: Task for sub_done +faux\/faux-1 · completed/);
+		expect(out).toMatch(/explorer: Task for sub_done +faux\/faux-1 · completed · budget/);
 		expect(out).toMatch(/explorer: Task for sub_failed +faux\/faux-1 · failed/);
+		expect(out).not.toMatch(/sub_(failed|live).*budget/);
 		expect(visibleRows(me).map((row) => row.id)).toEqual(["sub_live"]);
 	});
 

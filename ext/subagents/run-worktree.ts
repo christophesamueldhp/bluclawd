@@ -1,7 +1,18 @@
 import { execFile, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+} from "node:fs";
+import { constants, cp, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { promisify } from "node:util";
 import { subagentRunDir, writeAtomicPrivateFile } from "./storage.ts";
 
 export interface RunBaseline {
@@ -17,6 +28,7 @@ export interface RunBaseline {
 export interface IsolatedWorkspace {
 	root: string;
 	baseline: RunBaseline;
+	includeFrom?: string;
 }
 
 const REDIRECTING_GIT_ENV = [
@@ -30,6 +42,8 @@ const REDIRECTING_GIT_ENV = [
 ];
 const GIT_TIMEOUT_MS = 60_000;
 const MAX_LISTED_CHANGES = 50;
+const MAC_COPY_BATCH_SIZE = 64;
+const exec = promisify(execFile);
 
 export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 	const env = { ...process.env };
@@ -54,17 +68,22 @@ export function gitSync(cwd: string, args: string[], env = gitEnv()): string {
 	return result.stdout.trim();
 }
 
-export function git(cwd: string, args: string[], env = gitEnv()): Promise<string> {
+export function git(cwd: string, args: string[], env = gitEnv(), input?: string): Promise<string> {
 	return new Promise((resolve, reject) => {
-		execFile(
+		const child = execFile(
 			"git",
 			withoutUserHooks(args),
 			{ cwd, env, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
 			(error, stdout, stderr) => {
-				if (error) reject(new Error((stderr || error.message).trim().split("\n")[0]));
-				else resolve(stdout);
+				if (error) {
+					reject(new Error((stderr || error.message).trim().split("\n")[0], { cause: error }));
+				} else resolve(stdout);
 			},
 		);
+		if (input !== undefined) {
+			child.stdin?.on("error", reject);
+			child.stdin?.end(input);
+		}
 	});
 }
 
@@ -216,11 +235,101 @@ export function discardWorktree(workspace: IsolatedWorkspace, owner: WorktreeOwn
 	dropRunBaseline(workspace.baseline);
 }
 
-export async function materializeWorktree({ root, baseline }: IsolatedWorkspace): Promise<void> {
-	mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
-	await git(baseline.source, ["worktree", "add", "--detach", "--no-checkout", root, baseline.head]);
+const gitPaths = (output: string): string[] => output.split("\0").filter(Boolean);
+
+async function ignoredPaths(cwd: string, rule: string): Promise<string[]> {
+	const args = ["ls-files", "--others", "--ignored", "-z", rule];
+	const files = gitPaths(await git(cwd, args));
+	const directories = gitPaths(await git(cwd, [...args, "--directory"])).filter((path) => path.endsWith("/"));
+	return [...files, ...directories];
+}
+
+async function checkIgnored(cwd: string, paths: string[]): Promise<string[]> {
+	if (paths.length === 0) return [];
+	const input = paths.map((path) => `./${path}\0`).join("");
+	try {
+		const ignored = await git(cwd, ["check-ignore", "--stdin", "-z"], gitEnv(), input);
+		return gitPaths(ignored).map((path) => path.slice(2));
+	} catch (error) {
+		const cause = error instanceof Error ? error.cause : undefined;
+		if (cause instanceof Error && "code" in cause && cause.code === 1) return [];
+		throw error;
+	}
+}
+
+async function provisionWorktree(
+	{ root, baseline, includeFrom }: IsolatedWorkspace,
+	retry: boolean,
+): Promise<string[]> {
+	if (!includeFrom) return [];
+	const configDir = join(includeFrom, ".pi");
+	const includeFile = join(configDir, "worktreeinclude");
+	if (!lstatSync(configDir, { throwIfNoEntry: false })?.isDirectory()) return [];
+	if (!lstatSync(includeFile, { throwIfNoEntry: false })?.isFile()) return [];
+	const patterns = (await readFile(includeFile, "utf8"))
+		.replace(/^\uFEFF/, "")
+		.split(/\r?\n/)
+		.map((line) => line.replace(/^((?:\\.|[^\\])*?) *$/, "$1"))
+		.filter((line) => line && !line.startsWith("#") && !line.startsWith("!"));
+	if (patterns.length === 0) return [];
+	const source = baseline.source;
+	const [listed, candidates] = await Promise.all([
+		ignoredPaths(source, `--exclude-from=${includeFile}`),
+		ignoredPaths(source, "--exclude-standard"),
+	]);
+	const eligible = new Set(await checkIgnored(root, await checkIgnored(source, [...new Set(candidates)])));
+	if (eligible.size === 0) return [...new Set(patterns)];
+	const macCopies = new Map<string, string[]>();
+	for (const path of new Set(listed)) {
+		if (!eligible.has(path)) continue;
+		const from = join(source, path.endsWith("/") ? path.slice(0, -1) : path);
+		const to = join(root, path);
+		const entry = lstatSync(from, { throwIfNoEntry: false });
+		if (entry?.isDirectory() && path.endsWith("/")) {
+			await mkdir(to, { recursive: true });
+			continue;
+		}
+		if (!entry?.isFile() && !entry?.isSymbolicLink()) continue;
+		const directory = dirname(to);
+		if (process.platform === "darwin" && entry.isFile()) {
+			const files = macCopies.get(directory) ?? [];
+			files.push(from);
+			macCopies.set(directory, files);
+		} else {
+			await mkdir(directory, { recursive: true });
+			await cp(from, to, { mode: constants.COPYFILE_FICLONE, force: retry, verbatimSymlinks: true });
+		}
+	}
+	for (const [directory, files] of macCopies) {
+		await mkdir(directory, { recursive: true });
+		for (let i = 0; i < files.length; i += MAC_COPY_BATCH_SIZE) {
+			const batch = files.slice(i, i + MAC_COPY_BATCH_SIZE);
+			await exec("/bin/cp", ["-cP", retry ? "-f" : "-n", ...batch, directory]);
+		}
+	}
+	const missing: string[] = [];
+	for (const pattern of new Set(patterns)) {
+		const matches = await ignoredPaths(source, `--exclude=${pattern}`);
+		if (!matches.some((path) => eligible.has(path))) missing.push(pattern);
+	}
+	return missing;
+}
+
+export async function materializeWorktree(
+	workspace: IsolatedWorkspace,
+	{ registered = false } = {},
+): Promise<string[]> {
+	const { root, baseline } = workspace;
+	if (!registered) {
+		mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
+		await git(baseline.source, ["worktree", "add", "--detach", "--no-checkout", root, baseline.head]);
+	}
 	await git(root, ["read-tree", "--reset", "-u", baseline.tree]);
-	await git(root, ["read-tree", baseline.index]);
+	try {
+		return await provisionWorktree(workspace, registered);
+	} finally {
+		await git(root, ["read-tree", baseline.index]);
+	}
 }
 
 export function worktreeChanges({ root, baseline }: IsolatedWorkspace): Promise<string[]> {
@@ -408,14 +517,14 @@ export function workspaceInstructions(
 		return [
 			"",
 			"## Your workspace",
-			`You read an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when your chain was admitted, its uncommitted changes included and its ignored files left out, with the changes of the steps before you. You cannot change files. Later changes in its checkout do not reach you.`,
+			`You read an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when your chain was admitted, with its uncommitted changes, any provisioned ignored files and the changes of the steps before you. You cannot change files. Later changes in its checkout do not reach you.`,
 		].join("\n");
 	}
 	return [
 		"",
 		"## Your workspace",
 		(includeLocation
-			? `You work in an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when you were admitted, its uncommitted changes included and its ignored files left out.`
+			? `You work in an isolated Git worktree, ${root}: a copy of your orchestrator's checkout ${baseline.source} as it was when you were admitted, with its uncommitted changes and any provisioned ignored files.`
 			: "You work in an isolated Git worktree.") +
 			" You may change files only inside it, never its .git. Your changes stay there for your orchestrator to review; later changes in its checkout do not reach you.",
 		!shell

@@ -722,9 +722,12 @@ describe.skipIf(!hasTmux || !contained)("a run's shell on pi's RPC", () => {
 		const beats = join(worktreeOf(real, "gp"), "beats.jsonl");
 		await waitFor(() => expect(readHeartbeats(beats).some((beat) => beat.ppid === 1)).toBe(true));
 
-		process.kill(storedHost(runDirOf(real.agentDir, "gp")).hostPid, "SIGKILL");
+		const runDir = runDirOf(real.agentDir, "gp");
+		process.kill(storedHost(runDir).hostPid, "SIGKILL");
 		await waitFor(() => expect(recordOf(real, "gp").status).toBe("failed"));
-		expect(recordOf(real, "gp").errorMessage).toMatch(/host ended before its pi did/);
+		expect(recordOf(real, "gp").errorMessage?.split("\n")[0]).toBe(
+			`The run's host ended before its pi did; see rpc-host.error and rpc-child.stderr in ${runDir}.`,
+		);
 		expect(await quietAfterBeats(beats)).toEqual({ started: true, quiet: true });
 	});
 

@@ -41,6 +41,7 @@ export interface TaskRow {
 	label: string;
 	state: TaskState;
 	statusText?: string;
+	budget?: true;
 	model?: string;
 	outputFile?: string;
 	agentOutput?: () => string;
@@ -167,6 +168,7 @@ function agentRow(task: AgentTask): TaskRow {
 		label: `${task.agent}: ${task.summary}`,
 		state: task.state === "stopped" ? "killed" : task.state,
 		statusText: task.status,
+		budget: task.budget,
 		model: task.model,
 		outputFile: task.outputFile,
 		agentOutput: task.output,
@@ -235,7 +237,7 @@ const metaOf = (row: TaskRow) => {
 	if (row.foreground) return "foreground";
 	if (row.kind === "wakeup") return row.statusText ?? META[row.state];
 	if (row.kind !== "agent") return META[row.state];
-	return [row.model, row.statusText ?? META[row.state]].filter(Boolean).join(" · ");
+	return [row.model, row.statusText ?? META[row.state], row.budget && "budget"].filter(Boolean).join(" · ");
 };
 
 type ListLine = { kind: "gap" } | { kind: "heading"; text: string } | { kind: "row"; row: TaskRow; index: number };

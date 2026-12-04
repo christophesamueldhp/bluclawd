@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
+import { readHostSpec } from "../../daemon/run-host-spec.ts";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
 import { resolveDenyRulePath } from "../_shared/deny-rule-path.ts";
 import { diag } from "../_shared/diag.ts";
@@ -37,6 +38,7 @@ import {
 } from "./run-sandbox-inputs.ts";
 import { createRunShell, RUN_SANDBOX_RUNTIME_TOOLS } from "./run-shell.ts";
 import { within } from "./run-workspace.ts";
+import { RUN_BUDGET_DIR_ENV, registerTokenBudget } from "./token-budget.ts";
 
 const MAX_MESSAGE_BYTES = 8192;
 
@@ -62,7 +64,7 @@ export interface RunPolicy {
 	rootOrchestrator?: Static<typeof rootOrchestratorSchema>;
 	tools: string[];
 	deny: RpcDenyRules[];
-	workspace?: { root: string; source: string; gitDir: string };
+	workspace?: { root: string; source: string; gitDir: string; includeFrom?: string };
 	shell?: { runId: string; runDir: string };
 	sandbox?: RunSandboxInputs;
 }
@@ -98,6 +100,7 @@ const runPolicySchema = Type.Object({
 		Type.Object({
 			root: Type.String(),
 			baseline: Type.Object({ source: Type.String(), gitDir: Type.String() }),
+			includeFrom: Type.Optional(Type.String()),
 		}),
 	),
 	shell: Type.Optional(Type.Object({ runId: Type.String(), runDir: Type.String() })),
@@ -117,7 +120,9 @@ function readRunPolicy(path: unknown): RunPolicy | undefined {
 			depth,
 			...(source === "fork" && { forked: true }),
 			rootOrchestrator,
-			...(workspace && { workspace: { root: workspace.root, ...workspace.baseline } }),
+			...(workspace && {
+				workspace: { root: workspace.root, ...workspace.baseline, includeFrom: workspace.includeFrom },
+			}),
 			...(shell && { shell }),
 			...(sandbox && { sandbox }),
 		};
@@ -221,6 +226,8 @@ export function registerRunTools(pi: ExtensionAPI) {
 	// pi's own codemode, which `-ne` leaves out, without `models`, because its helpers call models outside every tool hook.
 	createCodemodeExtension({ models: false })(pi);
 	pi.registerFlag(RUN_DEFINITION_FLAG, { description: "The run's admitted definition", type: "string" });
+	const budgetRunDir = process.env[RUN_BUDGET_DIR_ENV];
+	if (budgetRunDir) registerTokenBudget(pi, budgetRunDir, readHostSpec(budgetRunDir));
 
 	let policy: RunPolicy | undefined;
 	const currentPolicy = () => {
@@ -404,7 +411,7 @@ export function registerRunTools(pi: ExtensionAPI) {
 			exec: shell.exec,
 			commandRefusal: (command: string, cwd: string) => {
 				const admitted = currentPolicy();
-				if (!admitted?.shell || !admitted.tools.includes("bash")) return "this run has no shell of its own";
+				if (!admitted) return "this run's admitted policy could not be read";
 				const denied = denyRunToolCall(admitted, "bash", { command }, cwd, shell.commandEnv());
 				return denied && (denied.reason ?? "a deny rule forbids it");
 			},

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runPaneSession } from "../daemon/run-queue.ts";
 import {
 	conversation,
 	DEFAULT_EXTENSIONS,
@@ -91,6 +92,166 @@ describe.skipIf(!hasTmux)("an RPC run that edits", () => {
 	afterEach(async () => {
 		await pi?.stop();
 		pi = undefined;
+	});
+
+	it("provisions listed ignored paths from the trusted project root", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		const repo = real.cwd;
+		dirtyRepository(repo);
+		write(repo, {
+			".gitignore": ".env\nnode_modules/\nlocal.*\n",
+			".pi/worktreeinclude": "# Local dependencies\n/node_modules/\n/local.*\n!/local.private\n",
+			"node_modules/pkg/index.js": "export const installed = true;\n",
+			"local.json": "{}\n",
+			"local.private": "excluded\n",
+		});
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", cwd: "pkg", task: "Edit." } },
+			{ tool: "subagent_integrate", args: { agent: "w" } },
+			{ text: "done" },
+		]);
+		real.script("w", [
+			{ tool: "edit", args: { path: "../local.json", edits: [{ oldText: "{}", newText: '{"run":true}' }] } },
+			{ tool: "write", args: { path: "new.txt", content: "new\n" } },
+			{ text: "Edited." },
+		]);
+		const pane = real.start(["--approve", "--", "delegate"]);
+		const main = await real.waitForRequests("main", 3);
+		const report = lastToolResult(main[1])?.text;
+		const workspace = workspaceOf(report);
+		expect(existsSync(join(workspace, "node_modules/pkg/index.js"))).toBe(true);
+		expect(readFileSync(join(workspace, "local.json"), "utf8")).toBe('{"run":true}\n');
+		expect(existsSync(join(workspace, "local.private"))).toBe(false);
+		expect(existsSync(join(workspace, ".env"))).toBe(false);
+		expect(report).toMatch(/^Changes since its baseline: A pkg\/new\.txt$/m);
+		expect(readFileSync(join(repo, "pkg/new.txt"), "utf8")).toBe("new\n");
+		expect(readFileSync(join(repo, "local.json"), "utf8")).toBe("{}\n");
+		await waitFor(() => expect(real.tmux.capture(pane, 100).join("\n")).toContain("done"));
+		real.tmux.sendKeys(pane, ["/clean-workspace w", "Enter"]);
+		await waitFor(() => expect(existsSync(workspace)).toBe(false));
+	});
+
+	it("names unmatched include patterns in the Run's first message", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		dirtyRepository(real.cwd);
+		write(real.cwd, {
+			".pi/worktreeinclude": "# Optional files\n/.env\n.env\n/missing/**\n!*.private\n",
+		});
+		real.script("main", [{ tool: "subagent", args: { agent: writer, name: "w", task: "Edit." } }, { text: "done" }]);
+		real.script("w", [{ text: "Done." }]);
+		real.start(["--approve", "--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		const first = conversation(real.requests("w")[0]).find((message) => message.role === "user");
+		expect(first?.text).toContain('No ignored paths matched these .pi/worktreeinclude patterns: "/missing/**".');
+	});
+
+	it("names unmatched include patterns in the first message typed into a Pane run", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({
+			runsInPanes: true,
+			extensions: [...DEFAULT_EXTENSIONS, "background-bash", "sandbox"],
+		});
+		pi = real;
+		dirtyRepository(real.cwd);
+		write(real.cwd, { ".pi/worktreeinclude": "/missing/**\n" });
+		addSettings(real, { sandbox: { enabled: true, profile: "read-only" } });
+		real.script("main", [
+			{ tool: "subagent", args: { agent: writer, name: "w", task: "Look around.", tokenBudget: 100_000 } },
+			{ text: "First generation finished." },
+			{ text: "Read the resumed Report." },
+		]);
+		real.script("w", [{ text: "Looked around." }, { text: "Continued." }]);
+		const orchestrator = real.start(["--approve", "--", "delegate"]);
+		real.attach(orchestrator);
+		await real.waitForRequests("main", 2);
+		const screen = () => real.tmux.capture(orchestrator, 80).join("\n");
+		await waitFor(() => expect(screen()).toContain("First generation finished."));
+		const first = runRecord(real.agentDir, "w");
+		expect(first?.cwd).toBe(realpathSync(real.cwd));
+		if (!first) throw new Error("The writer did not run.");
+		real.tmux.sendKeys(orchestrator, ["/sandbox off", "Enter"]);
+		await waitFor(() => expect(screen()).toContain("Sandbox: off."));
+		real.tmux.sendKeys(orchestrator, ["/tasks", "Enter"]);
+		await waitFor(() => expect(screen()).toMatch(/Done \(1\)/));
+		real.tmux.sendKeys(orchestrator, ["Down", "Enter"]);
+		const resumed = runPaneSession(first.runId, 1);
+		await waitFor(() => expect(real.shown()).toBe(resumed));
+		await waitFor(() => expect(real.tmux.capture(resumed, 80).join("\n")).toContain("Looked around."));
+		expect(real.requests("w")).toHaveLength(1);
+
+		real.tmux.sendKeys(resumed, ["Continue the work.", "Enter"]);
+		const [, request] = await real.waitForRequests("w", 2);
+		const message = conversation(request).at(-1);
+		expect(message).toMatchObject({ role: "user", text: expect.stringMatching(/^Continue the work\./) });
+		expect(message?.text).toContain('No ignored paths matched these .pi/worktreeinclude patterns: "/missing/**".');
+		expect(message?.text).toContain("Token budget: 100000 tokens for this generation");
+		expect(systemPrompt(request)).not.toContain("/missing/**");
+	});
+
+	it("ignores worktreeinclude in an untrusted project", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		dirtyRepository(real.cwd);
+		write(real.cwd, { ".pi/worktreeinclude": "/.env\n/missing\n" });
+		real.script("main", [{ tool: "subagent", args: { agent: writer, name: "w", task: "Edit." } }, { text: "done" }]);
+		real.script("w", [{ tool: "write", args: { path: "new.txt", content: "new\n" } }, { text: "Done." }]);
+		real.start(["--no-approve", "--", "delegate"]);
+		const main = await real.waitForRequests("main", 2);
+		const workspace = workspaceOf(lastToolResult(main[1])?.text);
+		expect(existsSync(join(workspace, ".env"))).toBe(false);
+		expect(JSON.stringify(conversation(real.requests("w")[0]))).not.toContain("/missing");
+	});
+
+	it("provisions a Nested run from its orchestrator run's worktree", { timeout: piStartsTimeout(2) }, async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		const repo = real.cwd;
+		dirtyRepository(repo);
+		write(repo, {
+			".gitignore": ".env\n.pi/\nlocal.json\n",
+			".pi/worktreeinclude": "/local.json\n",
+			"local.json": '{"checkout":true}\n',
+		});
+		const lead = { ...writer, name: "lead", tools: [...writer.tools, "subagent"] };
+		real.script("main", [
+			{ tool: "subagent", args: { agent: lead, name: "lead", task: "Delegate." } },
+			{ text: "done" },
+		]);
+		real.script("lead", [
+			{ tool: "edit", args: { path: "local.json", edits: [{ oldText: "checkout", newText: "parent" }] } },
+			{ tool: "subagent", args: { agent: writer, name: "nested", task: "Read local.json." } },
+			{ text: "Delegated." },
+		]);
+		real.script("nested", [{ tool: "read", args: { path: "local.json" } }, { text: "Read." }]);
+		real.start(["--approve", "--", "delegate"]);
+		await real.waitForRequests("main", 2);
+		expect(lastToolResult(real.requests("nested")[1])?.text).toBe('{"parent":true}\n');
+		expect(readFileSync(join(repo, "local.json"), "utf8")).toBe('{"checkout":true}\n');
+	});
+
+	it("keeps sandbox protections on provisioned files", async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX);
+		const real = await startRealPi({ extensions: [...DEFAULT_EXTENSIONS, "sandbox"] });
+		pi = real;
+		addSettings(real, { sandbox: { enabled: true } });
+		dirtyRepository(real.cwd);
+		write(real.cwd, { ".pi/worktreeinclude": "/.env\n" });
+		real.script("main", [{ tool: "subagent", args: { agent: writer, name: "w", task: "Edit." } }, { text: "done" }]);
+		real.script("w", [
+			{ tool: "read", args: { path: ".env" }, expectError: true },
+			{ tool: "write", args: { path: ".pi/worktreeinclude", content: "*\n" }, expectError: true },
+			{ text: "Done." },
+		]);
+		real.start(["--approve", "--", "delegate"]);
+		const main = await real.waitForRequests("main", 2);
+		const workspace = workspaceOf(lastToolResult(main[1])?.text);
+		expect(existsSync(join(workspace, ".env"))).toBe(true);
+		const child = real.requests("w");
+		expect(lastToolResult(child[1])?.text).toMatch(/default secret/);
+		expect(lastToolResult(child[2])?.text).toMatch(/protected path/i);
+		expect(readFileSync(join(workspace, ".pi/worktreeinclude"), "utf8")).toBe("/.env\n");
 	});
 
 	it("edits a worktree of its own, made from the checkout as it was at its Admission, and leaves the checkout alone", async () => {

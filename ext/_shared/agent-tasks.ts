@@ -21,6 +21,7 @@ export interface AgentTask {
 	endedAt?: number;
 	state: AgentTaskState;
 	status: string;
+	budget?: true;
 	model: string;
 	outputFile: string;
 	output: () => string;

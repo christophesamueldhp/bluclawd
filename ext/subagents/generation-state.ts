@@ -139,7 +139,7 @@ export function runProcessesLeft(runDir: string): { group: number; host: boolean
 
 export type HostRecord = Pick<
 	RpcHostState,
-	"childPid" | "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle" | "notStarted"
+	"childPid" | "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle" | "notStarted" | "budgetReached"
 >;
 
 export type GenerationState =
@@ -161,8 +161,8 @@ export function generationState(runDir: string, generation: number, launched?: n
 	const stored = readState(runDir);
 	const thisHostsState = stored?.hostPid === hostPid ? stored : undefined;
 	const current = launch.launch?.pane && thisHostsState ? withPaneChild(runDir, thisHostsState) : thisHostsState;
-	const { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted } = current ?? {};
-	const record: HostRecord = { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted };
+	const { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted, budgetReached } = current ?? {};
+	const record: HostRecord = { childPid, sessionFile, sessionId, outcome, reportSeq, idle, notStarted, budgetReached };
 	const followedHostPid = launched !== undefined;
 	if (thisHostsState?.exit) {
 		const gone = !followedHostPid && !hostRuns(hostPid, runDir);
@@ -216,7 +216,7 @@ export function movePane(runDir: string, generation: number, parent: string): bo
 	return true;
 }
 
-type ChildRecord = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle">;
+type ChildRecord = Omit<PaneChildState, "awaiting">;
 
 export interface HostSeat {
 	readonly spec: RpcHostSpec;
@@ -262,8 +262,7 @@ export function claimGeneration(runDir: string, hostPid = process.pid): HostSeat
 			writeAtomicPrivateFile(childPath(runDir), JSON.stringify(child));
 		},
 		takeChild: () => {
-			const { sessionFile, sessionId, outcome, reportSeq, idle } = readChild(runDir) ?? {};
-			const record = { sessionFile, sessionId, outcome, reportSeq, idle };
+			const { awaiting: _awaiting, ...record } = readChild(runDir) ?? {};
 			Object.assign(state, record);
 			return record;
 		},

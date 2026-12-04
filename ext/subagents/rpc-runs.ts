@@ -138,6 +138,7 @@ export interface RpcLaunch {
 export interface RunDefinition extends AgentDefinition {
 	depth?: number;
 	forkedThrough?: string;
+	runTokenBudget?: number;
 	rootOrchestrator?: RunPolicy["rootOrchestrator"];
 	tools: string[];
 	deny: RpcDenyRules[];
@@ -448,10 +449,12 @@ export interface RpcRunDeps {
 const untakenText = (count: number, runDir: string, generation: number) =>
 	`${count} message${count === 1 ? "" : "s"} sent to it never reached its pi, kept in ${sealedRunInbox(runDir, generation)}`;
 
+const runInstructionsPath = (runDir: string) => join(runDir, "instructions.md");
+
 function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunch): RpcHostSpec {
 	const { recovered } = launch;
 	if (recovered) return recovered;
-	const instructions = join(launch.runDir, "instructions.md");
+	const instructions = runInstructionsPath(launch.runDir);
 	const owner = currentRunOwner();
 	const orchestrates = launch.tools.some((tool) => ORCHESTRATOR_RUN_TOOLS.has(tool));
 	const sessionId =
@@ -483,6 +486,7 @@ function prepareGeneration(record: Readonly<SubagentRunRecord>, launch: RpcLaunc
 				: (fork?.context ?? "") + task,
 		model: { provider: launch.provider, id: launch.modelId, thinkingLevel: launch.thinkingLevel },
 		generation: record.generation,
+		...(launch.definition.runTokenBudget === undefined ? {} : { tokenBudget: launch.definition.runTokenBudget }),
 		...(launch.sessionFile ? { sessionFile: launch.sessionFile } : {}),
 		...(launch.parentPane
 			? { pane: { session: runPaneSession(record.runId, record.generation), parent: launch.parentPane } }
@@ -501,7 +505,7 @@ function recoveredLaunch(record: Readonly<SubagentRunRecord>, launch: RpcLaunch,
 	const args =
 		Boolean(pane) === Boolean(spec.pane)
 			? spec.args
-			: rpcArgs(launch, join(launch.runDir, "instructions.md"), runDefinitionPath(launch.runDir, record.generation));
+			: rpcArgs(launch, runInstructionsPath(launch.runDir), runDefinitionPath(launch.runDir, record.generation));
 	return { ...spec, args, pane };
 }
 
@@ -572,22 +576,40 @@ export async function executeRpcRun(
 		});
 		if (ready.ok) {
 			contained = { helper: ready.helper, marker: runMachMarker(record.runId) };
-			if (!recovered) storeLaunch(launch.runDir, { ...spec, contained: true });
+			if (!recovered) {
+				spec = { ...spec, contained: true };
+				storeLaunch(launch.runDir, spec);
+			}
 		} else if (launch.tools.includes("bash")) {
 			return didNotStart(`its shell cannot be contained (${ready.reason})`);
 		}
 	}
 	const found = recovered ? generationState(launch.runDir, record.generation) : undefined;
 	const taken = found && "hostPid" in found ? found.hostPid : undefined;
+	const registered = Boolean(recovered && workspace && existsSync(workspace.root));
 	if (
 		workspace &&
 		(!launch.sessionFile || launch.worktreeMade === false) &&
 		!launch.worktreeMade &&
 		!taken &&
-		!(recovered && existsSync(workspace.root))
+		(!registered || (workspace.includeFrom && !spec.worktreeProvisioned))
 	) {
 		try {
-			await materializeWorktree(workspace);
+			const missing = await materializeWorktree(workspace, { registered });
+			if (missing.length) {
+				const notice = `\n\nNo ignored paths matched these .pi/worktreeinclude patterns: ${missing.map((pattern) => JSON.stringify(pattern)).join(", ")}.`;
+				if (spec.prompt === TASK_TYPED_IN_PANE) {
+					spec = { ...spec, paneInputNotice: notice };
+				} else {
+					const { fork } = spec;
+					spec = { ...spec, prompt: spec.prompt + notice };
+					if (fork?.full) spec.fork = { ...fork, full: { ...fork.full, task: fork.full.task + notice } };
+				}
+			}
+			if (workspace.includeFrom) {
+				spec = { ...spec, worktreeProvisioned: true };
+				storeLaunch(launch.runDir, spec);
+			}
 		} catch (error) {
 			if (launch.sessionFile) {
 				discardWorktree(workspace, { agentDir: launch.agentDir, runId: record.runId, runDir: launch.runDir });
@@ -728,9 +750,7 @@ export async function executeRpcRun(
 	}
 	relay();
 	const entries = state?.sessionFile ? sessionFileEntries(state.sessionFile) : undefined;
-	const forkedThrough = launch.definition.forkedThrough;
-	const copiedThrough = forkedThrough ? entries?.findIndex((entry) => entry.id === forkedThrough) : undefined;
-	const usage = entries && sessionUsage(entries.slice((copiedThrough ?? -1) + 1));
+	const usage = entries && sessionUsage(entries, launch.definition.forkedThrough);
 	if (usage) {
 		controller.updateUsage(usage);
 		deps.usage(state?.sessionId ?? record.runId, usage);
@@ -781,6 +801,15 @@ export async function executeRpcRun(
 				summaryText: "",
 				errorMessage: `Its work was stopped, and nothing of it runs any more; no Report was stored.${workspaceNote}`,
 				transcriptPath: state?.sessionFile,
+			};
+		}
+		if (exited?.exit.code === 0 && exited.outcome) {
+			return {
+				status: "failed",
+				summaryText: "",
+				...cleanup,
+				errorMessage: `Its work ended, but no Report was stored.${cleanupNote}${workspaceNote}`,
+				transcriptPath: exited.sessionFile,
 			};
 		}
 		if (!recovered) {
@@ -861,6 +890,7 @@ export async function executeRpcRun(
 		status: signal.aborted && !settledWithoutError(outcome) ? "cancelled" : "closed",
 		summaryText: confirmedReport.text,
 		transcriptPath: exited.sessionFile,
+		budgetReached: exited.budgetReached,
 		...(cleanupUncertain
 			? { processCleanupUncertain: true, errorMessage: `${PROCESS_CLEANUP_UNCERTAIN}${workspaceNote}` }
 			: settledWithoutError(outcome)

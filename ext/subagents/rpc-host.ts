@@ -8,7 +8,7 @@ import type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 import { hostSafeEnv, type RunHostLaunch, runQueueKey } from "../../daemon/run-queue.ts";
 import { PANE_ENV, PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { diag, keptByRuns } from "../_shared/diag.ts";
-import { promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
+import { type GenerationRecord, promptsFirst, type StartedPi, startGeneration } from "./generation-protocol.ts";
 import { claimGeneration, generationDefinition, type HostSeat, runOwnerAlive } from "./generation-state.ts";
 import { NESTED_WORK_STATUS, RPC_PROVIDER_EXTENSIONS_ENV, RUN_OWNER_ENV, RUN_SLOT_ENV } from "./nested-runtime.ts";
 import {
@@ -30,6 +30,7 @@ import { noteProcessCleanupUncertain, watchRunProcesses } from "./run-process-re
 import { STOP_GRACE_MS } from "./run-processes.ts";
 import { type PiSettlement, tryTmux } from "./runs.ts";
 import { storeRunReport, writeAtomicPrivateFile } from "./storage.ts";
+import { RUN_BUDGET_DIR_ENV } from "./token-budget.ts";
 
 export type { RpcHostSpec } from "../../daemon/run-host-spec.ts";
 
@@ -44,12 +45,13 @@ export interface RpcHostState {
 	sessionId?: string;
 	outcome?: PiSettlement;
 	reportSeq?: number;
+	budgetReached?: true;
 	exit?: { code: number | null; signal: string | null };
 	idle?: true;
 	notStarted?: string;
 }
 
-export type PaneChildState = Pick<RpcHostState, "sessionFile" | "sessionId" | "outcome" | "reportSeq" | "idle"> & {
+export type PaneChildState = GenerationRecord & {
 	awaiting?: boolean;
 };
 
@@ -255,9 +257,11 @@ async function host(runDir: string, expectedVersion: string | undefined): Promis
 }
 
 async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: RpcHostSpec): Promise<void> {
+	const env = childEnv(process.env, runDir, spec);
+	if (spec.tokenBudget !== undefined) env[RUN_BUDGET_DIR_ENV] = runDir;
 	const child = spawn(process.execPath, command, {
 		cwd: spec.cwd,
-		env: childEnv(process.env, runDir, spec),
+		env,
 		stdio: ["pipe", "pipe", openSync(stderrPath(runDir), "a", 0o600)],
 	});
 	const processes = generationProcesses(runDir, spec.generation, child);
@@ -369,8 +373,8 @@ async function rpcHost(runDir: string, seat: HostSeat, command: string[], spec: 
 			work.toolEnded({ toolName: event.toolName, isError: event.isError, result: event.result });
 		if (event.type === "agent_settled") {
 			agentBusy = false;
-			if (event.aborted === true || stopped) work.end({ status: "stopped", error: "its work was stopped" });
-			else void work.settled();
+			if (stopped) work.end({ status: "stopped", error: "its work was stopped" });
+			else void work.settled(event.aborted === true);
 		}
 		if (
 			spec.orchestrates &&
@@ -467,8 +471,9 @@ async function paneHost(
 	const exit = await exited;
 	await processes.reap();
 	const stored = seat.takeChild();
+	const settled = exit.code === 0 && stored.outcome !== undefined;
 	let failed: Pick<RpcHostState, "outcome" | "reportSeq"> = {};
-	if (stored.reportSeq === undefined && !stored.idle) {
+	if (stored.reportSeq === undefined && !stored.idle && !settled) {
 		sealRunInbox(runDir, spec.generation);
 		const outcome: PiSettlement = stopped
 			? { status: "stopped", error: "its work was stopped" }

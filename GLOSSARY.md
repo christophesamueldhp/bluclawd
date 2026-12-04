@@ -27,7 +27,7 @@ The files and directories a run works with, which may be shared for reading or i
 _Avoid_: sandbox (for the workspace itself)
 
 **Integration**:
-Applying a run's isolated changes to the orchestrator's workspace, preserving intervening changes and verifying the combined result. It does not by itself include committing or publishing those changes.
+Applying a run's isolated changes to the orchestrator's workspace, preserving intervening changes and verifying the combined result. The call's `check` takes priority over `subagents.integrationCheck` in trusted project settings, which takes priority over the global setting. A failed check leaves the changes applied. Integration does not by itself include committing or publishing those changes.
 _Avoid_: automatic merge (when no Git merge is involved)
 
 **Cancellation**:
@@ -37,6 +37,9 @@ _Avoid_: rollback, deletion, stopping the wait
 **Batch**:
 Independent runs launched together by one orchestrator call, admitted all together or not at all. One member's failure leaves the others working. The batch settles once every member has, with one bounded account of every member's outcome and a reference to each full report; cancelling it cancels every member, working or queued.
 _Avoid_: chain (for runs that depend on each other), group
+
+**Declared paths**:
+The repository-relative files or directories a writer claims in a Batch. When a Batch has two or more writers, Admission requires disjoint declarations from every writer. Integration lists changes outside the declared paths and applies them under the usual rules.
 
 **Chain**:
 Dependent runs launched by one orchestrator call as ordered steps. Each starts only once the step before it completed, and it is given that step's report, never its transcript. When a step edits, every step works in one isolated workspace, one at a time; a later step continues an earlier one's context only by explicit resume. A failed, cancelled or blocked step halts the chain, and the steps after it never run; a review that reports defects has completed. Its output is integrated, if at all, after the whole sequence completes, or at the user's request after a halt, as it stands then.
@@ -65,6 +68,9 @@ _Avoid_: stop, cancellation, deleting the session
 **Generation**:
 One launch or one Resume of a run. It records the pi installation of the user's session at the root of the tree so recovery can start the same pi.
 _Avoid_: generation for the orchestrator's session being reloaded or replaced
+
+**Token budget**:
+An optional soft limit on one Generation's reported tokens, including cache reads and writes. The smaller of the role's and the call's limits applies. At the limit, the run finishes its current turn and gets one final turn to write its Report without tools. A Resume starts with a fresh budget.
 
 **Pane run**:
 A run whose generation runs as an interactive pi in a pane of agent view's private tmux server, which the user can open and type in. The kind is chosen at launch, Resume, and recovery of a queued generation that never started. One run can be a pane run and later an RPC run. A run is named after the kind of its latest generation.

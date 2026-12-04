@@ -10,6 +10,7 @@ import {
 	conversation,
 	DEFAULT_EXTENSIONS,
 	FAUX,
+	FAUX_ANTHROPIC,
 	type FauxRequest,
 	hasTmux,
 	type RealPi,
@@ -70,6 +71,240 @@ describe.skipIf(!hasTmux)("a run in a pane of its own", () => {
 	afterEach(async () => {
 		await pi?.stop();
 		pi = undefined;
+	});
+
+	it("finishes the tool turn that reaches its budget, then asks for one Report", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		writeFileSync(join(real.cwd, "notes.txt"), "PELICAN\n");
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "explorer", name: "look", task: "Read notes.txt.", tokenBudget: 1 } },
+			{ text: "Read the Report." },
+		]);
+		real.script("look", [{ tool: "read", args: { path: "notes.txt" } }, { text: "The codeword was PELICAN." }]);
+		real.start(["--", "Delegate the look."]);
+		const [, reply] = await real.waitForRequests("main", 2);
+		const [first, last] = await real.waitForRequests("look", 2);
+		expect(conversation(first).at(-1)?.text).toContain("Token budget: 1");
+		expect(conversation(last).find(({ role }) => role === "toolResult")?.text).toContain("PELICAN");
+		expect(conversation(last).at(-1)?.text).toContain("Write your Report now without calling tools.");
+		expect(conversation(reply).at(-1)?.text).toContain("The codeword was PELICAN.");
+		const { record, runDir } = runNamed(real.agentDir, "look");
+		expect(record).toMatchObject({ status: "closed", budgetReached: true });
+		expect(record.usage.cacheRead).toBeGreaterThan(0);
+		expect(record.usage.cacheWrite).toBeGreaterThan(0);
+		expect(reportOf(runDir, 1)?.text).toBe(
+			`Budget reached: ${record.usage.totalTokens} of 1 tokens\nThe codeword was PELICAN.`,
+		);
+	});
+
+	it("ends with no Report when the final turn only tries to call a tool", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		writeFileSync(join(real.cwd, "notes.txt"), "PELICAN\n");
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: { agent: "explorer", name: "look", task: "Look.", tokenBudget: 1 },
+				expectError: true,
+			},
+			{ text: "No Report." },
+		]);
+		real.script("look", [
+			{ text: "Still looking." },
+			{ tool: "read", args: { path: "notes.txt" }, expectError: true },
+			{ text: "This third response should never be requested." },
+		]);
+		real.start(["--", "Delegate the look."]);
+		const [, reply] = await real.waitForRequests("main", 2);
+		expect(conversation(reply).at(-1)?.text).toContain("no Report was stored");
+		const { record, runDir } = runNamed(real.agentDir, "look");
+		expect(record).toMatchObject({
+			status: "failed",
+			errorMessage: "Its work ended, but no Report was stored.",
+		});
+		expect(record.budgetReached).toBeUndefined();
+		expect(reportOf(runDir, 1)).toBeUndefined();
+		expect(readFileSync(record.transcriptPath ?? "", "utf8")).toContain("The final Report turn cannot call tools.");
+		expect(real.requests("look")).toHaveLength(2);
+	});
+
+	it("reports a crash when its pi is killed during the budget's final Report turn", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		real.script("main", [
+			{
+				tool: "subagent",
+				args: { agent: "explorer", name: "look", task: "Look.", tokenBudget: 1 },
+				expectError: true,
+			},
+			{ text: "Saw the crash." },
+		]);
+		real.script("look", [{ text: "Still looking." }, { text: "Never.", until: join(real.cwd, "never") }]);
+		real.start(["--", "Delegate the look."]);
+		const [, final] = await real.waitForRequests("look", 2);
+		expect(conversation(final).at(-1)?.text).toContain("Write your Report now without calling tools.");
+		const { runDir } = runNamed(real.agentDir, "look");
+		const child = Number(storedHost(runDir).childPid);
+		expect(child).toBeGreaterThan(0);
+		process.kill(child, "SIGKILL");
+
+		const [, reply] = await real.waitForRequests("main", 2);
+		expect(conversation(reply).at(-1)?.text).toContain(
+			"Outcome: failed: its pi exited before its work settled (SIGKILL).",
+		);
+		expect(runNamed(real.agentDir, "look").record.budgetReached).toBeUndefined();
+	});
+
+	it(
+		"applies the smaller role or call budget independently in a Batch and Chain",
+		{ timeout: piStartsTimeout(5) },
+		async () => {
+			const real = await startOrchestrator();
+			pi = real;
+			const agents = join(real.agentDir, "agents");
+			mkdirSync(agents);
+			writeFileSync(
+				join(agents, "scout.md"),
+				"---\nname: scout\ndescription: Scout.\ntools: [read]\ntokenBudget: 2\n---\nLook around.",
+			);
+			const scout = (name: string, tokenBudget?: number) => ({
+				agent: "scout",
+				name,
+				task: "Look.",
+				...(tokenBudget === undefined ? {} : { tokenBudget }),
+			});
+			const roomy = { ...scout("roomy", 1_000_000), agent: "explorer" };
+			real.script("main", [
+				{ tool: "subagent", args: { tasks: [scout("lower", 1), scout("higher", 100_000), roomy] } },
+				{
+					tool: "subagent",
+					args: {
+						chain: [scout("role"), scout("step", 1), { resume: "role", task: "Check again.", tokenBudget: 1 }],
+					},
+				},
+				{ text: "Read all Reports." },
+			]);
+			for (const name of ["lower", "higher", "role", "step"]) {
+				real.script(name, [
+					{ text: "Looked." },
+					{ text: "Here is my Report." },
+					{ text: "Checked." },
+					{ text: "Second Report." },
+				]);
+			}
+			real.script("roomy", [{ text: "A normal Report." }]);
+			real.start(["--", "Delegate the work."]);
+			await real.waitForRequests("main", 3);
+			for (const [name, limit] of [
+				["lower", 1],
+				["higher", 2],
+				["role", 2],
+				["step", 1],
+			] as const) {
+				const { record, runDir } = runNamed(real.agentDir, name);
+				expect(conversation(real.requests(name)[0]).at(-1)?.text).toContain(`Token budget: ${limit} token`);
+				expect(reportOf(runDir, 1)?.text).toMatch(new RegExp(`^Budget reached: \\d+ of ${limit} tokens\\n`));
+				expect(record).toMatchObject({ status: "closed", budgetReached: true });
+			}
+			const role = await real.waitForRequests("role", 4);
+			expect(conversation(role[2]).at(-1)?.text).toContain("Token budget: 1 token for this generation");
+			expect(reportOf(runNamed(real.agentDir, "role").runDir, 2)?.text).toMatch(
+				/^Budget reached: \d+ of 1 tokens\nSecond Report\.$/,
+			);
+			const roomyRun = runNamed(real.agentDir, "roomy");
+			expect(roomyRun.record.budgetReached).toBeUndefined();
+			expect(reportOf(roomyRun.runDir, 1)?.text).toBe("A normal Report.");
+			expect(real.requests("roomy")).toHaveLength(1);
+		},
+	);
+
+	it("refuses invalid call budgets before launching any Run", async () => {
+		const real = await startOrchestrator();
+		pi = real;
+		const explorer = { agent: "explorer", name: "look", task: "Look." };
+		real.script("main", [
+			{ tool: "subagent", args: { ...explorer, tokenBudget: "2" }, expectError: true },
+			{
+				tool: "subagent",
+				args: { tasks: [explorer, { ...explorer, name: "also", tokenBudget: true }] },
+				expectError: true,
+			},
+			{
+				tool: "subagent",
+				args: { chain: [explorer, { resume: "look", task: "Look again.", tokenBudget: null }] },
+				expectError: true,
+			},
+			{ tool: "subagent", args: { ...explorer, tokenBudget: 1.5 }, expectError: true },
+			{ text: "Read the refusals." },
+		]);
+		real.start(["--", "Try the calls."]);
+		const [, ...replies] = await real.waitForRequests("main", 5);
+		for (const reply of replies)
+			expect(conversation(reply).at(-1)?.text).toContain('"tokenBudget": must be a positive integer');
+		expect(real.requests("look")).toEqual([]);
+		expect(real.requests("also")).toEqual([]);
+	});
+
+	it("counts the user's typed Resume as a new Generation", { timeout: piStartsTimeout(2) }, async () => {
+		const real = await startOrchestrator([...DEFAULT_EXTENSIONS, "background-bash"]);
+		pi = real;
+		real.script("main", [
+			{ tool: "subagent", args: { agent: "explorer", name: "kept", task: "Remember PELICAN.", tokenBudget: 1 } },
+			{ text: "kept remembered" },
+			{ text: "Read the resumed Report." },
+		]);
+		real.script("kept", [
+			{ text: "Remembered." },
+			{ text: "My Report." },
+			{ text: "Added HERON." },
+			{ text: "My resumed Report." },
+		]);
+		const orchestrator = real.start(["--", "delegate"]);
+		real.attach(orchestrator);
+		await real.waitForRequests("main", 2);
+		const { record: first, runDir } = runNamed(real.agentDir, "kept");
+		await waitFor(() => expect(real.tmux.capture(orchestrator, 80).join("\n")).toContain("kept remembered"));
+		real.tmux.sendKeys(orchestrator, ["/tasks", "Enter"]);
+		await waitFor(() => expect(real.tmux.capture(orchestrator, 80).join("\n")).toMatch(/Done \(1\)/));
+		real.tmux.sendKeys(orchestrator, ["Down", "Enter"]);
+		const resumed = runPaneSession(first.runId, 1);
+		await waitFor(() => expect(real.shown()).toBe(resumed));
+		await waitFor(() => expect(real.tmux.capture(resumed, 80).join("\n")).toContain("← subagent of"));
+		const resumedRun = () => runNamed(real.agentDir, "kept").record;
+		expect(resumedRun().budgetReached).toBeUndefined();
+		real.tmux.sendKeys(resumed, ["Also remember HERON.", "Enter"]);
+		const kept = await real.waitForRequests("kept", 4);
+		expect(conversation(kept[2]).at(-1)?.text).toMatch(
+			/^Also remember HERON\.\n\nToken budget: 1 token for this generation/,
+		);
+		await waitFor(() => expect(resumedRun()).toMatchObject({ status: "closed", generation: 1, budgetReached: true }));
+		const total = resumedRun().usage.totalTokens - first.usage.totalTokens;
+		expect(total).toBeGreaterThan(1);
+		expect(reportOf(runDir, 2)?.text).toBe(`Budget reached: ${total} of 1 tokens\nMy resumed Report.`);
+	});
+
+	it("excludes a Forked run's copied prefix from its budget count", { timeout: piStartsTimeout(2) }, async () => {
+		vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX_ANTHROPIC);
+		const real = await startRealPi({ runsInPanes: true, fauxAnthropic: true });
+		pi = real;
+		real.script("main", [
+			{ text: "Earlier work." },
+			{ tool: "subagent", args: { name: "look", task: "Continue the look.", tokenBudget: 1, tools: ["read"] } },
+			{ text: "Read the Report." },
+		]);
+		real.script("look", [{ text: "Looked." }, { text: "Here is the Report." }]);
+		const orchestrator = real.start(["--", "Look around."]);
+		await waitFor(() => expect(real.tmux.capture(orchestrator, 80).join("\n")).toContain("Earlier work."));
+		real.tmux.sendKeys(orchestrator, ["Delegate the follow-up.", "Enter"]);
+		await real.waitForRequests("main", 3);
+		const [first] = await real.waitForRequests("look", 2);
+		expect(conversation(first)).toContainEqual({ role: "assistant", text: "Earlier work." });
+		const { record, runDir } = runNamed(real.agentDir, "look");
+		expect(record.usage.output).toBe(7);
+		expect(reportOf(runDir, 1)?.text).toBe(
+			`Budget reached: ${record.usage.totalTokens} of 1 tokens\nHere is the Report.`,
+		);
 	});
 
 	it.each([

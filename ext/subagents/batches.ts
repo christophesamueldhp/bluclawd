@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { foldPathCase, workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import {
 	type AdmissionContext,
 	type AdmissionResult,
@@ -10,8 +11,9 @@ import {
 	nameTaken,
 	type RunAdmission,
 } from "./admission.ts";
-import type { LaunchParams } from "./invocation.ts";
+import type { BatchLaunchParams } from "./invocation.ts";
 import { GROUP_PROGRESS, NOT_APPROVAL, NOTHING_TO_CLOSE, type RunReports, whileRunning } from "./messages.ts";
+import { within } from "./run-workspace.ts";
 import { type AdmittedSubagentHandle, formatRunLabel, type SubagentRunRecord } from "./runs.ts";
 import {
 	type BatchMember,
@@ -156,7 +158,7 @@ export interface BatchAdmissionDeps {
 
 export async function admitBatch(
 	deps: BatchAdmissionDeps,
-	entries: readonly LaunchParams[],
+	entries: readonly BatchLaunchParams[],
 	request: Omit<LaunchRequest, "params">,
 	ctx: AdmissionContext,
 ): Promise<{ ok: true; handles: AdmittedSubagentHandle[] } | { ok: false; error: string }> {
@@ -186,6 +188,28 @@ export async function admitBatch(
 			return undefined;
 		}),
 	);
+	const writers = checked.flatMap((run, i) => (run?.writes ? [{ i, ...run }] : []));
+	if (writers.length > 1) {
+		const declarations = writers.flatMap(({ i, root, declaredPaths }) => {
+			if (!declaredPaths?.length) {
+				faults.push({ i, error: "A batch with multiple writers requires each writer to declare paths." });
+				return [];
+			}
+			const foldsCase = workingDirectoryFoldsCase(root);
+			return declaredPaths.map((path) => ({ i, path, absolute: foldPathCase(join(root, path), foldsCase) }));
+		});
+		for (const { i, path, absolute } of declarations) {
+			const conflict = declarations.find(
+				(other) => other.i < i && (within(other.absolute, absolute) || within(absolute, other.absolute)),
+			);
+			if (conflict) {
+				faults.push({
+					i,
+					error: `Declared path ${JSON.stringify(path)} overlaps ${label(conflict.i)}'s declared path ${JSON.stringify(conflict.path)}.`,
+				});
+			}
+		}
+	}
 	const listFaults = (list: { i: number; error: string }[]) =>
 		list
 			.sort((a, b) => a.i - b.i)
@@ -227,7 +251,7 @@ type BatchToolResult = CallResult<BatchResultDetails | undefined>;
 
 export async function runTaskBatch(
 	deps: TaskBatchDeps,
-	entries: readonly LaunchParams[],
+	entries: readonly BatchLaunchParams[],
 	request: Omit<LaunchRequest, "params" | "group">,
 	ctx: AdmissionContext,
 ): Promise<BatchToolResult> {

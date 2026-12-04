@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { PARENT_ENV, RUN_HOST_ENV, RUN_PANE_ENV, Tmux } from "../../daemon/tmux.ts";
 import { BLOCKING_PROMPT_KINDS } from "../agent-view/self-registration.ts";
 import { promptsFirst, startGeneration } from "./generation-protocol.ts";
@@ -9,6 +9,7 @@ import { NESTED_WORK_EVENT } from "./nested-runtime.ts";
 import { noteRunError, ORCHESTRATOR_ABSENT_AFTER_MS, PANE_ENDED } from "./rpc-host.ts";
 import { paneApprovalCache, paneApprovalsUnanswerable, relayRunQuestion } from "./run-approvals.ts";
 import { bestEffort, tryTmux } from "./runs.ts";
+import { registerTokenBudget } from "./token-budget.ts";
 
 const SHOWN_CHECK_MS = 500;
 const OPEN_GRACE_MS = 2000;
@@ -154,14 +155,22 @@ export default function paneChild(pi: ExtensionAPI): void {
 	pi.on("session_before_switch", keep);
 	pi.on("session_before_fork", keep);
 
-	pi.on("input", (event) => {
+	let firstInputNotice = spec.paneInputNotice;
+	pi.on("input", recordPaneInput);
+	const reportingBudget = registerTokenBudget(pi, runDir, spec);
+
+	function recordPaneInput(event: InputEvent): InputEventResult | undefined {
+		if (reportingBudget()) return;
 		if (event.source === "interactive") {
 			working = true;
 			held = false;
 			work.send({ kind: "typed", text: event.text });
 		}
-		return { action: "continue" };
-	});
+		if (firstInputNotice === undefined) return;
+		const text = event.text + firstInputNotice;
+		firstInputNotice = undefined;
+		return { action: "transform", text };
+	}
 
 	pi.on("message_end", (event) => work.messageEnded(event.message));
 	pi.on("tool_execution_end", (event) => work.toolEnded(event));
@@ -172,7 +181,7 @@ export default function paneChild(pi: ExtensionAPI): void {
 	pi.on("agent_settled", async (event, settled) => {
 		ctx = settled;
 		if (done) return;
-		if (event.aborted) {
+		if (event.aborted && !reportingBudget()) {
 			held = shown = true;
 			await slot?.suspend();
 			return;

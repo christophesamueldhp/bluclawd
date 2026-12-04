@@ -516,11 +516,29 @@ The model calls `subagent` in one of three forms.
 - `{ "tasks": [{ "agent": "…", "task": "…" }, …] }`: a batch run side by side. One combined report
   (at most 16 KiB) comes once all have finished; a manifest lists every member's status, Report and
   transcript as they settle. A member may be a fork. A member that fails leaves its siblings working.
+  In a batch with two or more writers, each writer must give `paths` with files or directories
+  relative to its repository root. Admission refuses the entire batch if a writer omits its
+  declaration or if two writers claim the same path or a directory and a path inside it. Path
+  comparisons follow the filesystem's case rule. Use paths inside the repository without globs.
+  Paths are optional for readers and for a lone writer. Integration lists changes outside a
+  writer's declared paths in its preview and result and applies them under the usual rules.
 - `{ "chain": [{ "agent": "general-purpose", "name": "w", "task": "…" }, { "agent": "reviewer", "task": "…" }, { "resume": "w", "task": "…" }] }`:
   steps one after another. Each step receives the previous step's Report. The orchestrator can find
   transcript paths in the chain manifest. When a step edits, all steps work in one worktree, one at a
   time. A failed, stopped or blocked step halts the chain. A review that finds defects has completed.
   Each step names a role or resumes an earlier step.
+
+A Pane run or an RPC run can have a soft token budget, including a Nested run. Set `tokenBudget` to
+a positive integer in the role's YAML frontmatter, on a single `subagent` call, or on an individual
+`tasks` or `chain` entry. When the role and the call both set a budget, the smaller value applies.
+Each Generation starts with the full budget, including when you Resume a run. With no budget set,
+the run is unlimited.
+
+The budget counts reported tokens, including cache reads and writes and turns you type into the
+pane. A Forked run's copied transcript is outside the count. The run finishes the turn that reaches
+the limit, then gets one more turn to write its Report without tools. Both turns can spend tokens
+beyond the limit. If the run stores a Report, its first line shows the final count and the limit,
+and its finished row in `/tasks` carries the `budget` tag.
 
 A role run, including `reviewer`, starts fresh from its task. A forked run starts with the active
 conversation of the session or run that launched it. On Anthropic, a full fork lets the first
@@ -557,9 +575,19 @@ The run's pi enforces its admitted tools on every call, including calls from `co
 - A run that only reads can work in its orchestrator's checkout. A run given `edit`, `write`, `bash`,
   or `subagent_integrate` normally gets an isolated Git worktree under
   `<getAgentDir()>/bluclawd/worktrees/<run>`. The baseline includes staged, unstaged, and untracked
-  changes in its orchestrator's checkout at launch. Ignored files such as `.env` stay in place. For
-  a nested writer, the baseline comes from its orchestrator run's worktree in the same repository.
+  changes in its orchestrator's checkout at launch. For a nested writer, the baseline comes from its
+  orchestrator run's worktree in the same repository.
   Admission refuses a writer outside a Git repository with a commit.
+- In a trusted project, add `.pi/worktreeinclude` at the repository root to provision ignored files
+  in new run worktrees. Use Git ignore patterns such as `/node_modules/` and `/local.json`, one per
+  line. Bluclawd clones matched files where the filesystem supports copy-on-write and uses a plain
+  copy otherwise. On macOS, `cp -c` handles the fallback to a plain copy. A nested run copies from
+  its orchestrator run's worktree. The run's first message names any include pattern that matched
+  no ignored paths. Workspace cleanup removes the copies with the worktree. They stay ignored by
+  Git and Integration.
+
+  **Secrets.** Listing a secret such as `.env` copies it into the worktree directory. The run's
+  sandbox and its Default secret rules still apply when enabled.
 - At Admission and each Resume, a run captures its orchestrator's live sandbox state and profile for
   that generation. The workspace and custom profiles limit writes to the run's worktree and private
   temp directory. The custom profile also lets the run read the orchestrator's custom read and write
@@ -623,9 +651,8 @@ The orchestrator uses these tools for its own runs.
 - `subagent_integrate({ agent, preview?, keep?, check? })`: applies what a completed run, or a
   completed chain (`chain_…`), changed since its baseline to your checkout as it is now, keeping your
   edits there. It uses a three-way merge. A conflict in a selected path stops Integration and lists the
-  paths. `keep` leaves paths you resolved yourself, `preview` applies nothing, and `check` runs a
-  command in the checkout afterwards to validate the combined result, as your own bash would, and
-  only while your bash tool is active. Nothing is staged or committed. With filesystem protection on,
+  paths. `keep` leaves paths you resolved yourself. `preview` applies nothing. Integration applies
+  changes without staging or committing them. With filesystem protection on,
   Integration follows the orchestrator's write policy. In `read-only`, or if the profile or a deny
   blocks a selected path, the run's changes stay available for later Integration. If the run
   changed protected project paths (`.pi/`, `.agents/`, `.git/hooks`, `.git/config`, `.vscode/`,
@@ -633,10 +660,19 @@ The orchestrator uses these tools for its own runs.
   integrate everything else, or integrate nothing. In print and JSON mode, Integration skips the
   protected paths and names them in its result. Skipped changes stay available for later Integration.
   An orchestrator run explicitly calls `subagent_integrate` to apply its own runs' changes to its
-  worktree. The preview, writes, and `check` follow the orchestrator run's policy,
-  and `check` runs in its worktree. A protected path still needs a sandbox release if the file
-  policy blocks it. The orchestrator run's Evidence includes the integrated changes. The user's
+  worktree. The preview, writes, and validation follow the orchestrator run's policy.
+  A protected path still needs a sandbox release if the file policy blocks it.
+  The orchestrator run's Evidence includes the integrated changes. The user's
   checkout receives those changes when the user's session integrates the orchestrator run.
+
+  Set `subagents.integrationCheck` to a non-empty shell command in `~/.pi/agent/settings.json`
+  or a trusted project's `.pi/settings.json`. The trusted project value takes priority over the
+  global value. An invalid value produces a warning and is ignored. Integration runs the configured
+  check from the checkout root after applying changes, even when the orchestrator has no `bash` tool.
+  An explicit `check` must be a non-empty shell command. It overrides the setting and requires an
+  active `bash` tool. Checks use the orchestrator's Sandbox when enabled and time out after 10 minutes.
+  The result names the command and its source (`call`, `project`, or `global`) and reports its exit
+  status and output. Applied changes stay if the check fails.
 - `subagent_models`: the models a run can use, with auth status and supported thinking levels.
 
 Inside a run, its own `subagent_message` reaches `parent` (its orchestrator) or a sibling by name.
@@ -702,8 +738,9 @@ model: inherit
 Review only the supplied targets. Cite path:line evidence.
 ```
 
-The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, and `thinkingLevel`. The obsolete
-`maxTurns` field is rejected with a remove-field diagnostic. The body is the run's added instructions.
+The supported fields are `name`, `description`, `tools`, `disallowedTools`, `model`, `thinkingLevel`,
+and `tokenBudget`. The obsolete `maxTurns` field is rejected with a remove-field diagnostic. The
+body is the run's added instructions.
 Explicit models use `provider/model`. Virtual routers and model aliases are unsupported.
 
 The orchestrator can also pass an inline role.

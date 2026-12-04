@@ -25,8 +25,9 @@ import { Type } from "typebox";
 import { processAlive } from "../../daemon/processes.ts";
 import { runMachMarker } from "../../daemon/run-members.ts";
 import { withCommandPrefix } from "../_shared/command-prefix.ts";
+import type { IntegrationCheck } from "../_shared/settings.ts";
 import { evaluateToolCallDeny } from "../permissions/policy.ts";
-import { workingDirectoryFoldsCase } from "../permissions/rules.ts";
+import { foldPathCase, workingDirectoryFoldsCase } from "../permissions/rules.ts";
 import { PROTECTED_PROJECT_PATHS } from "../sandbox/config.ts";
 import { prepareRunContainment, runProcesses } from "../sandbox/run-containment.ts";
 import { integrationWriteRefusal, sandboxStatus, sandboxWraps, wrapExec } from "../sandbox/runtime.ts";
@@ -78,6 +79,7 @@ const INTEGRATE_ALL = "Integrate everything";
 
 export interface IntegrationDeps {
 	agentDir(): string;
+	configuredCheck(ctx: ExtensionContext): IntegrationCheck | undefined;
 	scope(): ParentScope | undefined;
 	onBranch(entryId: string | undefined): boolean;
 	directory: Pick<RunDirectory, "find" | "list">;
@@ -134,7 +136,7 @@ export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): vo
 		exposure: "model-only",
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		description:
-			"Integrate what a finished subagent that edits changed in its worktree, by name or run ID, or what a completed chain changed, by its ID (chain_…), into your checkout: only its own changes since its baseline are applied, onto your checkout as it is now, and every change made there meanwhile is kept. Nothing is staged, committed or pushed, and its worktree stays. Work that is still running, did not complete, or whose processes may still run is refused. On a conflict nothing is applied: resolve a routine one within what the user asked by editing your own file, then call again with that path in `keep`; a conflict whose resolution would change what the user or the run meant is for the user: ask them, and do not choose. `check` runs once applied, as your own bash runs it and only while you have bash; its exit code and output are reported, and nothing is undone when it fails.",
+			"Integrate what a finished subagent that edits changed in its worktree, by name or run ID, or what a completed chain changed, by its ID (chain_…), into your checkout: only its own changes since its baseline are applied, onto your checkout as it is now, and every change made there meanwhile is kept. Nothing is staged, committed or pushed, and its worktree stays. Work that is still running, did not complete, or whose processes may still run is refused. On a conflict nothing is applied: resolve a routine one within what the user asked by editing your own file, then call again with that path in `keep`; a conflict whose resolution would change what the user or the run meant is for the user: ask them, and do not choose. `check` overrides configured validation and requires bash. Validation runs after applying changes, which stay if it fails.",
 		parameters: Type.Object(
 			{
 				agent: Type.String({ description: "The finished subagent's name or run ID (sub_…), or a chain's ID." }),
@@ -164,9 +166,18 @@ export function registerIntegration(pi: ExtensionAPI, deps: IntegrationDeps): vo
 		execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
 			const scope = deps.scope();
 			if (!scope || !ctx) return result("Subagent runtime is not initialized for this session.", true);
+			if (params.check !== undefined && !params.check.trim()) {
+				return result('Not integrated: "check" must be a non-empty shell command.', true);
+			}
 			try {
-				const checkMayRun = pi.getActiveTools().includes("bash");
-				return await integrate(deps, scope, ctx, { ...params, agent: params.agent.trim() }, checkMayRun, signal);
+				const validate = (source: string) => {
+					const check: IntegrationCheck | undefined =
+						params.check === undefined ? deps.configuredCheck(ctx) : { command: params.check, origin: "call" };
+					return check
+						? runCheck(check, source, deps, ctx, pi.getActiveTools().includes("bash"), signal)
+						: "Validation: none ran, so nothing validated the combined result. Run the project's checks, or call again with `check` next time.";
+				};
+				return await integrate(deps, scope, ctx, { ...params, agent: params.agent.trim() }, validate, signal);
 			} catch (error) {
 				return result(
 					`Not integrated: ${error instanceof Error ? error.message : String(error)}. Nothing more was applied.`,
@@ -181,8 +192,8 @@ async function integrate(
 	deps: IntegrationDeps,
 	scope: ParentScope,
 	ctx: ExtensionContext,
-	params: { agent: string; preview?: boolean; keep?: string[]; check?: string; halted?: boolean },
-	checkMayRun: boolean,
+	params: { agent: string; preview?: boolean; keep?: string[]; halted?: boolean },
+	validate: (source: string) => string | Promise<string>,
 	signal: AbortSignal | undefined,
 ): Promise<ToolResult> {
 	const managed = deps.runIntegration;
@@ -241,6 +252,14 @@ async function integrate(
 		const changes = await treeChanges(source, baseline.gitDir, base, runTree);
 		if (changes.length === 0) return result(`Nothing to integrate: ${label} changed nothing since its baseline.`);
 		const foldsCase = workingDirectoryFoldsCase(source);
+		const comparable = (path: string) => foldPathCase(path, foldsCase);
+		const declared = target.runs[0]?.record.declaredPaths?.map(comparable) ?? [];
+		const outside = declared.length
+			? changes.map(({ path }) => path).filter((path) => !declared.some((root) => within(root, comparable(path))))
+			: [];
+		const declaredPathsSection = outside.length
+			? [`Outside the declared paths: ${listChanges(outside.map(escapedPath), "none")}`]
+			: [];
 		const protectedPaths = new Map<string, string>();
 		for (const { path } of changes) {
 			const root = protectedRoot(path, foldsCase);
@@ -266,7 +285,7 @@ async function integrate(
 			if (choice === INTEGRATE_REST) {
 				skippedProtected = true;
 				if (protectedPaths.size === changes.length)
-					return result(`Nothing to integrate from ${label}.\n${skipped}`);
+					return result([`Nothing to integrate from ${label}.`, skipped, ...declaredPathsSection].join("\n"));
 				after = await omitProtectedPaths(workspace, base, runTree, [...new Set(protectedPaths.values())]);
 			}
 		}
@@ -328,6 +347,7 @@ async function integrate(
 				[
 					`Preview of integrating ${label} into ${source}; nothing was applied.`,
 					ownChanges,
+					...declaredPathsSection,
 					meanwhile,
 					...(protectedPaths.size ? [`Protected paths requiring approval: ${protectedList.join(", ")}`] : []),
 					...(problems.length ? conflictText : ["It would apply cleanly."]),
@@ -352,6 +372,7 @@ async function integrate(
 				[
 					`Not integrated: nothing of ${label} was applied, and your checkout ${source} is as it was.`,
 					ownChanges,
+					...declaredPathsSection,
 					meanwhile,
 					...(skippedProtected ? [skipped] : []),
 					...conflictText,
@@ -394,12 +415,11 @@ async function integrate(
 		}
 		writeAtomicPrivateFile(integrationPath(ownerDir), JSON.stringify({ tree: after, at: Date.now() }));
 		const kept = [...keep].filter((path) => paths.includes(path));
-		const validation = params.check
-			? await runCheck(params.check, source, deps, ctx, checkMayRun, signal)
-			: "Validation: none ran, so nothing validated the combined result. Run the project's checks, or call again with `check` next time.";
+		const validation = await validate(source);
 		return result(
 			[
 				`Integration: applied ${listChanges(applied, "nothing new (your checkout held its changes already)")} to ${source}, onto your checkout as it is now. Nothing was staged, committed or pushed.`,
+				...declaredPathsSection,
 				`Merged with your changes since its ${earlier ? "last Integration" : "baseline"}: ${listChanges(
 					theirsMeanwhile.filter((path) => paths.includes(path) && !keep.has(path)),
 					"none",
@@ -417,7 +437,7 @@ async function integrate(
 }
 
 function protectedRoot(path: string, foldsCase: boolean): string | undefined {
-	const comparable = foldsCase ? path.toLowerCase() : path;
+	const comparable = foldPathCase(path, foldsCase);
 	const root = PROTECTED_PROJECT_PATHS.find((entry) => comparable === entry || comparable.startsWith(`${entry}/`));
 	return root && path.slice(0, root.length);
 }
@@ -787,7 +807,7 @@ async function previewPatch(
 }
 
 async function runCheck(
-	command: string,
+	{ command, origin }: IntegrationCheck,
 	source: string,
 	deps: IntegrationDeps,
 	ctx: ExtensionContext,
@@ -796,11 +816,15 @@ async function runCheck(
 ): Promise<string> {
 	const notRun = (why: string) =>
 		`Validation: \`${command}\` did not run: ${why}. Nothing validated the combined result.`;
-	if (!checkMayRun) return notRun("your bash tool is not active, so you may not run commands");
+	if (origin === "call" && !checkMayRun) return notRun("your bash tool is not active, so you may not run commands");
 	const managed = deps.runIntegration;
-	const where = !managed && within(source, ctx.cwd) ? ctx.cwd : source;
+	const where = origin === "call" && !managed && within(source, ctx.cwd) ? ctx.cwd : source;
 	let exec: BashOperations["exec"];
 	if (managed) {
+		const policy = managed.policy();
+		if (origin === "call" && (!policy?.shell || !policy.tools.includes("bash"))) {
+			return notRun("this run has no shell of its own");
+		}
 		const refusal = managed.commandRefusal(command, where);
 		if (refusal) return notRun(refusal);
 		exec = (cmd, cwd, options) => managed.exec(cmd, cwd, options, ctx.ui);
@@ -849,7 +873,7 @@ async function runCheck(
 				? ""
 				: ": the combined result fails it. The applied changes stay; nothing was undone";
 	return [
-		`Validation: \`${command}\` ${how} in ${where}${verdict}.`,
+		`Validation: \`${command}\` ${how} in ${where}${verdict}. Source: ${origin}.`,
 		tail ? `Its output${tail.startsWith("[…]") ? " ended" : ""}:\n${tail}` : "It printed nothing.",
 	].join("\n");
 }

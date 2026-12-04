@@ -12,6 +12,7 @@ const rpcHostSpecSchema = Type.Object({
 	cwd: Type.String(),
 	agentDir: Type.String(),
 	prompt: Type.String(),
+	paneInputNotice: Type.Optional(Type.String()),
 	promptImages: Type.Optional(
 		Type.Array(
 			Type.Object({
@@ -23,6 +24,7 @@ const rpcHostSpecSchema = Type.Object({
 	),
 	model: Type.Object({ provider: Type.String(), id: Type.String(), thinkingLevel: Type.String() }),
 	generation: Type.Integer({ minimum: 0 }),
+	tokenBudget: Type.Optional(Type.Integer({ minimum: 1 })),
 	sessionFile: Type.Optional(Type.String()),
 	fork: Type.Optional(
 		Type.Object({
@@ -33,6 +35,7 @@ const rpcHostSpecSchema = Type.Object({
 	orchestrates: Type.Optional(Type.Literal(true)),
 	owner: Type.Optional(runOwnerSchema),
 	contained: Type.Optional(Type.Literal(true)),
+	worktreeProvisioned: Type.Optional(Type.Literal(true)),
 	pane: Type.Optional(Type.Object({ session: Type.String(), parent: Type.String() })),
 });
 

@@ -151,6 +151,7 @@ describe("Spec #52 — the run-to-task translation behind the agent-task seam", 
 			["failed", "interrupted"],
 		]);
 		expect(source.getOwned("sub_closed")).toMatchObject({ startedAt: 1010, endedAt: 2000 });
+		expect(source.getOwned("sub_closed")).not.toHaveProperty("budget");
 		expect(source.getOwned("sub_missing")).toBeUndefined();
 	});
 
@@ -250,5 +251,19 @@ describe("Spec #52 — the run-to-task translation behind the agent-task seam", 
 		const output = task?.output() ?? "";
 		expect(output.startsWith("Final report")).toBe(true);
 		expect(output).toContain("[Report view truncated at 8192 bytes]");
+	});
+});
+
+describe("Spec #72 — the budget tag", () => {
+	it("marks a finished run that reached its token budget, and no other", async () => {
+		const { agentDir, launch, source, settle } = setup();
+		writePersistedRunRecord(agentDir, persistedRecord({ runId: "sub_budget", budgetReached: true }));
+		const run = launch();
+		settle.get(run.runId)?.({ status: "closed", summaryText: "done", budgetReached: true });
+		await run.completion;
+
+		expect(source.getOwned("sub_budget")).toMatchObject({ status: "closed", budget: true });
+		expect(source.getOwned(run.runId)).toMatchObject({ status: "closed", budget: true });
+		expect(source.listDone?.().map((task) => [task.id, task.budget])).toEqual([[run.runId, true]]);
 	});
 });
