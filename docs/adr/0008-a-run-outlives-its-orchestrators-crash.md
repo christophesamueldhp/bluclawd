@@ -1,5 +1,7 @@
 # A run outlives its orchestrator's crash
 
+**Revised 2026-12-04:** Since ADR-0013, a session reopened in agent view can also take over its open pane runs after a crash.
+
 Supersedes the part of ADR-0006 that says a run lives as long as its orchestrator's session. A crash does not end the session. When the orchestrator's pi disappears without ending its session, a working run finishes its turn, stores its Report, and is then closed; an idle one is closed at once. When the session starts again, it takes over the runs still open on its branch, as a reload always did. pi does not resume a tool call a crash cut off, so a run taken over, and a Report pulled for one, comes as a notice, and the run goes on in the background. Ending the session still closes its runs: a quit, `/new`, `/resume` of another session, a fork, tree navigation.
 
 Deleting a session's row stops its run tree before ending its pi. The daemon gives pane, RPC, and nested runs five seconds to stop, then kills any remaining run hosts.
