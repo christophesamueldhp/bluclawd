@@ -55,6 +55,12 @@ const help: InlineExtension = {
 			lines.push(
 				`  ${theme.fg("accent", "/hotkeys")}  ${theme.fg("dim", "every keyboard shortcut, extensions' too")}`,
 			);
+			lines.push(
+				`  ${theme.fg("accent", "exit, /exit, quit, :q, :q!, :wq, :wq!")}  ${theme.fg("dim", "quit pi or detach (enter one alone, any case)")}`,
+				`  ${theme.fg("accent", "Alt+M")}  ${theme.fg("dim", "cycle defaultProjectTrust for newly opened projects")}`,
+				`  ${theme.fg("accent", "permissions.deny")}  ${theme.fg("dim", "block matching tool calls")}`,
+				`  ${theme.fg("accent", "subagent")}  ${theme.fg("dim", "the model's tool for launching runs")}`,
+			);
 
 			const width =
 				Math.max(
