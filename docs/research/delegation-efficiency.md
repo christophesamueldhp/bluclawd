@@ -224,3 +224,37 @@ The failed calls and bash timeouts are sums over the three trials.
 - **Prompt footprint with all four tool extensions.** `node scripts/prompt-footprint.ts` on 2e3ed9b measures the orchestrator's extra text, with `background-bash`, `subagents`, `web` and `memory` loaded, at 22,434 characters, about 5,609 tokens. pi's baseline is 4,953 characters, about 1,238 tokens. A Run adds 2,789 to 3,861 characters, 697 to 965 tokens, to pi's baseline for its role.
 - **Prompt footprint after #80.** `node scripts/prompt-footprint.ts` measures 10,975 characters, about 2,744 tokens, for the default orchestrator profile, down from 16,112. With all tools declared it measures 15,727 characters, about 3,932 tokens, down from 22,434. Run footprints are unchanged.
 - **On these fixtures, delegation did not pay.** Every arm was correct, so the extra cost bought only speed, and only in GPT's `parallel`. Small fixtures favor doing the work directly. Larger tasks, where a Run keeps a long context out of the parent, are not measured here.
+
+## Before and after #80 (2026-12-04)
+
+#80 trimmed the orchestrator's tool text. This run checks that the trim did not change what models do. The `before` arm is `f827b8f2`, the last commit on main before the trim. The `after` arm is the #80 branch at `02eac9d`. Both arms load `background-bash`, `subagents`, `web` and `memory` from their own checkout. Three trials of every scenario ran on `anthropic/claude-sonnet-5-5` and `openai-codex/gpt-6.2-sol`, with thinking `low` and pi 1.5.2. The cap was approved on #80 before any paid call. The command was:
+
+```sh
+node scripts/eval-delegation.ts --live --before ../bluclawd-before --after . \
+  --models anthropic/claude-sonnet-5-5,openai-codex/gpt-6.2-sol --thinking low --trials 3 \
+  --scenarios trivial,investigate,parallel,review,watch,slow \
+  --max-dollars 10 --max-tokens 6000000 --auth ~/.pi/agent/auth.json --out results.json
+```
+
+The run cost $3.05 over 3,525,055 tokens, and all 72 trials were correct. Both arms called the same tools in `parallel` and `review`. Every such trial delegated, then integrated, except that one Sonnet `review` trial in `before` called `subagent` twice.
+
+Medians over three trials, with every Run's usage included:
+
+| model | scenario | tokens before | tokens after | cost $ before | cost $ after | wall ms before | wall ms after |
+|---|---|---|---|---|---|---|---|
+| sonnet-5-5 | trivial | 39280 | 33047 | 0.0150 | 0.0145 | 7765 | 11635 |
+| sonnet-5-5 | investigate | 28994 | 24297 | 0.0098 | 0.0092 | 7648 | 6006 |
+| sonnet-5-5 | parallel | 106410 | 92170 | 0.0512 | 0.0508 | 25958 | 20828 |
+| sonnet-5-5 | review | 123364 | 92882 | 0.0691 | 0.0679 | 41455 | 36234 |
+| sonnet-5-5 | watch | 45217 | 49425 | 0.0183 | 0.0186 | 18435 | 38941 |
+| sonnet-5-5 | slow | 18965 | 15843 | 0.0065 | 0.0062 | 6516 | 6857 |
+| gpt-6.2-sol | trivial | 29069 | 22867 | 0.0255 | 0.0210 | 13783 | 13952 |
+| gpt-6.2-sol | investigate | 9532 | 7462 | 0.0122 | 0.0100 | 4758 | 6120 |
+| gpt-6.2-sol | parallel | 94888 | 91312 | 0.1373 | 0.1270 | 42330 | 33706 |
+| gpt-6.2-sol | review | 93418 | 68076 | 0.1100 | 0.0995 | 62557 | 59170 |
+| gpt-6.2-sol | watch | 35404 | 28177 | 0.0379 | 0.0269 | 13963 | 18565 |
+| gpt-6.2-sol | slow | 9368 | 7294 | 0.0119 | 0.0097 | 8140 | 6994 |
+
+- **Same behavior.** Every trial was correct in both arms. Both models delegated in exactly the same scenarios, with the same tools, and both used `monitor` in `watch`.
+- **Fewer tokens, slightly lower cost.** Across all trials, `after` used 15% fewer tokens than `before`, 1,623,472 against 1,901,583. It cost 9% less, $1.46 against $1.60. The prompt cache already absorbed most of the trimmed text, which is why cost fell less than tokens.
+- **`watch` on Sonnet took longer in `after`.** One trial took 67 s: it ended its turn and was woken twice by the monitor's events, where every `before` trial waited within its turn. The other wall times moved both ways, which three trials do not separate from noise.
