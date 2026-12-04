@@ -35,6 +35,7 @@ export function createAgentTaskSource(deps: AgentTaskSourceDeps): AgentTaskSourc
 			endedAt: run.endedAt,
 			state: TASK_STATES[run.status],
 			status: runStatus(run),
+			...(run.budgetReached && { budget: true }),
 			model: `${run.provider}/${run.modelId}`,
 			outputFile: subagentReportPath(agentDir, run.parentSessionId, run.runId),
 			output: () => {
