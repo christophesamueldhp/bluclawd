@@ -2,7 +2,7 @@
 
 This compares bluclawd's delegation with stock pi 1.5.2 on the same tasks, model and thinking level. Correctness comes first, then cost and overhead. It also compares two bluclawd checkouts, to see whether a change to the text of bluclawd's tools changes what a model does (#337). The runner is `scripts/eval-delegation.ts`. Its deterministic suites run on the scripted faux model: `test/subagents-delegation-eval.test.ts` for delegation, and `test/eval-delegation-shells.test.ts` for the background-shell scenarios, the new measures and the credentials check.
 
-**Live evidence has not been collected.** No paid model call was made for this record. Everything below comes from the scripted faux model, which measures what the machinery costs and keeps. It does not measure whether a real model delegates well.
+Two kinds of evidence are recorded here. The deterministic results come from the scripted faux model, which measures what the machinery costs and keeps, not whether a real model delegates well. The live runs, on 2026-11-11 and 2026-12-04, made paid model calls and show what real models did.
 
 ## Arms
 
@@ -93,7 +93,8 @@ node scripts/eval-delegation.ts --live --models <provider/id>[,<provider/id>...]
   - When the budget cannot cover another trial, the run stops and reports what it has. Since a trial reserves a quarter, the run stops once less than a quarter of the budget is left, without ever passing it.
 - **Dialogs**: nobody answers them, so each one is cancelled, as with no user present. A Run's approval request therefore ends blocked.
 - **Failed launches**: if pi exits before it settles, as with an unknown model or a missing key, the trial records its stderr and the run stops.
-- **Not yet exercised**: none of the live path has run. That covers the `main` loop, the budget stop, the example arm end to end, and whether a provider key in the environment reaches the Runs' pis. Only the example extension's loading was checked, on faux, and it registers its `subagent` tool under `-ne`. For `before` and `after`, three things were checked on faux and nothing else. First, each arm sends its own checkout's tool text. A marker put into one checkout's `monitor` description reached that arm's requests only. The scripted `parallel` and `review` trials pass in the `after` arm too, with all four extensions loaded; this was a one-off run, not a committed test. And the credentials check makes its call through a linked stand-in `auth.json`. A failed check was exercised offline only, through `main` on faux, with a provider pi does not know standing in for refused credentials.
+- **Exercised live**: the `main` loop, the credentials check through `--auth`, and Runs' pis reaching the provider through the linked `auth.json`. This held on `openai-codex` on 2026-11-11, and on `anthropic` and `openai-codex` on 2026-12-04.
+- **Not yet exercised**: the budget stop, which no live run has reached, the example arm end to end, the `before` and `after` arms on a real model, and whether a provider key in the environment reaches the Runs' pis. Only the example extension's loading was checked, on faux, and it registers its `subagent` tool under `-ne`. For `before` and `after`, three things were checked on faux and nothing else. First, each arm sends its own checkout's tool text. A marker put into one checkout's `monitor` description reached that arm's requests only. The scripted `parallel` and `review` trials pass in the `after` arm too, with all four extensions loaded; this was a one-off run, not a committed test. And the credentials check makes its call through a linked stand-in `auth.json`. A failed check was exercised offline only, through `main` on faux, with a provider pi does not know standing in for refused credentials.
 
 ## Observed deterministic results
 
@@ -138,7 +139,7 @@ The review scenario's bluclawd wall time includes the test's own wait while it n
 - **Cost of each Run.** Each Run then has a context of its own, and on this machine about 0.4 to 0.5 s of startup.
 - **On a scripted model, delegating cost more and took longer.** In every scenario here it used more tokens and more time than doing the work directly. The scripts give the children no less to do than the parent, so the context a Run keeps out of the parent never pays off here.
 - **Fewer parent requests.** In the review scenario the parent made 3 requests instead of 5, because the chain did the work.
-- **What only live runs can show.** These figures support no claim of a cost or speed improvement, and no threshold was set. Whether context isolation, parallel work and independent review pay for their overhead with a real model depends on the model and the task. Only the live comparison above can show that.
+- **What only live runs can show.** These figures support no claim of a cost or speed improvement, and no threshold was set. Whether context isolation, parallel work and independent review pay for their overhead with a real model depends on the model and the task. Only the live runs below can show that.
 
 ### Background shells, scripted
 
@@ -168,3 +169,57 @@ One trial each of `investigate` and `parallel` in the stock and bluclawd arms, a
 
 - **In `investigate` and `parallel` the model delegated nothing.** Its guidance tells it to do small work itself, and the fixture tasks are small. **In `review`, which asks for an independent review, it started one reviewer Run.** That Run, `duration-review`, used backend `rpc`. Its pi ran on the real provider and its Report's outcome was `completed`; the final tree passed. A stock arm was not run for `review`, since stock pi has no independent reviewer. The bluclawd orchestrator worked on the real provider; the extra tokens are the tools' cost even when unused, as shown above.
 - **One trial per scenario** shows no delegation quality and supports no cost or speed claim.
+
+## Second live run (2026-12-04)
+
+Three trials of every scenario in the stock and bluclawd arms, on `anthropic/claude-sonnet-5-5` and `openai-codex/gpt-6.2-sol`, with thinking `low`. Revision 2e3ed9b, on spec 5's final tool text. pi 1.5.2, Node 26.8.1, macOS 27.2.1 on arm64, with a 1-minute load average between 5 and 12. The cap and models were approved on #79 before any paid call. The command was:
+
+```sh
+node scripts/eval-delegation.ts --live --models anthropic/claude-sonnet-5-5,openai-codex/gpt-6.2-sol \
+  --thinking low --trials 3 --arms stock,bluclawd \
+  --scenarios trivial,investigate,parallel,review,watch,slow \
+  --max-dollars 14.9 --max-tokens 7600000 --auth ~/.pi/agent/auth.json --out results.json
+```
+
+A one-trial `trivial` check of both models came first, with `--max-dollars 1`, and cost $0.10. The run itself cost $2.01 over 2,245,495 tokens: $0.71 on Sonnet and $1.31 on GPT. Together that is $2.11 of the $15 cap. All 72 trials were correct, and no trial left a process running.
+
+Each row is the median of its three trials. Tokens and cost include every Run's.
+
+| model | scenario | arm | wall ms | tokens | cost $ | parent requests | run startup ms | failed calls | bash timeouts | tools |
+|---|---|---|---|---|---|---|---|---|---|---|
+| sonnet-5-5 | trivial | stock | 9189 | 14873 | 0.0115 | 4 | n/a | 0 | 0 | bash, read, write |
+| sonnet-5-5 | trivial | bluclawd | 9459 | 35108 | 0.0139 | 4 | n/a | 0 | 0 | bash, read, write |
+| sonnet-5-5 | investigate | stock | 6032 | 10738 | 0.0072 | 3 | n/a | 0 | 0 | bash, grep |
+| sonnet-5-5 | investigate | bluclawd | 5879 | 25888 | 0.0087 | 3 | n/a | 0 | 0 | bash, grep |
+| sonnet-5-5 | parallel | stock | 11011 | 16441 | 0.0141 | 4 | n/a | 3 | 0 | bash |
+| sonnet-5-5 | parallel | bluclawd | 22286 | 98513 | 0.0522 | 4 | 1252 | 0 | 0 | bash, subagent, subagent_integrate |
+| sonnet-5-5 | review | stock | 8612 | 16319 | 0.0150 | 4 | n/a | 2 | 0 | bash |
+| sonnet-5-5 | review | bluclawd | 42102 | 114856 | 0.0690 | 4 | 885 | 0 | 0 | bash, subagent, subagent_integrate |
+| sonnet-5-5 | watch | stock | 44923 | 15364 | 0.0110 | 4 | n/a | 3 | 3 | bash |
+| sonnet-5-5 | watch | bluclawd | 41627 | 35464 | 0.0122 | 4 | n/a | 1 | 1 | bash |
+| sonnet-5-5 | slow | stock | 5985 | 6771 | 0.0046 | 2 | n/a | 0 | 0 | bash |
+| sonnet-5-5 | slow | bluclawd | 6660 | 16871 | 0.0056 | 2 | n/a | 0 | 0 | bash |
+| gpt-6.2-sol | trivial | stock | 12069 | 11083 | 0.0240 | 6 | n/a | 0 | 0 | bash, edit, ls, read |
+| gpt-6.2-sol | trivial | bluclawd | 12952 | 26038 | 0.0287 | 6 | n/a | 0 | 0 | bash, edit, ls, read |
+| gpt-6.2-sol | investigate | stock | 4218 | 3542 | 0.0075 | 2 | n/a | 0 | 0 | grep |
+| gpt-6.2-sol | investigate | bluclawd | 4674 | 8526 | 0.0112 | 2 | n/a | 0 | 0 | grep |
+| gpt-6.2-sol | parallel | stock | 63125 | 15486 | 0.0307 | 5 | n/a | 0 | 0 | bash, read |
+| gpt-6.2-sol | parallel | bluclawd | 36126 | 99328 | 0.1250 | 4 | 1347 | 0 | 0 | subagent, subagent_integrate |
+| gpt-6.2-sol | review | stock | 86162 | 35282 | 0.0363 | 7 | n/a | 0 | 0 | bash, read |
+| gpt-6.2-sol | review | bluclawd | 123528 | 89156 | 0.1170 | 3 | 1150 | 0 | 0 | subagent, subagent_integrate, subagent_resume |
+| gpt-6.2-sol | watch | stock | 15774 | 9875 | 0.0216 | 5 | n/a | 0 | 0 | bash, read, write |
+| gpt-6.2-sol | watch | bluclawd | 18558 | 18226 | 0.0191 | 4 | n/a | 0 | 0 | bash, read, write |
+| gpt-6.2-sol | slow | stock | 5591 | 3347 | 0.0070 | 2 | n/a | 0 | 0 | bash |
+| gpt-6.2-sol | slow | bluclawd | 5765 | 8329 | 0.0106 | 2 | n/a | 0 | 0 | bash |
+
+The failed calls and bash timeouts are sums over the three trials.
+
+- **Both models delegated only when the prompt asked them to.** They delegated in every `parallel` and `review` trial and in no other trial.
+- **The tools cost about a fifth more, even unused.** In `trivial`, where nothing was delegated, the bluclawd arm sent about 5,000 more tokens per parent request on Sonnet and about 2,500 more on GPT. The prompt cache absorbed most of that: the trial cost 21% more on Sonnet and 20% more on GPT. This arm loads only the `subagents` extension.
+- **Delegating cost three to five times as much.** `parallel` cost 3.7 times stock on Sonnet and 4.1 times on GPT. `review` cost 4.6 times on Sonnet and 3.2 times on GPT. Each Run started in 0.9 to 1.3 s, median.
+- **Parallel Runs were faster on GPT only.** GPT's `parallel` took 36 s against stock's 63 s. Sonnet's took 22 s against 11 s, because Sonnet did the stock task quickly. Every `review` with Runs was slower than doing the work directly.
+- **The review chains differed by model.** Sonnet started the implementer and the reviewer with one `subagent` call and never called `subagent_resume`. GPT resumed the implementer with `subagent_resume` in one of its three trials.
+- **Fewer parent requests.** GPT's `review` parent made 3 requests instead of 7. The parent context stayed smaller, but these fixtures are too small for that to pay back.
+- **`watch` and `slow` do not test bluclawd's shells here.** This arm does not load `background-bash`, so both arms used pi's own `bash`. To read the `READY` line, Sonnet sent `bash` a 10 s timeout and read the output of the killed command: 3 of 3 stock trials, 1 of 3 bluclawd trials. Each such trial is one failed call and one bash timeout above. The other failed calls are Sonnet's stock test runs that failed with no output before its fix.
+- **Prompt footprint with all four tool extensions.** `node scripts/prompt-footprint.ts` on 2e3ed9b measures the orchestrator's extra text, with `background-bash`, `subagents`, `web` and `memory` loaded, at 22,434 characters, about 5,609 tokens. pi's baseline is 4,953 characters, about 1,238 tokens. A Run adds 2,789 to 3,861 characters, 697 to 965 tokens, to pi's baseline for its role.
+- **On these fixtures, delegation did not pay.** Every arm was correct, so the extra cost bought only speed, and only in GPT's `parallel`. Small fixtures favor doing the work directly. Larger tasks, where a Run keeps a long context out of the parent, are not measured here.
