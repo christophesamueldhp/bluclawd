@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -343,20 +343,32 @@ export class OrchestratorClient {
 
 	async ensureDaemon(): Promise<boolean> {
 		if (await this.isRunning()) return true;
+		let child: ChildProcess;
 		try {
 			const { command, env } = daemonCommand();
-			spawn(command[0], command.slice(1), {
+			child = spawn(command[0], command.slice(1), {
 				detached: true,
 				stdio: "ignore",
 				env: { ...process.env, ...env },
-			}).unref();
+			});
 		} catch {
 			return false;
 		}
-		for (let i = 0; i < 15; i++) {
-			if (await this.isRunning()) return true;
-			await new Promise((resolve) => setTimeout(resolve, 200));
+		let exited = false;
+		const markExited = () => {
+			exited = true;
+		};
+		child.once("exit", markExited);
+		child.once("error", markExited);
+		const deadline = performance.now() + 15_000;
+		try {
+			while (!exited && performance.now() < deadline) {
+				if (await this.isRunning()) return true;
+				if (!exited) await new Promise((resolve) => setTimeout(resolve, 200));
+			}
+			return await this.isRunning();
+		} finally {
+			child.unref();
 		}
-		return false;
 	}
 }

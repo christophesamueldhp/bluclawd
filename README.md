@@ -450,7 +450,9 @@ sandbox. The phone's token does not expire. Revoke it under **Paired phones** in
 
 The phone cannot work without the daemon running and the Mac awake. Opening agent view, starting a run,
 or running `/remote-control` starts the daemon if needed. Handing off pending wake-ups or saving a row
-after its session exits also starts the daemon if needed. With autostart on, the daemon starts at
+after its session exits also starts the daemon if needed. A client that starts the daemon waits up to
+about 15 seconds for it to answer. If the process exits early, the client checks whether another opener
+started the daemon before reporting failure. With autostart on, the daemon starts at
 login. After a reboot without autostart, the daemon can reopen closed sessions for due wake-ups once
 it starts. A new bluclawd reaches the phone once the daemon restarts,
 which agent view and `/remote-control` do when they find its code changed.
