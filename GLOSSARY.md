@@ -42,7 +42,7 @@ _Avoid_: chain (for runs that depend on each other), group
 The repository-relative files or directories a writer claims in a Batch. When a Batch has two or more writers, Admission requires disjoint declarations from every writer. Integration lists changes outside the declared paths and applies them under the usual rules.
 
 **Chain**:
-Dependent runs launched by one orchestrator call as ordered steps. Each starts only once the step before it completed, and it is given that step's report, never its transcript. When a step edits, every step works in one isolated workspace, one at a time; a later step continues an earlier one's context only by explicit resume. A failed, cancelled or blocked step halts the chain, and the steps after it never run; a review that reports defects has completed. Its output is integrated, if at all, after the whole sequence completes, or at the user's request after a halt, as it stands then.
+Dependent runs launched by one orchestrator call as ordered steps. Each starts only once the step before it completed, and it is given that step's report, never its transcript. When a step edits, every step works in one isolated workspace, one at a time; a later step continues an earlier one's context only by explicit resume. A failed, cancelled or blocked step halts the chain, and the steps after it never run; a review that reports defects has completed. Once the chain completes, Integration can apply its output. At the user's request, `halted: true` applies a halted chain as it stands.
 _Avoid_: pipeline, batch (for independent runs)
 
 **Report**:
@@ -97,7 +97,7 @@ The orchestrator's session, and its session epoch, that a run or message belongs
 _Avoid_: generation, runtime generation
 
 **Collaboration**:
-Independent orchestrator sessions the user linked, with `/collaborate` in one of them, for work the user named. Its members may send each other findings, questions and blockers; no one else is reached, and nothing a member sends adds a member, changes the work or starts a turn in another member. Changing the work makes what was sent under the earlier one stale. A session is in one at most. Switching to another session, forking or quitting leaves it, and with one member left it ends; a reload keeps it.
+Independent orchestrator sessions the user linked, with `/collaborate` in one of them, for work the user named. Its members may send each other findings, questions and blockers; no one else is reached, and nothing a member sends adds a member, changes the work or starts a turn in another member. Changing the work makes what was sent under the earlier one stale. A session is in one at most. Switching to another session, forking or quitting leaves it, and with one member left it ends; a reload keeps it. If pi crashes, the daemon keeps the session's membership in memory. A daemon restart ends the Collaboration.
 _Avoid_: group chat, broadcast, peer discovery
 
 **Resume**:

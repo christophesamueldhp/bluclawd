@@ -564,6 +564,9 @@ in a foreground launch, or idle in its pane. It takes a slot before starting its
 a foreground result. When a Report wakes it, it takes the next free slot ahead of queued launches
 and then receives the Report.
 
+In print and JSON mode, Bluclawd refuses `background: true` and `subagent_resume` because pi exits
+before background work finishes. It also refuses chains with a `resume` step.
+
 The run's pi enforces its admitted tools on every call, including calls from `codemode`.
 
 - Set `tools` to name the tools a role may use. Omit it to inherit every eligible tool its orchestrator
@@ -629,10 +632,11 @@ own shell, file tools, and deny checks. Pane runs load Bluclawd's pane extension
 agent directory and environment for model configuration and authentication. An API key supplied to
 the orchestrator only through `--api-key` stays there.
 
-A Report is the run's last message, cut to 8 KiB, followed by what the runtime saw: `Outcome`,
-`Process`, `Checks` (the commands it ran and their exit codes, or that none ran), its changes or its
-workspace and changes since its baseline, `Transcript` and `Report` (the full text). The rest is the
-run's own claim; always recheck citations before acting on findings.
+A Report combines the run's last message with a footer from the runtime. The 8 KiB budget includes the
+footer, so Bluclawd cuts the message to leave room for it. The footer lists `Outcome`, `Process`,
+`Checks` (commands and their exit statuses, or that none ran), workspace and change details, and paths
+to the `Transcript` and full `Report`. The message is the run's own claim. Always recheck citations
+before acting on findings.
 
 The orchestrator uses these tools for its own runs.
 
@@ -644,14 +648,17 @@ The orchestrator uses these tools for its own runs.
   It also stops their nested runs, so `"all"` in the user's session stops the whole tree. It keeps
   their sessions, Reports, and worktrees and tells you if process cleanup is uncertain.
 - `subagent_resume({ agent, task, model?, thinkingLevel? })`: continues a finished or stopped run in
-  its saved session. The run keeps its role, and Admission narrows the tools to what its orchestrator
-  can give now. The sandbox profile determines whether it uses its worktree or the orchestrator's
+  its saved session. The Resume runs in the background and its Report arrives as a notice on
+  completion. The run keeps its role, and Admission narrows the tools to what its orchestrator can
+  give now. The sandbox profile determines whether it uses its worktree or the orchestrator's
   checkout. Bluclawd can recreate an unchanged worktree from its baseline. If a Resume needs a
   changed worktree you removed, Admission refuses it and keeps the Reports and transcript available.
-- `subagent_integrate({ agent, preview?, keep?, check? })`: applies what a completed run, or a
-  completed chain (`chain_…`), changed since its baseline to your checkout as it is now, keeping your
-  edits there. It uses a three-way merge. A conflict in a selected path stops Integration and lists the
-  paths. `keep` leaves paths you resolved yourself. `preview` applies nothing. Integration applies
+- `subagent_integrate({ agent, preview?, keep?, check?, halted? })`: takes the changes a completed run
+  or chain (`chain_…`) made since its baseline or last Integration. It uses a three-way merge to apply
+  them to your checkout and keep your edits. At your request, `halted: true` applies a halted chain as
+  it stands. A conflict in a selected path stops Integration and lists the paths. If a write fails
+  part-way, earlier changes stay applied. The error summarizes what was applied and what is left to
+  apply. `keep` leaves paths you resolved yourself. `preview` applies nothing. Integration applies
   changes without staging or committing them. With filesystem protection on,
   Integration follows the orchestrator's write policy. In `read-only`, or if the profile or a deny
   blocks a selected path, the run's changes stay available for later Integration. If the run
@@ -704,8 +711,13 @@ nested worktrees. Removing a changed worktree prevents a Resume that needs it. B
 an unchanged worktree on Resume. Transcripts and Reports stay.
 
 When an orchestrator run's generation ends, its working nested runs stop and keep their saved sessions and
-worktrees. Its next Resume lists the stopped runs it can resume. A crash of the user's session leaves the tree
-working. After a reload or a crash, the reopened session takes its
+worktrees. Its next Resume lists the stopped runs it can resume.
+
+Quitting, starting a session with `/new`, switching with `/resume`, or forking stops the user's runs.
+Their saved sessions and worktrees stay. During a graceful quit, pi waits for the runs to settle.
+Navigating with `/tree` stops runs whose originating entries are no longer on the active branch.
+
+A crash of the user's session leaves the tree working. After a reload or a crash, the reopened session takes its
 open runs over: one still working is followed to its Report; one that had not started queues again, if
 the session may still start it; one whose host ended with no Report is reported failed, with what
 became of it uncertain, and is never started again. Its chains go on with their next steps. The daemon
@@ -714,8 +726,8 @@ keeps the runs it started in `run-slots.json`, so one started anew still counts 
 `/collaborate <session>[, <session>…]: <work>` links this session with others you name, for that work
 only. Their models then send each other findings, questions and blockers with `collaborator_message`.
 `/collaborate scope: <work>` changes the work, `/collaborate end` ends it, and `/collaborate` alone
-shows it. Only you open one. Sessions never find each other. It lives in the daemon's memory, so a
-daemon restart ends it.
+shows it. Only you open one. Sessions never find each other. If pi crashes, reopening the same session
+picks up its membership from the daemon. A daemon restart ends the Collaboration.
 
 Runs started by an earlier bluclawd, each an interactive pi in a tmux pane of its own, are legacy
 runs. One still open when its orchestrator's session is reopened is taken over and keeps working
