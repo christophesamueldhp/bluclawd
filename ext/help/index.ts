@@ -41,26 +41,20 @@ const help: InlineExtension = {
 
 			const lines: string[] = [theme.bold(`${data.appName} v${data.version} — help`), ""];
 			lines.push(theme.bold("Input"));
-			lines.push(
-				`  ${theme.fg("accent", "! <cmd>")}   ${theme.fg("dim", "run bash, output added to context (!! to keep it out)")}`,
-			);
-			lines.push(
-				`  ${theme.fg("accent", "@ <path>")}  ${theme.fg("dim", "mention a file (Tab autocompletes paths)")}`,
-			);
+			const addInput = (label: string, description: string) => {
+				lines.push(`  ${theme.fg("accent", pad(label, 16))}  ${theme.fg("dim", description)}`);
+			};
+			addInput("! <cmd>", "run bash, output added to context (!! to keep it out)");
+			addInput("@ <path>", "mention a file (Tab autocompletes paths)");
 			if (data.agentView !== false) {
-				lines.push(
-					`  ${theme.fg("accent", "← ←")}       ${theme.fg("dim", "agent view: background sessions (on an empty prompt)")}`,
-				);
+				addInput("← ←", "agent view: background sessions (on an empty prompt)");
+				lines.push(`  ${theme.fg("accent", "exit, /exit, quit, :q, :q!, :wq, :wq!")}`);
+				addInput("", "quit pi or detach (enter one alone, any case)");
 			}
-			lines.push(
-				`  ${theme.fg("accent", "/hotkeys")}  ${theme.fg("dim", "every keyboard shortcut, extensions' too")}`,
-			);
-			lines.push(
-				`  ${theme.fg("accent", "exit, /exit, quit, :q, :q!, :wq, :wq!")}  ${theme.fg("dim", "quit pi or detach (enter one alone, any case)")}`,
-				`  ${theme.fg("accent", "Alt+M")}  ${theme.fg("dim", "cycle defaultProjectTrust for newly opened projects")}`,
-				`  ${theme.fg("accent", "permissions.deny")}  ${theme.fg("dim", "block matching tool calls")}`,
-				`  ${theme.fg("accent", "subagent")}  ${theme.fg("dim", "the model's tool for launching runs")}`,
-			);
+			addInput("/hotkeys", "every keyboard shortcut, extensions' too");
+			addInput("Alt+M", "cycle defaultProjectTrust for newly opened projects");
+			addInput("permissions.deny", "block matching tool calls");
+			addInput("subagent", "the model's tool for launching runs");
 
 			const width =
 				Math.max(

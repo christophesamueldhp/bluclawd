@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import help from "../ext/help/index.ts";
 
-async function helpText(extensionCommands: string[]): Promise<string> {
+async function helpText(extensionCommands: string[], width = 120): Promise<string> {
 	const renderers = new Map<string, (entry: unknown, options: unknown, theme: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
 	let entry: unknown;
@@ -17,23 +17,35 @@ async function helpText(extensionCommands: string[]): Promise<string> {
 	await commands.get("help")?.("", {});
 	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 	const component = renderers.get("bluclawd:help")?.(entry, {}, theme) as { render(width: number): string[] };
-	return component.render(120).join("\n");
+	return component.render(width).join("\n");
 }
 
 describe("/help", () => {
-	it("offers ← ← only while agent view is there", async () => {
-		expect(await helpText(["agent-view", "rewind"])).toContain("← ←");
-		expect(await helpText(["rewind"])).not.toContain("← ←");
+	it("omits the agent view shortcut and exit words when agent view is absent", async () => {
+		const text = await helpText(["rewind"]);
+		expect(text).not.toContain("← ←");
+		expect(text).not.toContain("exit, /exit");
+		expect(text).not.toContain("quit pi or detach");
 	});
 
-	it("lists the exit words, trust shortcut, deny setting, and subagent tool under Input", async () => {
-		const text = await helpText([]);
-		const input = text.split(/\n *\n/).find((section) => section.trimStart().startsWith("Input"));
-		expect(input).toMatch(/exit, \/exit, quit, :q, :q!, :wq, :wq! +quit pi or detach/);
-		expect(input).toMatch(/Alt\+M +cycle defaultProjectTrust/);
-		expect(input).toMatch(/permissions\.deny +block matching tool calls/);
-		expect(input).toMatch(/subagent +the model's tool for launching runs/);
-		expect(input).toContain("/hotkeys");
+	it.each([80, 120])("aligns every Input description at %i columns", async (width) => {
+		const text = await helpText(["agent-view"], width);
+		const input = text
+			.replace(/ +$/gm, "")
+			.split("\n\n")
+			.find((section) => section.trimStart().startsWith("Input"));
+		expect(input?.trimStart().split("\n")).toEqual([
+			"Input",
+			"   ! <cmd>           run bash, output added to context (!! to keep it out)",
+			"   @ <path>          mention a file (Tab autocompletes paths)",
+			"   ← ←               agent view: background sessions (on an empty prompt)",
+			"   exit, /exit, quit, :q, :q!, :wq, :wq!",
+			"                     quit pi or detach (enter one alone, any case)",
+			"   /hotkeys          every keyboard shortcut, extensions' too",
+			"   Alt+M             cycle defaultProjectTrust for newly opened projects",
+			"   permissions.deny  block matching tool calls",
+			"   subagent          the model's tool for launching runs",
+		]);
 	});
 
 	it("groups built-in and extension commands and keeps unlisted commands under Other", async () => {
@@ -47,6 +59,9 @@ describe("/help", () => {
 			"agent-view",
 			"agent-view-private",
 			"local-command",
+			"llama",
+			"keybindings",
+			"config",
 		]);
 		const sections = text
 			.replace(/ +$/gm, "")
@@ -66,7 +81,14 @@ describe("/help", () => {
 				.map((line) => line.trim().split(/\s+/, 1)[0]);
 			expect(commands, heading).toEqual(expect.arrayContaining(names));
 		}
-		expect(sections.find((section) => section.startsWith("Other\n"))).toMatch(/^Other *\n +\/local-command$/);
+		const other = sections.find((section) => section.startsWith("Other\n"));
+		expect(other?.split("\n").map((line) => line.trim())).toEqual([
+			"Other",
+			"/local-command",
+			"/llama",
+			"/keybindings",
+			"/config",
+		]);
 		expect(text).not.toContain("/agent-view");
 	});
 });
