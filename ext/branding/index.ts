@@ -14,11 +14,12 @@ function tildePath(path: string): string {
 	return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
 
-function readReducedMotion(event: SessionStartEvent, ctx: ExtensionContext): boolean {
+function readHeaderSettings(event: SessionStartEvent, ctx: ExtensionContext) {
 	try {
-		return prefersReducedMotion(startupSettings(event, ctx).settings);
+		const { settings } = startupSettings(event, ctx);
+		return { hideHeader: settings.getQuietStartup() === true, reducedMotion: prefersReducedMotion(settings) };
 	} catch {
-		return false;
+		return { hideHeader: false, reducedMotion: false };
 	}
 }
 
@@ -145,9 +146,10 @@ const branding: InlineExtension = {
 		pi.on("session_shutdown", () => stopFollowing?.());
 
 		pi.on("session_start", (event, ctx) => {
+			const { hideHeader, reducedMotion } = readHeaderSettings(event, ctx);
+			if (hideHeader) return;
 			ctx.ui.setHeader((tui, theme) => {
 				const glyphs = mascotGlyphs();
-				const reducedMotion = readReducedMotion(event, ctx);
 				const entrance = pickEntrance({
 					fullscreen: tui.mode === "fullscreen",
 					reducedMotion,
