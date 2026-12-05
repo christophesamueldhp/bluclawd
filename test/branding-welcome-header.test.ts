@@ -1,6 +1,20 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	DefaultResourceLoader,
+	ExtensionRunner,
+	type ExtensionUIContext,
+	initTheme,
+	ModelRegistry,
+	ModelRuntime,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { ProcessTerminal, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
 import { FRAME_MS, SEQUENCES } from "../ext/_shared/mascot.ts";
+import branding from "../ext/branding/index.ts";
 import {
 	type Clock,
 	elidePath,
@@ -20,6 +34,68 @@ const info: WelcomeHeaderInfo = {
 	provider: "OpenCode Go",
 	cwd: "~/Desktop/Project/bluclawd",
 };
+
+describe("branding startup", () => {
+	it.each([
+		{ global: true, project: undefined, showHeader: false },
+		{ global: "header", project: undefined, showHeader: true },
+		{ global: undefined, project: undefined, showHeader: true },
+		{ global: "header", project: true, showHeader: false },
+		{ global: true, project: "header", showHeader: true },
+	])(
+		"uses quietStartup from global ($global) and project ($project) settings",
+		async ({ global, project, showHeader }) => {
+			const cwd = mkdtempSync(join(tmpdir(), "bluclawd-branding-"));
+			const agentDir = join(cwd, "agent");
+			vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+			try {
+				mkdirSync(agentDir);
+				mkdirSync(join(cwd, ".pi"));
+				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ quietStartup: global }));
+				writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ quietStartup: project }));
+
+				const loader = new DefaultResourceLoader({
+					cwd,
+					agentDir,
+					settingsManager: SettingsManager.create(cwd, agentDir),
+					extensionFactories: [{ name: "branding", factory: branding }],
+					noExtensions: true,
+				});
+				await loader.reload();
+				const { extensions, runtime, errors } = loader.getExtensions();
+				expect(errors).toEqual([]);
+				const models = await ModelRuntime.create({ allowModelNetwork: false });
+				const runner = new ExtensionRunner(
+					extensions,
+					runtime,
+					cwd,
+					SessionManager.inMemory(cwd),
+					new ModelRegistry(models),
+				);
+				const onError = vi.fn();
+				runner.onError(onError);
+				initTheme("dark", false);
+				const ui = runner.getUIContext();
+				const tui = new TuiAltScreen(new ProcessTerminal());
+				const requestRender = vi.spyOn(tui, "requestRender").mockImplementation(() => {});
+				const setHeader = vi.fn<ExtensionUIContext["setHeader"]>((factory) => {
+					factory?.(tui, ui.theme);
+				});
+				runner.setUIContext({ ...ui, setHeader }, "tui");
+				vi.useFakeTimers();
+				await runner.emit({ type: "session_start", reason: "startup" });
+				vi.advanceTimersByTime(FRAME_MS);
+				expect(onError).not.toHaveBeenCalled();
+				expect.soft(setHeader).toHaveBeenCalledTimes(showHeader ? 1 : 0);
+				expect(requestRender).toHaveBeenCalledTimes(showHeader ? 1 : 0);
+			} finally {
+				vi.useRealTimers();
+				vi.unstubAllEnvs();
+				rmSync(cwd, { recursive: true, force: true });
+			}
+		},
+	);
+});
 
 describe("welcomeLines", () => {
 	it("draws bluclawd's three lines: bold name + faint version, model · billing, cwd", () => {

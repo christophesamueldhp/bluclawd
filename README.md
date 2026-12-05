@@ -226,8 +226,8 @@ In look and spin, it turns to show its shaded far side.
 
 For a quieter start, set `"quietStartup": "header"` in `~/.pi/agent/settings.json`. It hides
 pi's startup details (the `Model scope` line and the `[Context]`, `[Skills]` and `[Extensions]`
-blocks) and keeps bluclawd's welcome header. `true` hides the same details: bluclawd's welcome header replaces pi's built-in header either way.
-bluclawd still shows its welcome header. bluclawd does not change your settings itself.
+blocks) and keeps bluclawd's welcome header. Set `"quietStartup": true` to also hide the
+welcome header and skip the mascot animation. bluclawd does not change your settings itself.
 
 Wake-up scheduling, subagent Resume and Integration, and collaborator messages show a one-line
 result summary in the transcript. Ctrl+O toggles the full results with pi's default keybindings.
