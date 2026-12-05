@@ -34,7 +34,6 @@ const CATEGORY_OF: Record<string, CategoryTitle> = {
 
 	model: "Model & output",
 	"scoped-models": "Model & output",
-	llama: "Model & output",
 
 	trust: "Permissions & safety",
 	sandbox: "Permissions & safety",
@@ -53,10 +52,8 @@ const CATEGORY_OF: Record<string, CategoryTitle> = {
 	tasks: "Info & diagnostics",
 	changelog: "Info & diagnostics",
 	bug: "Info & diagnostics",
-	keybindings: "Info & diagnostics",
 	help: "Info & diagnostics",
 
-	config: "App",
 	reload: "App",
 };
 
