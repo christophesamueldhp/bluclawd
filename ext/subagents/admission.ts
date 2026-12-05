@@ -962,7 +962,11 @@ export function createRunAdmission(deps: RunAdmissionDeps): RunAdmission {
 				if (params.model !== undefined || params.thinkingLevel !== undefined || "thinking" in params) {
 					return reject("A forked run inherits its model and thinking level. Omit model and thinkingLevel.");
 				}
-				fork = captureFork(ctx.sessionManager, ctx.model?.provider, ctx.getSystemPrompt());
+				fork = captureFork(ctx.sessionManager, {
+					provider: ctx.model?.provider,
+					systemPrompt: ctx.getSystemPrompt(),
+					toolCallId: request.toolCallId,
+				});
 			} else if (params.tools !== undefined || params.disallowedTools !== undefined) {
 				return reject(
 					"Set tools and disallowedTools inside an inline role, or omit agent to narrow a fork's tools.",

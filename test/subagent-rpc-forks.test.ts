@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { storeLaunch } from "../ext/subagents/generation-state.ts";
 import { readinessMs } from "./helpers/heartbeats.ts";
 import {
@@ -58,8 +58,8 @@ describe.skipIf(!hasTmux)("forked runs", () => {
 	);
 
 	it.each([false, true])(
-		"keeps the Anthropic prefix when the daemon started with another pi, with panes=%s",
-		{ timeout: piStartsTimeout(2) },
+		"keeps the Anthropic prefix and explains each fork's launch when the daemon started with another pi, with panes=%s",
+		{ timeout: piStartsTimeout(3) },
 		async (runsInPanes) => {
 			vi.stubEnv("BLUCLAWD_RPC_PROVIDER_EXTENSIONS", FAUX_ANTHROPIC);
 			const pi = await startRealPi({
@@ -88,21 +88,66 @@ describe.skipIf(!hasTmux)("forked runs", () => {
 				],
 				{ cwd: pi.cwd },
 			);
+			const tasks = [
+				{ name: "followup", task: "Check that evidence.", tools: ["read", "write"] },
+				{ name: "second", task: "Verify the same evidence independently.", tools: ["read"] },
+			];
 			pi.script("main", [
 				{ tool: "read", args: { path: "fixture.txt" } },
-				{ tool: "subagent", args: { name: "followup", task: "Check that evidence.", tools: ["read", "write"] } },
+				{
+					calls: [
+						{ tool: "subagent", args: { tasks } },
+						{ tool: "read", args: { path: "fixture.txt" } },
+					],
+				},
 				{ text: "Done." },
 			]);
 			pi.script("followup", [{ text: "Confirmed." }]);
+			pi.script("second", [{ text: "Verified." }]);
 			pi.start(["--", "Read the evidence and delegate a follow-up."]);
 			const [, prefix, report] = await pi.waitForRequests("main", 3);
 			expect((await pi.client.getDaemonInfo()).pid).toBe(daemon.pid);
-			expect(conversation(report).at(-1)?.text).toContain("Confirmed.");
+			const batchReport = conversation(report).find((message) => message.toolName === "subagent")?.text;
+			expect(batchReport).toContain("Confirmed.");
+			expect(batchReport).toContain("Verified.");
+			const launch = report.messages.slice(prefix.messages.length).find((message) => message.role === "assistant");
+			assert(Array.isArray(launch?.content));
+			const [subagent, read] = launch.content;
+			assert(subagent && "id" in subagent && read && "id" in read);
+			for (const { name, task, tools } of tasks) {
+				const [fork] = pi.requests(name);
+				expect(fork).toMatchObject({ provider: "anthropic", piVersion: prefix.piVersion });
+				expect(JSON.stringify(fork.messages.slice(0, prefix.messages.length))).toBe(
+					JSON.stringify(prefix.messages),
+				);
+				const suffix = fork.messages.slice(prefix.messages.length).filter((message) => message.role !== "system");
+				expect(suffix).toEqual([
+					launch,
+					expect.objectContaining({
+						role: "toolResult",
+						toolName: "subagent",
+						toolCallId: subagent.id,
+						content: [
+							{
+								type: "text",
+								text: "This subagent call started you as a forked run. Your task follows in the next user message.",
+							},
+						],
+						isError: false,
+					}),
+					expect.objectContaining({
+						role: "toolResult",
+						toolName: "read",
+						toolCallId: read.id,
+						content: [{ type: "text", text: "This tool result is not available in the fork." }],
+					}),
+					expect.objectContaining({ role: "user" }),
+				]);
+				expect(conversation(fork).at(-1)?.text).toContain(task);
+				expect(JSON.stringify(fork.messages)).not.toContain("No result provided");
+				expect(toolNames(fork)).toEqual(tools);
+			}
 			const [fork] = pi.requests("followup");
-			expect(fork).toMatchObject({ provider: "anthropic", piVersion: prefix.piVersion });
-			expect(fork.messages.slice(0, prefix.messages.length)).toEqual(prefix.messages);
-			expect(conversation(fork).at(-1)?.text).toContain("Check that evidence.");
-			expect(toolNames(fork)).toEqual(["read", "write"]);
 			const record = runNamed(pi.agentDir, "followup").record;
 			expect(record).toMatchObject({
 				kind: runsInPanes ? "pane" : "rpc",
