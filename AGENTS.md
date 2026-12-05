@@ -1,5 +1,7 @@
 ## Agent skills
 
+For local user-facing checks in pi or agent view, use [verify-bluclawd](.claude/skills/verify-bluclawd/SKILL.md).
+
 ### Issue tracker
 
 Issues, and the spec for any design settled in conversation, are tracked in GitHub Issues on christophesamueldhp/bluclawd via the `gh` CLI. See `docs/agents/issue-tracker.md`.
