@@ -38,3 +38,4 @@ Keep the map to user actions, required state, commands, and observable proof.
 - [Welcome and help](welcome-help.md) covers startup and `/help`.
 - [Tool turn and transcript](tool-transcript.md) covers a prompt, real file tools, and both transcript views.
 - [Agent view](agent-view.md) covers keyboard and slash command entry, session rows, and leaving the view.
+- [Subagent runs](subagents.md) covers a delegated run, its panel and pane, its report, and `/tasks`.

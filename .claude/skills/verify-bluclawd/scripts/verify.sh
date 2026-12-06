@@ -93,7 +93,8 @@ cleanup_run() {
 
 pi_env() {
   env -i PATH="$PATH" HOME="$run/h" SHELL=/bin/sh TERM=xterm-256color LC_ALL=en_US.UTF-8 \
-    TMPDIR="$run/t" TMUX_TMPDIR=/tmp PI_OFFLINE=1 PI_CODING_AGENT_DIR="$agent" PI_SERVER_DIR="$server" "$@"
+    TMPDIR="$run/t" TMUX_TMPDIR=/tmp PI_OFFLINE=1 PI_CODING_AGENT_DIR="$agent" PI_SERVER_DIR="$server" \
+    BLUCLAWD_RPC_PROVIDER_EXTENSIONS="$repo/test/fixtures/real-pi/faux.ts" "$@"
 }
 
 launch() {
@@ -122,7 +123,7 @@ JSON
   log "Launch $pi with the checkout package and faux/faux-1"
   log "pi $(cat "$run/pi-version"); repo pin $pin; ~/.local/bin/pi $managed_version"
   pi_env tmux -L "$sock" -f /dev/null new-session -d -s v -x 110 -y 90 -c "$run/w" \
-    "$pi" -ne -t read,bash,edit,write,grep,find,ls \
+    "$pi" -ne -t read,bash,edit,write,grep,find,ls,subagent \
     -e "$repo/test/fixtures/real-pi/faux.ts" -e "$repo" --use-theme bluclawd --provider faux --model faux-1
   wait_screen "bluclawd v$(cat "$run/pi-version")"
   wait_screen '← for agents'

@@ -19,7 +19,7 @@ proof=${TMPDIR:-/tmp}/bluclawd-verify/${run##*/}
 printf 'State %s\nEvidence %s\n' "$run" "$proof"
 ```
 
-Launch starts the full checkout package with `-e "$repo"` and loads the [faux model](../../../test/fixtures/real-pi/faux.ts) as an extra extension. It seeds an empty settings file, a fake credential for `faux/faux-1`, and a script at `"$run/a/faux/main.json"`. It disables the separate prompt assistance model. Launch returns when `bluclawd v<pi-version>` and `← for agents` appear. A failed launch takes a capture if possible and cleans up.
+Launch starts the full checkout package with `-e "$repo"` and loads the [faux model](../../../test/fixtures/real-pi/faux.ts) as an extra extension. It allows the tools `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and `subagent`, and passes the faux model to subagent runs through `BLUCLAWD_RPC_PROVIDER_EXTENSIONS`. It seeds an empty settings file, a fake credential for `faux/faux-1`, and a script at `"$run/a/faux/main.json"`. It disables the separate prompt assistance model. Launch returns when `bluclawd v<pi-version>` and `← for agents` appear. A failed launch takes a capture if possible and cleans up.
 
 The outer tmux server has a unique `-L "${run##*/}"` name and a session named `v`. Bluclawd opens its own tmux server at `"$run/s/tmux.sock"` inside that terminal. Each run has a fresh home, work dir `"$run/w"`, `PI_CODING_AGENT_DIR="$run/a"`, and `PI_SERVER_DIR="$run/s"`. The launcher clears inherited credentials and sets `PI_OFFLINE=1`. Keep saved sessions in this private agent dir so daemon rows and session files can be checked.
 
