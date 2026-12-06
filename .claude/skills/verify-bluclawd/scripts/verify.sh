@@ -58,26 +58,37 @@ stop_tmux() {
   esac
 }
 
+run_pids() {
+  local pid command
+  while read -r pid command; do
+    if [[ $pid != "$$" && " $command " == *" PI_SERVER_DIR=$server "* ]]; then printf '%s\n' "$pid"; fi
+  done < <(ps axeww -o pid=,command=)
+}
+
+# A pi that ran a turn leaves a detached after-exit helper, which starts the daemon to save the
+# session. Stop every process that carries this run's PI_SERVER_DIR until none is left.
 cleanup_run() {
-  local pass pid remaining
+  local pid remaining quiet=0 deadline=$((SECONDS + 30))
   stop_tmux outer
   stop_tmux inner
-  for pass in 1 2; do
-    remaining=$(daemon_pids)
-    for pid in $remaining; do
-      if process_has "$pid" "PI_SERVER_DIR=$server"; then
-        printf 'Stopping run daemon PID %s\n' "$pid"
+  while (( quiet < 3 )); do
+    remaining=$(run_pids)
+    if [[ -z $remaining ]]; then
+      quiet=$((quiet + 1))
+    else
+      quiet=0
+      (( SECONDS < deadline )) || fail "Run processes still present: $remaining"
+      for pid in $remaining; do
+        printf 'Stopping run process PID %s\n' "$pid"
         kill "$pid" 2>/dev/null || :
-      fi
-    done
+      done
+    fi
     sleep 0.5
   done
   stop_tmux outer
   stop_tmux inner
-  remaining=$(daemon_pids)
-  [[ -z $remaining ]] || fail "Run daemons still present: $remaining"
   rm -rf -- "$run"
-  printf 'No run daemon matched PI_SERVER_DIR=%s. Both tmux servers stopped.\nEvidence: %s\n' "$server" "$evidence"
+  printf 'No process matched PI_SERVER_DIR=%s. Both tmux servers stopped.\nEvidence: %s\n' "$server" "$evidence"
 }
 
 pi_env() {

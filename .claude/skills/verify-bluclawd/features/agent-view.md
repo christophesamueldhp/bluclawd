@@ -5,14 +5,14 @@ Agent view lists sessions and their activity. Open it from the pi prompt, find t
 ## Sub-features
 
 - `agents-open` opens agent view from an empty prompt or `/agent-view`.
-- `agents-arm` asks for a second Left press after a recent edit.
+- `agents-arm` asks for a second Left press after an edit in the last two seconds.
 - `agents-row` shows the named conversation in `Idle`.
 - `agents-return` returns to the prompt with Esc.
 - `agents-quit` quits the terminal with Ctrl+C twice.
 
 ## How to get to it (user POV)
 
-- Press Left on an empty pi prompt. After editing or using prompt history, press Left again when the footer asks.
+- Press Left on an empty pi prompt. Within two seconds of editing or using prompt history (Up, Down), the first Left only shows a hint, and a second Left opens the view.
 - Enter `/agent-view` at the pi prompt.
 - In agent view, press Esc to return to the conversation or Ctrl+C twice to quit.
 
@@ -61,6 +61,6 @@ Preconditions:
 ## Gotchas
 
 - Left edits the prompt when text is present. Backspace leaves it empty while still exercising the recent-edit path.
-- Press the second Left within three seconds. Run the commands in one shell block.
+- The hint lasts three seconds, and the second Left must arrive before it clears to use the armed path. Run the commands in one shell block. After the hint clears, the edit is more than two seconds old, so a single Left opens the view directly.
 - The view can display the current conversation before its daemon row arrives. Wait for the row by name before logging proof.
 - Use the private saved session from launch and name it after its first prompt.

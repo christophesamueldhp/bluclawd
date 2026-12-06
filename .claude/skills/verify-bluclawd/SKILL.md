@@ -78,15 +78,14 @@ Run this even after a failed recipe. If you use a shell script to drive the app,
 test ! -d "$run" && test -s "$proof/launch.txt"
 ```
 
-Cleanup stops this run's two tmux servers, sweeps daemon processes twice, and checks again before removing scratch state. It matches each daemon's exact `PI_SERVER_DIR` from its environment before signaling it. Evidence stays in `"$proof"`. Keep the user's pi state and processes outside the run.
+Cleanup stops this run's two tmux servers. It then stops every process whose environment has this run's exact `PI_SERVER_DIR` and repeats until three checks in a row find none, before removing scratch state. A pi that ran a turn leaves a detached helper that starts the daemon after pi exits, to save the session, so the daemon can appear after the tmux servers stop. Evidence stays in `"$proof"`. Keep the user's pi state and processes outside the run.
 
-To check for leftovers yourself, look for a running tmux server and for matching daemon PIDs. Success means both tmux commands report no server and the loop prints no PIDs.
+To check for leftovers yourself, look for a running tmux server and for processes with the run's environment. Success means both tmux commands report no server and the loop prints no PIDs.
 
 ```bash
 TMUX_TMPDIR=/tmp tmux -L "${run##*/}" list-sessions
 tmux -S "$run/s/tmux.sock" list-sessions
-for pid in $(pgrep -f '[d]aemon/pi-resolve-hook[.]mjs'); do
-  command_line=$(ps eww -o command= -p "$pid") || continue
+ps axeww -o pid=,command= | while read -r pid command_line; do
   if [[ " $command_line " == *" PI_SERVER_DIR=$run/s "* ]]; then printf '%s\n' "$pid"; fi
 done
 ```
